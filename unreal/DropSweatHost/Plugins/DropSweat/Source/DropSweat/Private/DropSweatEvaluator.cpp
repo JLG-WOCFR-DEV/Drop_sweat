@@ -2,6 +2,10 @@
 // float là où la référence stocke dans un Float32Array) pour la parité à 1e-4 du fichier de référence.
 #include "DropSweatEvaluator.h"
 
+#include "Async/ParallelFor.h"
+#include "Async/TaskGraphInterfaces.h"
+#include "Misc/App.h"
+
 #include <limits>
 
 namespace
@@ -148,6 +152,11 @@ void FDropSweatSkinnedSurface::Skin(int32 V) const
 	N[V] = (Total > 0 ? Nor : RestN[V]).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, RestN[V]);
 }
 
+void FDropSweatSkinnedSurface::PrepareConcurrentReads() const
+{
+	ParallelFor(TEXT("DropSweat_SkinAll"), RestP.Num(), 256, [this](int32 V) { Skin(V); });
+}
+
 void FDropSweatSkinnedSurface::Position(uint32 Tri, double U, double V, double Out[3]) const
 {
 	const TArray<uint32>& I = Rest.GetIndices();
@@ -183,6 +192,7 @@ void FDropSweatFrame::SetCapacity(int32 Capacity)
 	Id.SetNumZeroed(Capacity);
 	Kind.SetNumZeroed(Capacity);
 	Time.SetNumZeroed(Capacity);
+	Source.SetNumZeroed(Capacity);
 	Num = FMath::Min(Num, Capacity);
 }
 
@@ -206,6 +216,45 @@ FDropSweatEvaluator::FDropSweatEvaluator(const FDropSweatFile& InFile)
 	Copies = int32(Span / LoopTicks) + 2;
 	Cursor.SetNumZeroed(File.Tracks.Num() * Copies);
 	LastDir.Init(std::numeric_limits<float>::quiet_NaN(), File.Tracks.Num() * Copies * 3);
+
+	// index par tranches d'environ une seconde : la piste J est active à l'instant Tt ∈ [0, L) pour la copie C ≥ 0 quand
+	// T0 ≤ Tt + C·L < T1, soit Tt ∈ [T0 − C·L, T1 − C·L) ; chaque intervalle rogné à [0, L) marque ses tranches
+	const double L = LoopTicks;
+	Slices = FMath::Clamp(FMath::RoundToInt32(L / FMath::Max(1.0, TickRate)), 1, 1024);
+	SliceTicks = L / Slices;
+	TArray<TArray<int32>> Lists;
+	Lists.SetNum(Slices);
+	for (int32 J = 0; J < File.Tracks.Num(); ++J)
+	{
+		const double T0 = File.Tracks[J].T0, T1 = File.Tracks[J].T1;
+		const int32 MaxC = FMath::Max(0, FMath::CeilToInt32(T1 / L)) + 1;
+		for (int32 C = 0; C <= MaxC; ++C)
+		{
+			const double Lo = FMath::Max(0.0, T0 - C * L), Hi = FMath::Min(L, T1 - C * L);
+			if (Hi <= Lo) continue;
+			const int32 S0 = FMath::Clamp(int32(Lo / SliceTicks), 0, Slices - 1);
+			const int32 S1 = FMath::Clamp(int32(Hi / SliceTicks), 0, Slices - 1);
+			for (int32 S = S0; S <= S1; ++S)
+			{
+				// une piste par tranche, même si plusieurs copies la recouvrent
+				if (Lists[S].IsEmpty() || Lists[S].Last() != J) Lists[S].Add(J);
+			}
+		}
+	}
+	SliceStart.SetNumUninitialized(Slices + 1);
+	SliceStart[0] = 0;
+	for (int32 S = 0; S < Slices; ++S) SliceStart[S + 1] = SliceStart[S] + Lists[S].Num();
+	SliceTracks.Reserve(SliceStart[Slices]);
+	for (const TArray<int32>& List : Lists) SliceTracks.Append(List);
+
+	TrackMinRank.SetNumUninitialized(File.Tracks.Num());
+	for (int32 J = 0; J < File.Tracks.Num(); ++J)
+	{
+		const FDropSweatTrack& T = File.Tracks[J];
+		uint8 Min = 255;
+		for (uint32 Ki = T.KeyStart; Ki < T.KeyStart + T.KeyCount; ++Ki) Min = FMath::Min<uint8>(Min, File.Keys[Ki].Rank);
+		TrackMinRank[J] = Min;
+	}
 }
 
 int32 FDropSweatEvaluator::Evaluate(double TauSeconds, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out,
@@ -260,12 +309,73 @@ int32 FDropSweatEvaluator::KeyAt(int32 J, int32 C, double Rel)
 
 int32 FDropSweatEvaluator::EvalTracks(double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, const FDropSweatSpace& Space)
 {
+	const int32 Cap = Out.Capacity();
+	const int32 Slice = FMath::Clamp(int32(Tt / SliceTicks), 0, Slices - 1);
+	const int32 First = bShortcuts ? SliceStart[Slice] : 0;
+	const int32 End = bShortcuts ? SliceStart[Slice + 1] : File.Tracks.Num();
+	auto TrackAt = [this](int32 Si) { return bShortcuts ? SliceTracks[Si] : Si; };
+
+	// blocs d'au moins 128 pistes, jusqu'à quatre par fil disponible : les gouttes visibles sont inégalement réparties
+	// entre les pistes, la répartition dynamique (Unbalanced) équilibre les fils
+	constexpr int32 MinTracksPerChunk = 128;
+	const int32 Workers = FMath::Min(16, FTaskGraphInterface::IsRunning() ? FTaskGraphInterface::Get().GetNumWorkerThreads() + 1 : 1);
+	const int32 NumChunks = bParallel && FApp::ShouldUseThreadingForPerformance() ? FMath::Clamp((End - First) / MinTracksPerChunk, 1, 4 * Workers) : 1;
+	if (NumChunks > 1)
+	{
+		// chaque bloc écrit sa propre trame ; les curseurs et dernières directions sont par piste, donc disjoints
+		Surface.PrepareConcurrentReads();
+		if (Chunks.Num() < NumChunks) Chunks.SetNum(NumChunks);
+		TArray<int32, TInlineAllocator<64>> ChunkN;
+		ChunkN.SetNumZeroed(NumChunks);
+		ParallelFor(TEXT("DropSweat_EvalTracks"), NumChunks, 1, [&](int32 Ci)
+		{
+			const int32 A = First + int32(int64(End - First) * Ci / NumChunks), B = First + int32(int64(End - First) * (Ci + 1) / NumChunks);
+			// une piste donne au plus Copies gouttes : capacité suffisante par construction
+			FDropSweatFrame& F = Chunks[Ci];
+			const int32 Need = FMath::Min(Cap, (B - A) * Copies);
+			if (F.Capacity() < Need) F.SetCapacity(Need);
+			const int32 LocalCap = F.Capacity();
+			int32 M = 0;
+			for (int32 Si = A; Si < B && M < LocalCap; ++Si) M = EvalTrack(TrackAt(Si), Tt, Intensity, Surface, F, M, LocalCap, Space);
+			ChunkN[Ci] = M;
+		}, EParallelForFlags::Unbalanced);
+		bool bOverflow = false;
+		for (int32 Ci = 0; Ci < NumChunks; ++Ci) bOverflow |= ChunkN[Ci] >= Chunks[Ci].Capacity() && ChunkN[Ci] < Cap;
+		if (!bOverflow)
+		{
+			// concaténation dans l'ordre des blocs, tronquée à la capacité comme le parcours sur un fil
+			for (int32 Ci = 0; Ci < NumChunks && N < Cap; ++Ci)
+			{
+				const FDropSweatFrame& F = Chunks[Ci];
+				const int32 Count = FMath::Min(ChunkN[Ci], Cap - N);
+				FMemory::Memcpy(&Out.PosRadius[N], F.PosRadius.GetData(), Count * sizeof(FVector4f));
+				FMemory::Memcpy(&Out.NormalStretch[N], F.NormalStretch.GetData(), Count * sizeof(FVector4f));
+				FMemory::Memcpy(&Out.DirPend[N], F.DirPend.GetData(), Count * sizeof(FVector4f));
+				FMemory::Memcpy(&Out.Misc[N], F.Misc.GetData(), Count * sizeof(FVector4f));
+				FMemory::Memcpy(&Out.Id[N], F.Id.GetData(), Count * sizeof(uint32));
+				FMemory::Memcpy(&Out.Kind[N], F.Kind.GetData(), Count * sizeof(uint8));
+				FMemory::Memcpy(&Out.Time[N], F.Time.GetData(), Count * sizeof(double));
+				FMemory::Memcpy(&Out.Source[N], F.Source.GetData(), Count * sizeof(int32));
+				N += Count;
+			}
+			return N;
+		}
+		// bloc plein (tranche bien plus dense que la moyenne) : reprise sur un fil. Les curseurs ne sont que des indices
+		// de recherche et une dernière direction n'est écrite que là où elle n'est pas lue dans la même image : la
+		// reprise donne la même trame.
+	}
+	for (int32 Si = First; Si < End && N < Cap; ++Si) N = EvalTrack(TrackAt(Si), Tt, Intensity, Surface, Out, N, Cap, Space);
+	return N;
+}
+
+int32 FDropSweatEvaluator::EvalTrack(int32 J, double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, int32 Cap, const FDropSweatSpace& Space)
+{
 	const double L = LoopTicks, Rate = TickRate;
 	const TArray<FDropSweatKey>& K = File.Keys;
 	const double CutTicks = CutFadeSeconds * Rate;
-	const int32 Cap = Out.Capacity();
 	double P1[3], P2[3], N1[3], N2[3];
-	for (int32 J = 0; J < File.Tracks.Num() && N < Cap; ++J)
+	// rang interpolé ≥ min(rang de A, rang de B) ≥ rang minimal de la piste (exact en double) : piste éteinte
+	if (bShortcuts && TrackMinRank[J] / 255.0 >= Intensity) return N;
 	{
 		const FDropSweatTrack& T = File.Tracks[J];
 		const double T0 = T.T0, T1 = T.T1;
@@ -320,7 +430,7 @@ int32 FDropSweatEvaluator::EvalTracks(double Tt, double Intensity, const IDropSw
 			if (T.Flags & DropSweat::TrackFadeIn) Radius *= FMath::Min(1.0, (Tk - T0 + 1) / CutTicks);
 			const double Asym = State == Running ? FMath::Min(0.45, 0.24 * (Stretch - 1)) : 0;
 			if (Fade > 1) Fade = 1;
-			Write(Out, N++, Space, X, Y, Z, Radius, Nx, Ny, Nz, Stretch, Dx, Dy, Dz, Pend, Fade, 0, ShapeSeed(T.Id), Asym, T.Id, 0, Tk);
+			Write(Out, N++, Space, X, Y, Z, Radius, Nx, Ny, Nz, Stretch, Dx, Dy, Dz, Pend, Fade, 0, ShapeSeed(T.Id), Asym, T.Id, 0, Tk, J * Copies + C);
 		}
 	}
 	return N;
@@ -350,7 +460,7 @@ int32 FDropSweatEvaluator::EvalArcs(double Tt, double Intensity, const IDropSwea
 			double Sp = Len3(Vx, Vy, Vz);
 			if (Sp == 0) Sp = 1;
 			Write(Out, N++, Space, X, Y, Z, A.Radius * 1e-6, Vx / Sp, Vy / Sp, Vz / Sp, 1 + FMath::Min(1.5, Sp * 0.4),
-				1, 0, 0, 0, 1, 1, ShapeSeed(A.Id), 0, A.Id, 1, Tk);
+				1, 0, 0, 0, 1, 1, ShapeSeed(A.Id), 0, A.Id, 1, Tk, (File.Tracks.Num() + J) * Copies + C);
 		}
 	}
 	return N;
@@ -383,8 +493,9 @@ void FDropSweatEvaluator::CollectImpacts(double Pt, double Span, const IDropSwea
 }
 
 void FDropSweatEvaluator::Write(FDropSweatFrame& Out, int32 I, const FDropSweatSpace& Space, double X, double Y, double Z, double R, double Nx, double Ny, double Nz,
-	double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time)
+	double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time, int32 Source)
 {
+	Out.Source[I] = Source;
 	if (Space.IsIdentity())
 	{
 		Out.PosRadius[I] = FVector4f(float(X), float(Y), float(Z), float(R));

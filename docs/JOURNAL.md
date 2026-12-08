@@ -949,3 +949,155 @@ de référence à régénérer.
     les mesures).
 - Recettes pas à pas (Mesh Renderer sur `SM_DropCap_Lo`, éclaboussures sur `User.Impact*`) dans
   `unreal/DropSweatHost/Plugins/DropSweat/README.md`, conformes à la construction du commandlet.
+
+## 2026-12-08 — Jalon 3.8 (niveaux de détail, mesures, guide d'intégration)
+
+### Banc
+
+- Commande : `build.ps1 -Bench [-Scene ledge|static|character] [-Intensity x] [-Niagara drops] [-NoTrace]`.
+- Conditions : jeu en 2 560 × 1 440, deux phases de 600 images (`DropSweat_on`, puis `DropSweat_off`, composant
+  caché), régions Insights exportées en statistiques de minuteurs.
+- Nouvelle scène `static` : le personnage importé en maillage statique (`SM_CharacterStatic`, import forcé
+  `EMeshImport::Static`) avec la sueur de 60 s. Elle mesure le budget « support statique » sur une surface courbe.
+- Deux pièges de mesure :
+  - `SCOPE_CYCLE_COUNTER` n'émet d'évènement Insights qu'avec `-statnamedevents` (`GCycleStatsShouldEmitNamedEvents`,
+    `LaunchEngineLoop.cpp`) ;
+  - la vérification Niagara du mode capture (relecture des particules, 13 ms) est coupée pendant le banc.
+
+### Mesures avant optimisation
+
+- 3 000 gouttes statiques : 1,03 ms.
+- Personnage : 1,13 ms.
+- L'évaluation parcourait toutes les pistes. Côté ISM, `SetCustomData` marquait l'état de rendu sale (sans
+  nécessité), et `CalcBounds` parcourait les 3 000 instances (0,118 ms).
+
+### Optimisations
+
+Toutes sont **identiques au bit près** à l'évaluation de référence. Le test `DropSweat.Perf.Evaluator` compare les
+trames, y compris le nouveau tableau `Source`, sur une boucle entière à pas irréguliers, aux intensités 1 et 0,3.
+
+- **Index de tranches** : la boucle est découpée en tranches d'environ 1 s, chacune listant ses pistes actives par
+  J croissant. L'ordre de sortie ne change pas.
+- **Rang minimal par piste** : le rang interpolé est au moins égal au plus petit rang des clés (exact en double). Une
+  piste dont ce rang dépasse l'intensité est sautée sans évaluation.
+- **Pistes en parallèle** (`ParallelFor`, `Unbalanced`) : jusqu'à 4 morceaux par cœur. Chaque morceau écrit dans sa
+  propre trame, de capacité exacte puisqu'une piste donne au plus `Copies` gouttes. Les morceaux sont concaténés dans
+  l'ordre. En cas de dépassement, on repasse en série.
+- **Skinning** : tous les sommets en parallèle (`PrepareConcurrentReads`), avant la lecture concurrente.
+- **Effet sur l'évaluation**, sur le personnage :
+
+  | Méthode | Intensité 1 | Intensité 0,3 |
+  | --- | --- | --- |
+  | parcours complet | 0,438 ms | 0,365 ms |
+  | index de tranches | 0,261 ms | 0,160 ms (avec rang minimal) |
+  | index de tranches et parallèle | 0,090 ms | — |
+- **ISM** :
+  - les emplacements sont tenus par la source de la goutte (piste J, copie C), avec une table à tampons au lieu de
+    deux `TMap` ;
+  - les poses sont calculées en parallèle (`ParallelForWithPreWork`) pendant que le fil de jeu attribue les
+    emplacements ;
+  - `SetCustomData` passe en un seul appel, sans `MarkRenderStateDirty` ;
+  - les calottes prennent les bornes du support (`bUseAttachParentBound`) : `DropSweatCaps` passe de 118 à 9 µs ;
+  - la mise à jour du proxy en fin d'image (`FISMCInstanceDataSceneProxy_Update`) passe de 147 à 94 µs.
+- **Pas de raccourci par sous-classe** : `FPrimitiveInstanceDataManager::TransformsChangedAll` et
+  `NumCustomDataChanged` ne sont pas exportés (`ENGINE_API` absent).
+
+### Mesures finales
+
+Mesures sans trace (`-NoTrace`), durées en ms :
+
+| Scène | Gouttes | Composant (moyenne) | Évaluation | Instances ou poussée | Médiane | p95 | Fil de jeu (on / off) | GPU des gouttes | Budget §11 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rebord, ISM | 811 | 0,162 | 0,082 | 0,081 | 0,138 | 0,390 | 1,34 / 1,17 | 0,116 | 0,3 tenu |
+| statique, intensité 0,3, ISM | 1 531 | **0,329** | 0,139 | 0,190 | 0,290 | 0,543 | 1,58 / 1,17 | 0,153 | **0,3 dépassé de 10 %** |
+| statique, ISM | 3 004 | 0,386 | 0,176 | 0,211 | 0,341 | 0,643 | 1,62 / 1,20 | 0,198 | (2 × le budget en gouttes) |
+| personnage, ISM | 2 998 | 0,416 | 0,206 | 0,209 | 0,378 | 0,677 | 1,77 / 1,25 | 0,201 | 0,8 tenu |
+| rebord, Niagara | 812 | 0,194 | 0,092 | 0,102 | 0,157 | 0,437 | 1,51 / 1,29 | 0,214 | 0,3 tenu |
+| statique, intensité 0,3, Niagara | 1 526 | 0,299 | 0,143 | 0,156 | 0,263 | 0,503 | 1,63 / 1,26 | 0,234 | 0,3 tenu (juste) |
+| personnage, Niagara | 3 003 | 0,460 | 0,200 | 0,261 | 0,421 | 0,696 | 1,84 / 1,33 | 0,238 | 0,8 tenu |
+
+- Le GPU des gouttes en 1440p (différence des médianes GPU on − off) reste entre 0,12 et 0,24 ms, pour un budget de
+  0,5 ms : tenu.
+- En mode Niagara, la phase off coûte encore 0,027 ms de poussée (tableaux vides).
+
+### Écart expliqué : 1 500 gouttes statiques en ISM
+
+- Le composant coûte 0,329 ms en moyenne et 0,290 ms en médiane, pour un budget de 0,3 ms. Le moteur y ajoute environ
+  0,094 ms de mise à jour du proxy ISM en fin d'image.
+- Le fil de jeu complet passe de 1,17 à 1,58 ms, soit 0,41 ms d'écart.
+- Répartition Insights (avec trace) :
+  - évaluation : 143 µs (morceaux d'environ 40 µs) ;
+  - attribution des emplacements : environ 36 µs ;
+  - `Flush` : deux fois 48 µs (`BatchUpdateInstancesTransforms`, puis `SetCustomData`) ;
+  - fin d'image : 94 µs.
+- Le reste est dans l'API ISM du moteur : deux `ToMatrixWithScale` et un suivi par instance, sans chemin global
+  exporté.
+- Pour descendre sous 0,3 ms en ISM, il faudrait l'une de ces solutions :
+  - un proxy de rendu propre au plugin, avec poses écrites directement dans un tampon GPU (hors PLAN v1) ;
+  - moins de gouttes : le niveau 1 en retire 40 % à 0,9 m.
+- Le pont Niagara tient le budget sur la même scène (0,299 ms) et reste l'alternative documentée.
+- `UNiagaraDataInterfaceDropSweat` (§8.3) n'est pas fait. La poussée coûte 0,156 ms à 1 500 gouttes et 0,261 ms à
+  3 000, budgets tenus. Une interface de données éviterait la copie, mais pas l'évaluation. Elle est à reprendre si
+  un jeu dépasse 3 000 gouttes par support.
+
+### Niveaux de détail
+
+- Le mode capture balaie la distance (`-DropSweatLodSweep`, `build.ps1 -Shots -LodSweep`). Il fait 35 paliers en
+  tout : de 0,45 à 20 m (× 1,25 à chaque palier), puis retour, avec 40 images par palier.
+- Mesures sur le personnage, en 1 280 × 800 :
+
+  | Sens | Passage | Distance | px/mm | Gouttes après le passage | Remarque |
+  | --- | --- | --- | --- | --- | --- |
+  | aller | 0 → 1 | 0,88 m | 2,69 | 1 765 | `MicroMask` 0 |
+  | aller | 1 → 2 | 3,35 m | 0,431 | 0 | `WetOverride` 0,056 (moyenne du bake) |
+  | retour | 2 → 1 | 2,15 m | 0,730 | — | à 2,68 m (0,558), encore 2 ; seuil de retour 0,575 |
+  | retour | 1 → 0 | 0,56 m | 8,16 | — | à 0,70 m (4,29), encore 1 ; seuil de retour 4,6 |
+
+  - Au niveau 0, à 0,45 et 0,70 m : 2 965 gouttes.
+  - Au niveau 1, le nombre décroît de 1 765 à 0,88 m jusqu'à 717 à 2,68 m.
+  - L'hystérésis est vérifiée dans les deux sens.
+- Captures `ue38/ue-char-lod{0,1,2}.png` regardées :
+  - niveau 0 : gouttes et coulures nettes ;
+  - niveau 1 : coulures, gouttes clairsemées, pas de micro-condensation ;
+  - niveau 2 : support uniformément humide, sans goutte.
+- Test `DropSweat.Lod` (12 tests verts au total).
+
+### Corrections
+
+- **Mode capture** : le niveau est forcé à 0 hors balayage. Les captures `character` donnaient 1 675 gouttes au lieu
+  de 2 965 (niveau 1 actif à environ 1,3 m), et un retard au squelette de 1,8e308 : `MeasureSkeletonLag` réévaluait sans le
+  fondu de taille. Elle applique désormais `FadeBySize` au niveau 1, comme `Evaluate`. Retard mesuré : 0 cm sur
+  358 images.
+- **Import** : l'import statique du glTF skinné plantait (`SkeletalRenderGPUSkin`), faute de surcharge du pipeline.
+  Le paramètre `EMeshImport` force maintenant le type.
+
+### Non-régression
+
+Les captures `ue35` (rebord) et `ue36` (personnage) ont été refaites après les changements ISM et comparées aux copies
+d'avant, sur 1 024 000 pixels :
+
+| Capture | Écart moyen | Écart max | Pixels à plus de 8 |
+| --- | --- | --- | --- |
+| rebord a, b | 0,39 | 15 à 16 | 0,002 % |
+| rebord, animation | 0,51 | 33 | 0,02 % |
+| personnage a, b | 0,09 | 19 à 20 | 0,003 % |
+| personnage, animation | 0,22 | 105 | 0,14 % |
+
+- L'image du personnage animé dépend du minutage réel de la lecture ; les deux images sont indiscernables à l'œil.
+- Les données d'instance (`SetCustomData` sans `MarkRenderStateDirty`) arrivent bien au GPU.
+
+### Écarts au PLAN
+
+- Mesures en Development, dans l'éditeur lancé en `-game`, et non sur une build cuisinée Shipping. Les chiffres
+  sont donc pessimistes.
+- Le PLAN cite `stat game` et `stat gpu`. Ils sont remplacés par le banc, qui lit les mêmes temps du moteur : fil de
+  jeu, fil de rendu et GPU de chaque image, plus les compteurs `stat DropSweat`. Insights détaille les sous-portées.
+  Le coût GPU des gouttes est la différence entre la phase on et la phase off, pas un minuteur de passe : les gouttes
+  sont dessinées dans la passe de translucidité commune.
+- Budget statique de 1 500 gouttes en ISM dépassé de 10 % en moyenne (médiane dans le budget). Cause et
+  alternatives ci-dessus.
+
+### Guide d'intégration
+
+Section « Guide d'intégration en jeu » du README du plugin : réglages (intensité, sécheresse), niveaux de détail,
+ISM, Niagara ou hybride, `stat DropSweat` et minuteurs Insights, banc, balayage, coûts mesurés.

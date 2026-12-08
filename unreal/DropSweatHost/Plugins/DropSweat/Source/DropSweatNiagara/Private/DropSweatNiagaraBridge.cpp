@@ -2,6 +2,7 @@
 
 #include "DropSweatComponent.h"
 #include "DropSweatEvaluator.h"
+#include "DropSweatLog.h"
 #include "NiagaraComponent.h"
 #include "NiagaraDataInterfaceArrayFloat.h"
 #include "NiagaraDataInterfaceArrayFunctionLibrary.h"
@@ -157,8 +158,11 @@ void UDropSweatNiagaraBridge::Unbind()
 	Handle.Reset();
 }
 
+DECLARE_CYCLE_STAT(TEXT("DropSweat Niagara Push"), STAT_DropSweatNiagaraPush, STATGROUP_DropSweat);
+
 void UDropSweatNiagaraBridge::OnEvaluated(const FDropSweatFrame& Frame)
 {
+	SCOPE_CYCLE_COUNTER(STAT_DropSweatNiagaraPush);
 	UNiagaraComponent* Target = GetNiagaraComponent();
 	UDropSweatComponent* Source = BoundDropSweat.Get();
 	if (!Target || !Source)

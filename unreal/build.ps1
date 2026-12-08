@@ -1,5 +1,6 @@
 # Commandes du plugin DropSweat (PLAN §8.6).
-#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map] [-Niagara drops|splash]]
+#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static] [-Niagara drops|splash] [-LodSweep]]
+#     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace]]
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
 # -NoHotReloadFromIDE (sinon « Unable to build while Live Coding is active »).
 param(
@@ -7,13 +8,18 @@ param(
     [switch]$Content,
     [switch]$Test,
     [switch]$Shots,
+    [switch]$LodSweep,
+    [switch]$Bench,
+    [switch]$NoTrace,
+    [int]$BenchFrames = 600,
+    [double]$Intensity = -1,
     [string]$Filter = 'DropSweat',
-    [ValidateSet('ledge', 'character', 'map')] [string]$Scene = 'ledge',
+    [ValidateSet('ledge', 'character', 'map', 'static')] [string]$Scene = 'ledge',
     [ValidateSet('', 'drops', 'splash')] [string]$Niagara = '',
     [string]$Engine = 'C:\Program Files\Epic Games\UE_5.9\Engine'
 )
 $ErrorActionPreference = 'Stop'
-if (-not ($Build -or $Content -or $Test -or $Shots)) { $Build = $true }
+if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench)) { $Build = $true }
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $project = (Resolve-Path (Join-Path $root 'DropSweatHost\DropSweatHost.uproject')).Path
@@ -64,15 +70,52 @@ if ($Shots) {
     # sueur à 20 et 45 s, pose figée, puis en lecture (tools/shots/out/ue36 ; retard au squelette dans le journal)
     # -Niagara drops|splash (jalon 3.7) : gouttes dessinées par NS_DropSweat_Drops (rendu ISM coupé, particules
     # comparées aux poses ISM), ou éclaboussures NS_DropSweat_Splash sur les impacts (tools/shots/out/ue37)
-    $out = Join-Path (Split-Path -Parent $root) $(if ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
+    # -LodSweep (jalon 3.8) : caméra reculée puis rapprochée, niveaux de détail choisis par le composant (tools/shots/out/ue38)
+    $out = Join-Path (Split-Path -Parent $root) $(if ($LodSweep) { 'tools\shots\out\ue38' } elseif ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
     New-Item -ItemType Directory -Force $out | Out-Null
-    $logName = $(if ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
+    $logName = $(if ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
     # -Scene map : carte de démonstration générée par -Content, ouverte telle quelle
     $map = $(if ($Scene -eq 'map') { '/Game/DropSweatDemo/L_DropSweat_Demo' } else { '/Engine/Maps/Entry' })
     $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-windowed',
         '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", "-DropSweatScene=$Scene", '-DropSweatAnim', '-unattended', '-nosplash', "-log=$logName")
     if ($Niagara) { $shotArgs += "-DropSweatNiagara=$Niagara" }
+    if ($LodSweep) { $shotArgs += '-DropSweatLodSweep' }
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $shotArgs -PassThru -Wait
     Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
     if ($p.ExitCode -ne 0) { throw "captures : code $($p.ExitCode)" }
+}
+if ($Bench) {
+    # banc de mesure (jalon 3.8) : 2560 × 1440, synchronisation verticale coupée, lecture continue ; le journal donne le
+    # coût du composant, des fils et du GPU avec les gouttes (niveau 0) puis sans (niveau 2) ; la trace Insights porte
+    # les régions DropSweat_on et DropSweat_off, exportées en statistiques de minuteurs (tools/bench/out, ignoré par git)
+    $out = Join-Path (Split-Path -Parent $root) 'tools\bench\out'
+    New-Item -ItemType Directory -Force $out | Out-Null
+    $tag = $Scene + $(if ($Niagara) { "-$Niagara" } else { '' }) + $(if ($Intensity -ge 0) { "-i$Intensity" } else { '' })
+    $trace = Join-Path $out "bench-$tag.utrace"
+    if (Test-Path $trace) { Remove-Item $trace }
+    $logName = "DropSweatBench-$tag.log"
+    $benchArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatShotMode', '-game', '-windowed', '-ForceRes',
+        '-resx=2560', '-resy=1440', "-DropSweatScene=$Scene", "-DropSweatBench=$BenchFrames", '-unattended', '-nosplash', "-log=$logName",
+        '-dpcvars=r.VSync=0,t.MaxFPS=0')
+    if (-not $NoTrace) {
+        # -NoTrace : aucune trace ni événement nommé, seuls les minuteurs internes du composant (journal)
+        # les compteurs de cycles (DropSweat Evaluate, Instances, Niagara Push) ne sont émis dans la trace qu'avec les
+        # événements nommés (GCycleStatsShouldEmitNamedEvents, LaunchEngineLoop)
+        $benchArgs += @('-trace=cpu,gpu,frame,region,bookmark,log', "-tracefile=`"$trace`"", '-statnamedevents')
+    }
+    if ($Niagara) { $benchArgs += "-DropSweatNiagara=$Niagara" }
+    if ($Intensity -ge 0) { $benchArgs += "-DropSweatIntensity=$Intensity" }
+    $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $benchArgs -PassThru -Wait
+    Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
+    if ($p.ExitCode -ne 0) { throw "banc : code $($p.ExitCode)" }
+    if ($NoTrace) { return }
+    # statistiques des minuteurs par région (une sortie par région, {region} remplacé par Insights)
+    $cmds = Join-Path $out "bench-$tag.cmd.txt"
+    $csv = (Join-Path $out "bench-$tag-{region}.csv").Replace('\', '/')
+    Set-Content -Path $cmds -Encoding UTF8 -Value "TimingInsights.ExportTimerStatistics `"$csv`" -region=DropSweat_on,DropSweat_off"
+    $insightsLog = Join-Path $out "bench-$tag.insights.log"
+    $q = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealInsights.exe" -PassThru -Wait -ArgumentList @("-OpenTraceFile=`"$trace`"", '-NoUI', '-AutoQuit',
+        "-ExecOnAnalysisCompleteCmd=`"@=$cmds`"", "-ABSLOG=`"$insightsLog`"", '-log')
+    Get-ChildItem $out -Filter "bench-$tag-*.csv" | ForEach-Object { Write-Host "Insights : $($_.FullName)" }
+    if ($q.ExitCode -ne 0) { Write-Host "Insights : code $($q.ExitCode) (voir $insightsLog)" }
 }

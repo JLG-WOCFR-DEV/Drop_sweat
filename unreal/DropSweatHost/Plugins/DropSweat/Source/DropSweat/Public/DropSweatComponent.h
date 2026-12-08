@@ -48,9 +48,45 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat", meta = (ClampMin = "0", ClampMax = "1"))
 	float Dryness = 0.f;
 
-	/** distance de disparition des gouttes (cm, 0 = sans limite) */
+	/**
+	 * distance de disparition des gouttes (cm, 0 = sans limite) : au-delà, entre la vue et la sphère englobante du
+	 * support, le composant passe au niveau 2 (plus aucune évaluation)
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat")
 	float MaxDrawDistance = 0.f;
+
+	/*
+	 * Niveaux de détail (PLAN §5.5, mêmes règles que DropSweatPlayer), en pixels d'écran par millimètre au point du
+	 * support le plus proche de la vue :
+	 *   0 : gouttes, humidité, micro-condensation ;
+	 *   1 (sous Lod1PxPerMm) : sans micro-condensation ; les gouttes dont le diamètre à l'écran passe sous
+	 *       DropMinPixels fondent (les plus petites d'abord) ;
+	 *   2 (sous Lod2PxPerMm) : plus aucune évaluation de piste, humidité constante (moyenne du fichier).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail", meta = (ClampMin = "0"))
+	float Lod1PxPerMm = 4.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail", meta = (ClampMin = "0"))
+	float Lod2PxPerMm = 0.5f;
+
+	/** diamètre à l'écran (pixels) sous lequel une goutte fond au niveau 1 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail", meta = (ClampMin = "0"))
+	float DropMinPixels = 1.5f;
+
+	/** marge relative entre l'entrée et la sortie d'un niveau (évite le battement) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail", meta = (ClampMin = "0"))
+	float LodHysteresis = 0.15f;
+
+	/** niveau imposé (0, 1, 2) ; −1 = calculé */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail", meta = (ClampMin = "-1", ClampMax = "2"))
+	int32 ForcedLod = -1;
+
+	/**
+	 * en jeu, suspend l'évaluation tant que le maillage support n'est pas dessiné (hors champ, caché) : le temps de
+	 * boucle avance, les instances restent figées, aucun impact n'est remonté
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail")
+	bool bPauseWhenNotRendered = true;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat")
 	bool bAutoPlay = true;
@@ -134,6 +170,18 @@ public:
 	double GetStatEvalMs() const { return StatEvalMs; }
 	double GetStatUpdateMs() const { return StatUpdateMs; }
 
+	/** niveau de détail courant (0, 1, 2), pixels par millimètre mesurés (0 sans vue), image suspendue (hors rendu) */
+	UFUNCTION(BlueprintCallable, Category = "DropSweat")
+	int32 GetLod() const { return Lod; }
+	double GetStatPxPerMm() const { return StatPxPerMm; }
+	bool IsPaused() const { return bPaused; }
+
+	/** Niveau suivant `Current` pour `PxPerMm` (seuils, marge relative de sortie). */
+	static int32 SelectLod(double PxPerMm, int32 Current, double Lod1PxPerMm, double Lod2PxPerMm, double Hysteresis);
+
+	/** Niveau 1 : fondu (Misc.x) des gouttes par diamètre à l'écran, smoothstep(min, 2 min) ; PxPerCm au support. */
+	static void FadeBySize(FDropSweatFrame& Frame, double PxPerCm, double DropMinPixels);
+
 	virtual void OnRegister() override;
 	virtual void OnUnregister() override;
 	virtual void BeginPlay() override;
@@ -188,8 +236,6 @@ private:
 	/** emplacement d'instance de chaque goutte de l'image précédente (vecteurs de mouvement corrects) */
 	struct FSlots
 	{
-		TMap<uint64, int32> Prev;
-		TMap<uint64, int32> Next;
 		TArray<int32> Free;
 		TArray<FTransform> Current;
 		TArray<FTransform> Previous;
@@ -198,8 +244,36 @@ private:
 	};
 	FSlots CapSlots;
 	FSlots SphereSlots;
+	/**
+	 * Emplacement de chaque source de goutte (FDropSweatFrame::Source) et numéro de la mise à jour qui l'a écrit : une
+	 * goutte est suivie quand sa source a été écrite à la mise à jour précédente. Table directe, sans hachage.
+	 */
+	struct FSlotEntry
+	{
+		uint32 Stamp = 0;
+		int32 Slot = INDEX_NONE;
+	};
+	TArray<FSlotEntry> SlotTable;
+	uint32 SlotStamp = 1;
+	/** emplacement de chaque goutte de la trame et goutte suivie (tableaux de travail gardés d'une image à l'autre) */
+	TArray<int32> SlotOf;
+	TBitArray<> Reused;
+	TArray<int32> Pending;
+	TArray<FTransform> DropTransforms;
 	void Flush(UInstancedStaticMeshComponent* Ism, FSlots& Slots);
 
 	double StatEvalMs = 0;
 	double StatUpdateMs = 0;
+
+	/** niveau de détail : vue la plus proche (pixels par millimètre au support), niveau retenu */
+	int32 ComputeLod();
+	bool GetViewScale(double& OutPxPerMm, double& OutDistance) const;
+	void AdvanceTime(float DeltaSeconds);
+	int32 Lod = 0;
+	double StatPxPerMm = 0;
+	bool bPaused = false;
+	/** maillage support déjà vu dessiné depuis BeginPlay (la suspension n'agit qu'ensuite) */
+	bool bSeenRendered = false;
+	/** instances déjà vidées (niveau 2) : rien à réécrire */
+	bool bInstancesEmpty = false;
 };

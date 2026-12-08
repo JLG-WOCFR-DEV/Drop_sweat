@@ -11,6 +11,14 @@
 //     via UDropSweatNiagaraBridge, particules comparées à chaque image aux poses du rendu ISM ; splash, rendu ISM et
 //     éclaboussures NS_DropSweat_Splash sur les impacts, gouttelettes nées comparées aux impacts de l'image)
 //     [-DropSweatCapLo] (rendu ISM avec SM_DropCap_Lo, la calotte du système Niagara d'exemple)
+//     [-DropSweatScene=static] (jalon 3.8 : la capsule du personnage en maillage statique, même boucle)
+//     [-DropSweatBench[=images]] (jalon 3.8 : pas de capture ; lecture continue, coût du composant, des fils et du GPU
+//     avec les gouttes puis sans (niveau 2), régions de trace DropSweat_on et DropSweat_off pour Insights)
+//     [-DropSweatIntensity=x] (intensité du composant)
+//     [-DropSweatLodSweep] (jalon 3.8 : caméra reculée puis rapprochée par paliers le long de son axe, niveau de détail
+//     choisi par le composant ; à chaque palier px/mm, niveau, gouttes et paramètres d'humidité du support au journal,
+//     une capture à l'entrée de chaque niveau)
+// Hors -DropSweatLodSweep, le niveau 0 est imposé : les captures de comparaison gardent toutes les gouttes.
 // La capture attend la fin des compilations de shaders à la demande, puis 90 images de convergence (TSR, Lumen).
 #pragma once
 
@@ -22,6 +30,7 @@ class FNiagaraDataSet;
 class FNiagaraSystemInstance;
 class UDropSweatComponent;
 class UDropSweatNiagaraBridge;
+class UMeshComponent;
 class UNiagaraComponent;
 class USkeletalMeshComponent;
 
@@ -79,6 +88,37 @@ private:
 	// Niagara seul : particules contre poses du rendu ISM, après tous les ticks (Niagara tique en dernier)
 	bool bNiagaraDrops = false;
 	float AnimSeconds = 1.f;
+
+	// banc de mesure (jalon 3.8) : lecture continue, phases « on » (niveau 0) et « off » (niveau 2), régions de trace
+	int32 BenchFrames = 0;
+	int32 BenchPhase = 0;
+	int32 BenchCount = 0;
+	double BenchGpuOn = 0;
+	struct FBench
+	{
+		TArray<float> Component;
+		TArray<float> Gpu;
+		double Eval = 0, Update = 0, Push = 0, Game = 0, Render = 0;
+		int64 Drops = 0;
+	};
+	FBench Bench;
+	void StartBench();
+	void TickBench();
+
+	// balayage des niveaux de détail (jalon 3.8)
+	UPROPERTY(Transient)
+	TObjectPtr<UMeshComponent> HostMeshComponent;
+	TWeakObjectPtr<AActor> CameraActor;
+	bool bLodSweep = false;
+	int32 SweepStep = 0;
+	int32 SweepFrames = 0;
+	int32 SweepCaptured = 0; // bit par niveau capturé
+	int32 SweepLastLod = -1;
+	FString SweepPending;
+	FVector SweepTarget = FVector::ZeroVector;
+	FVector SweepAxis = FVector::ZeroVector;
+	TArray<double> SweepDistances;
+	void TickLodSweep();
 	int32 NiagaraFrames = 0;
 	int32 NiagaraCountMismatch = 0;
 	int32 NiagaraTagMismatch = 0;

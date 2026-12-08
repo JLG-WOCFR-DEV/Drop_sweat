@@ -13,6 +13,12 @@ public:
 	virtual ~IDropSweatSurface() = default;
 	virtual void Position(uint32 Tri, double U, double V, double Out[3]) const = 0;
 	virtual void Normal(uint32 Tri, double U, double V, double Out[3]) const = 0;
+
+	/**
+	 * Appelé avant une évaluation parallèle : ensuite, Position et Normal peuvent être appelés de plusieurs fils à la fois
+	 * jusqu'à la prochaine modification de la surface. Rien à faire pour une surface sans cache.
+	 */
+	virtual void PrepareConcurrentReads() const {}
 };
 
 /**
@@ -56,6 +62,8 @@ public:
 
 	virtual void Position(uint32 Tri, double U, double V, double Out[3]) const override;
 	virtual void Normal(uint32 Tri, double U, double V, double Out[3]) const override;
+	/** Skinne tous les sommets de l'image (en parallèle) : le cache paresseux n'est plus écrit pendant l'évaluation. */
+	virtual void PrepareConcurrentReads() const override;
 
 	/** Position skinnée d'un sommet du proxy, repère du maillage (unités Unreal). */
 	FVector3d SkinnedVertex(int32 Vertex) const { Skin(Vertex); return P[Vertex]; }
@@ -157,6 +165,12 @@ struct DROPSWEAT_API FDropSweatFrame
 
 	TArray<double> Time;
 
+	/**
+	 * Source de la goutte dans le fichier, unique dans une trame : piste J copie C → J·Copies + C, arc J copie C →
+	 * (pistes + J)·Copies + C. Même identité que (nature, copie, identifiant), en indice dense (< GetSourceCount()).
+	 */
+	TArray<int32> Source;
+
 	UPROPERTY(BlueprintReadOnly, Category = "DropSweat")
 	TArray<FDropSweatImpact> Impacts;
 
@@ -185,22 +199,53 @@ public:
 	double GetTickRate() const { return TickRate; }
 	double GetLoopSeconds() const { return LoopTicks / TickRate; }
 	int32 GetCopies() const { return Copies; }
+	/** Borne des indices de FDropSweatFrame::Source. */
+	int32 GetSourceCount() const { return (File.Tracks.Num() + File.Arcs.Num()) * Copies; }
 
 	/** Graine de forme d'une goutte (hachage identique à shapeSeed). */
 	static float ShapeSeed(uint32 Id);
 
+	/**
+	 * Raccourcis de parcours (index des tranches, rang minimal des pistes), sans effet sur la trame ; faux = toutes les
+	 * pistes et toutes les clés, référence des tests.
+	 */
+	bool bShortcuts = true;
+
+	/**
+	 * Pistes évaluées par blocs sur les fils de travail (ParallelFor) quand la tranche courante en compte assez ; blocs
+	 * concaténés dans l'ordre, trame identique à l'évaluation sur un seul fil.
+	 */
+	bool bParallel = true;
+
 private:
 	int32 KeyAt(int32 J, int32 C, double Rel);
+	int32 EvalTrack(int32 J, double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, int32 Cap, const FDropSweatSpace& Space);
 	int32 EvalTracks(double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, const FDropSweatSpace& Space);
 	int32 EvalArcs(double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, const FDropSweatSpace& Space);
 	void CollectImpacts(double Pt, double Span, const IDropSweatSurface& Surface, TArray<FDropSweatImpact>& Impacts, const FDropSweatSpace& Space);
 	static void Write(FDropSweatFrame& Out, int32 I, const FDropSweatSpace& Space, double X, double Y, double Z, double R, double Nx, double Ny, double Nz,
-		double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time);
+		double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time, int32 Source);
 
 	const FDropSweatFile& File;
 	double TickRate = 120.0;
 	int32 LoopTicks = 1;
 	int32 Copies = 2;
+	/**
+	 * Index des pistes par tranche de boucle (jalon 3.8) : la tranche B liste, par indice croissant, les pistes actives à
+	 * au moins un instant de [B·w, (B+1)·w). L'évaluation ne parcourt que la liste de la tranche courante, sur-ensemble
+	 * ordonné des pistes actives : sortie identique au parcours complet, sans les ~90 % de pistes éteintes.
+	 */
+	int32 Slices = 1;
+	double SliceTicks = 1;
+	TArray<int32> SliceStart;
+	TArray<int32> SliceTracks;
+	/**
+	 * Rang minimal des clés de chaque piste : le rang interpolé n'est jamais en dessous, une piste dont le minimum
+	 * atteint l'intensité est écartée sans recherche de clé (même trame, coût proportionnel aux gouttes visibles).
+	 */
+	TArray<uint8> TrackMinRank;
+	/** trames des blocs de l'évaluation parallèle (réutilisées d'une image à l'autre) */
+	TArray<FDropSweatFrame> Chunks;
 	TArray<int32> Cursor;
 	/** dernière direction par copie (float, comme le Float32Array de référence), NaN = aucune */
 	TArray<float> LastDir;

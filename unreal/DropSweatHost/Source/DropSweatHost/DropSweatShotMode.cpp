@@ -35,6 +35,10 @@
 #include "Misc/Paths.h"
 #include "ShaderCompiler.h"
 #include "UnrealClient.h"
+#include "DynamicRHI.h"
+#include "Engine/GameViewportClient.h"
+#include "ProfilingDebugging/MiscTrace.h"
+#include "RenderTimer.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDropSweatShot, Log, All);
 
@@ -89,13 +93,18 @@ void ADropSweatShotMode::StartPlay()
 	FString Scene = TEXT("ledge");
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatScene="), Scene);
 	const bool bCharacter = Scene == TEXT("character");
-	FString TimesArg = bCharacter ? TEXT("20,45") : TEXT("7.3,15.9");
+	// static (jalon 3.8) : la capsule du personnage en maillage statique, même boucle (mesures sur support statique)
+	const bool bStaticChar = Scene == TEXT("static");
+	const bool bCharLook = bCharacter || bStaticChar;
+	FString TimesArg = bCharLook ? TEXT("20,45") : TEXT("7.3,15.9");
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatTimes="), TimesArg);
 	TArray<FString> Parts;
 	TimesArg.ParseIntoArray(Parts, TEXT(","));
 	for (const FString& P : Parts) Times.Add(FCString::Atof(*P));
 	bAnim = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAnim"));
-	Prefix = bCharacter ? TEXT("ue-char") : TEXT("ue");
+	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : TEXT("ue");
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatBench="), BenchFrames);
+	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatBench")) && BenchFrames <= 0) BenchFrames = 600;
 
 	if (Scene == TEXT("map"))
 	{
@@ -134,8 +143,8 @@ void ADropSweatShotMode::StartPlay()
 		return;
 	}
 
-	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bCharacter
-		? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
+	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
+		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
 	UAnimSequence* Anim = bCharacter ? LoadObject<UAnimSequence>(nullptr, TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim")) : nullptr;
 	if (!Binding || !MeshObject || !Binding->Asset || (bCharacter ? (!Anim || !Cast<USkeletalMesh>(MeshObject)) : !Cast<UStaticMesh>(MeshObject)))
@@ -176,7 +185,7 @@ void ADropSweatShotMode::StartPlay()
 	if (UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost")))
 	{
 		// personnage : instance à la couleur de peau générée par le commandlet
-		UMaterialInterface* Skin = bCharacter ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn) : nullptr;
+		UMaterialInterface* Skin = bCharLook ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn) : nullptr;
 		HostMesh->SetMaterial(0, Skin ? Skin : Host);
 	}
 	// lumière de l'exemple : soleil en (0,4 ; 0,8 ; 0,5) vers l'origine, glTF → Unreal (x, z, y)
@@ -193,6 +202,10 @@ void ADropSweatShotMode::StartPlay()
 	}
 	Drops->SetupAttachment(Ledge->GetRootComponent());
 	Drops->RegisterComponent();
+	HostMeshComponent = HostMesh;
+	// captures de comparaison et banc : niveau 0 imposé (toutes les gouttes) ; le balayage laisse le composant choisir
+	bLodSweep = FParse::Param(FCommandLine::Get(), TEXT("DropSweatLodSweep"));
+	Drops->ForcedLod = bLodSweep ? -1 : 0;
 	float DebugMode = 0.f;
 	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatDebug"))) DebugMode = 1.f;
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatDebug="), DebugMode);
@@ -267,17 +280,82 @@ void ADropSweatShotMode::StartPlay()
 
 	// caméra de l'exemple : (0,12 ; 0,04 ; 0,25) vers (0 ; 0 ; 0,02), champ vertical 35° à 1280 × 800 ; personnage
 	// (capsule de 0,74 m) : vu de trois quarts à 1,3 m
-	const FVector Eye = bCharacter ? ToUE(0.55, 0.55, 1.15) : ToUE(0.12, 0.04, 0.25);
-	const FVector Target = bCharacter ? ToUE(0, 0.37, 0) : ToUE(0, 0, 0.02);
-	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharacter ? 0.f : 1.f);
+	const FVector Eye = bCharLook ? ToUE(0.55, 0.55, 1.15) : ToUE(0.12, 0.04, 0.25);
+	const FVector Target = bCharLook ? ToUE(0, 0.37, 0) : ToUE(0, 0, 0.02);
+	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharLook ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
+	CameraActor = CamC->GetOwner();
+	SweepTarget = Target;
+	SweepAxis = (Eye - Target).GetSafeNormal();
 	if (Body || Niagara)
 	{
 		// retard au squelette, mesuré après tous les ticks d'acteurs : trame du composant contre une réévaluation sur la
 		// pose finale de l'image
 		PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ADropSweatShotMode::PostActorTick);
 	}
+	float IntensityArg = -1.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatIntensity="), IntensityArg)) Drops->Intensity = FMath::Clamp(IntensityArg, 0.f, 1.f);
+	if (BenchFrames > 0)
+	{
+		StartBench();
+		return;
+	}
+	if (bLodSweep)
+	{
+		// paliers de 0,45 m à ~20 m (× 1,25), puis retour : les seuils de sortie sont relevés de la marge d'hystérésis
+		Drops->Seek(Times.Num() ? Times[0] : 0.f);
+		for (double D = 45.0; D < 2000.0; D *= 1.25) SweepDistances.Add(D);
+		for (int32 K = SweepDistances.Num() - 2; K >= 0; --K)
+		{
+			const double Back = SweepDistances[K]; // copie : Add réalloue le tableau
+			SweepDistances.Add(Back);
+		}
+		UE_LOG(LogDropSweatShot, Display, TEXT("niveaux de détail : %d paliers, seuils %.2f et %.2f px/mm, marge %.2f, diamètre minimal %.1f px"),
+			SweepDistances.Num(), Drops->Lod1PxPerMm, Drops->Lod2PxPerMm, Drops->LodHysteresis, Drops->DropMinPixels);
+		return;
+	}
 	Begin(0);
+}
+
+void ADropSweatShotMode::TickLodSweep()
+{
+	if (GShaderCompilingManager && GShaderCompilingManager->IsCompiling()) return;
+	if (!SweepPending.IsEmpty())
+	{
+		if (FScreenshotRequest::IsScreenshotRequested() || IFileManager::Get().FileSize(*SweepPending) <= 0) return;
+		SweepPending.Empty();
+	}
+	if (!SweepDistances.IsValidIndex(SweepStep))
+	{
+		FPlatformMisc::RequestExit(false, TEXT("DropSweatLodSweep"));
+		return;
+	}
+	const double D = SweepDistances[SweepStep];
+	if (SweepFrames == 0 && CameraActor.IsValid()) CameraActor->SetActorLocation(SweepTarget + SweepAxis * D);
+	// tenue de 40 images par palier : niveau stable, convergence TSR des captures
+	if (++SweepFrames < 40) return;
+	SweepFrames = 0;
+
+	const int32 Lod = Drops->GetLod();
+	float WetOverride = -2.f, Micro = -2.f;
+	if (UMaterialInstanceDynamic* Mid = HostMeshComponent ? Cast<UMaterialInstanceDynamic>(HostMeshComponent->GetMaterial(0)) : nullptr)
+	{
+		Mid->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_WetOverride")), WetOverride);
+		Mid->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_MicroMask")), Micro);
+	}
+	UE_LOG(LogDropSweatShot, Display, TEXT("palier %2d %s : caméra à %.2f m, %.3f px/mm, niveau %d%s, %d gouttes, humidité imposée %.3f, micro-condensation %.2f"),
+		SweepStep, SweepStep < SweepDistances.Num() / 2 + 1 ? TEXT("aller ") : TEXT("retour"), D / 100.0, Drops->GetStatPxPerMm(), Lod,
+		Lod != SweepLastLod && SweepLastLod >= 0 ? TEXT(" (changement)") : TEXT(""), Drops->GetStatInstances(), WetOverride, Micro);
+	SweepLastLod = Lod;
+	++SweepStep;
+	if (!(SweepCaptured & (1 << Lod)))
+	{
+		SweepCaptured |= 1 << Lod;
+		SweepPending = FPaths::Combine(OutDir.IsEmpty() ? FPaths::ProjectSavedDir() / TEXT("Shots") : OutDir, FString::Printf(TEXT("%s-lod%d.png"), *Prefix, Lod));
+		IFileManager::Get().Delete(*SweepPending, false, true, true);
+		FScreenshotRequest::RequestScreenshot(SweepPending, false, false);
+		UE_LOG(LogDropSweatShot, Display, TEXT("capture %s"), *SweepPending);
+	}
 }
 
 void ADropSweatShotMode::Begin(int32 Index)
@@ -310,6 +388,16 @@ void ADropSweatShotMode::Begin(int32 Index)
 void ADropSweatShotMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (BenchFrames > 0)
+	{
+		TickBench();
+		return;
+	}
+	if (bLodSweep)
+	{
+		if (Drops) TickLodSweep();
+		return;
+	}
 	if (!Drops || !(Times.IsValidIndex(Shot) || bAnimRunning)) return;
 	// le jeu lancé depuis l'éditeur compile à la demande les shaders absents du cache : tant qu'ils compilent, les
 	// maillages concernés ne sont pas dessinés (gouttes absentes de la première capture après une régénération)
@@ -365,7 +453,9 @@ void ADropSweatShotMode::EndPlay(const EEndPlayReason::Type Reason)
 void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaSeconds)
 {
 	if (InWorld != GetWorld() || !Drops) return;
-	if (Niagara) VerifyNiagara();
+	// vérification particule par particule : relit tout le jeu de données à chaque image (≈ 12 ms de fil de jeu à
+	// 3 000 gouttes), coupée pendant le banc qui ne fait que mesurer
+	if (Niagara && BenchFrames <= 0) VerifyNiagara();
 	if (!bAnimRunning || !Body) return;
 	++LagFrames;
 	SkinnedFrames += Drops->IsFollowingSkeleton() ? 1 : 0;
@@ -517,4 +607,72 @@ void ADropSweatShotMode::LogNiagara() const
 			NiagaraFrames, SplashImpacts, SplashBorn, SplashCountMismatch, SplashMaxParticles, SplashMaxPos, SplashMaxConeAngle,
 			SplashBorn ? SplashMinSpeed : 0.0, SplashMaxSpeed, NiagaraPushMs);
 	}
+}
+
+// ---------------------------------------------------------------- banc de mesure (jalon 3.8)
+
+void ADropSweatShotMode::StartBench()
+{
+	// lecture continue depuis le premier instant, niveau 0 imposé (la caméra rapprochée resterait de toute façon au 0)
+	Drops->Seek(Times.Num() ? Times[0] : 0.f);
+	Drops->bAutoPlay = true;
+	Drops->ForcedLod = 0;
+	if (Body) Body->SetPlayRate(1.f);
+	BenchPhase = 0;
+	BenchCount = 0;
+	UE_LOG(LogDropSweatShot, Display, TEXT("banc : %d images par phase, intensité %.2f, rendu %s"), BenchFrames, Drops->Intensity, Niagara ? (Drops->bRenderWithInstancedMesh ? TEXT("ISM + Niagara") : TEXT("Niagara")) : TEXT("ISM"));
+}
+
+void ADropSweatShotMode::TickBench()
+{
+	// phases : 0 chauffe (gouttes), 1 mesure « on », 2 chauffe sans gouttes (niveau 2), 3 mesure « off »
+	if (GShaderCompilingManager && GShaderCompilingManager->IsCompiling()) return;
+	static const TCHAR* Names[] = { TEXT("chauffe"), TEXT("DropSweat_on"), TEXT("chauffe off"), TEXT("DropSweat_off") };
+	const int32 Length = (BenchPhase == 0) ? 120 : (BenchPhase == 2) ? 60 : BenchFrames;
+	if (BenchPhase == 1 || BenchPhase == 3)
+	{
+		// valeurs de l'image précédente (le composant tique après le mode de jeu, en TG_PostUpdateWork)
+		const double Component = Drops->GetStatEvalMs() + Drops->GetStatUpdateMs() + (Bridge ? Bridge->GetStatPushMs() : 0.0);
+		Bench.Component.Add(float(Component));
+		Bench.Eval += Drops->GetStatEvalMs();
+		Bench.Update += Drops->GetStatUpdateMs();
+		Bench.Push += Bridge ? Bridge->GetStatPushMs() : 0.0;
+		Bench.Drops += Drops->GetStatInstances();
+		Bench.Gpu.Add(float(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles())));
+		Bench.Game += FPlatformTime::ToMilliseconds(GGameThreadTime);
+		Bench.Render += FPlatformTime::ToMilliseconds(GRenderThreadTime);
+	}
+	if (++BenchCount < Length) return;
+
+	// fin de phase
+	if (BenchPhase == 1 || BenchPhase == 3)
+	{
+		TRACE_END_REGION(Names[BenchPhase]);
+		const int32 N = FMath::Max(1, Bench.Component.Num());
+		auto Percentile = [](TArray<float> V, double P) { if (V.IsEmpty()) return 0.0; V.Sort(); return double(V[FMath::Clamp(int32(P * (V.Num() - 1)), 0, V.Num() - 1)]); };
+		double GpuMean = 0;
+		for (float G : Bench.Gpu) GpuMean += G;
+		GpuMean /= N;
+		// taille de vue lue ici : au démarrage du mode de jeu, le viewport n'a pas encore sa taille
+		FVector2D Size(0, 0);
+		if (UGameViewportClient* V = GetWorld()->GetGameViewport()) V->GetViewportSize(Size);
+		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : vue %.0f × %.0f"), Names[BenchPhase], Size.X, Size.Y);
+		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : %d images, %.0f gouttes en moyenne ; composant %.3f ms en moyenne (évaluation %.3f, instances %.3f, poussée Niagara %.3f), médiane %.3f, 95e centile %.3f, max %.3f ; fil de jeu %.2f ms, fil de rendu %.2f ms, GPU %.3f ms en moyenne (médiane %.3f)"),
+			Names[BenchPhase], N, double(Bench.Drops) / N, (Bench.Eval + Bench.Update + Bench.Push) / N, Bench.Eval / N, Bench.Update / N, Bench.Push / N,
+			Percentile(Bench.Component, 0.5), Percentile(Bench.Component, 0.95), Percentile(Bench.Component, 1.0), Bench.Game / N, Bench.Render / N, GpuMean,
+			Percentile(Bench.Gpu, 0.5));
+		if (BenchPhase == 1) BenchGpuOn = Percentile(Bench.Gpu, 0.5);
+		else UE_LOG(LogDropSweatShot, Display, TEXT("banc : coût GPU des gouttes (médianes on − off) %.3f ms"), BenchGpuOn - Percentile(Bench.Gpu, 0.5));
+	}
+	++BenchPhase;
+	BenchCount = 0;
+	Bench = FBench();
+	if (BenchPhase == 2) Drops->ForcedLod = 2;
+	if (BenchPhase == 4)
+	{
+		LogNiagara();
+		FPlatformMisc::RequestExit(false, TEXT("DropSweatBench"));
+		return;
+	}
+	if (BenchPhase == 1 || BenchPhase == 3) TRACE_BEGIN_REGION(Names[BenchPhase]);
 }

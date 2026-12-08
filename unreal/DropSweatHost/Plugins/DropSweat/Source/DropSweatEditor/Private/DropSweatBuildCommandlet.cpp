@@ -48,19 +48,23 @@ namespace
 		return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("../.."), Relative));
 	}
 
+	enum class EMeshImport { Default, Skeletal, Static };
+
 	/** Importe un fichier par les fabriques de l'éditeur (glTF par Interchange, .dsweat par UDropSweatAssetFactory). */
-	TArray<UObject*> Import(const FString& File, const FString& Dest, const FString& Name, bool bSkeletal = false)
+	TArray<UObject*> Import(const FString& File, const FString& Dest, const FString& Name, EMeshImport As = EMeshImport::Default)
 	{
 		UAssetImportTask* Task = NewObject<UAssetImportTask>();
-		if (bSkeletal)
+		if (As != EMeshImport::Default)
 		{
-			// Le pipeline par défaut importe un glTF skinné en maillage statique ; la création du physics asset
-			// passe par un rendu de maillage squelettique absent en commandlet (assertion SkeletalRenderGPUSkin).
+			// Type de maillage imposé : selon le contenu, le pipeline par défaut fait d'un glTF skinné un maillage statique
+			// ou squelettique. En squelettique, la création du physics asset passe par un rendu de maillage squelettique
+			// absent en commandlet (assertion SkeletalRenderGPUSkin) : coupée.
+			const bool bSkeletal = As == EMeshImport::Skeletal;
 			UInterchangeGenericAssetsPipeline* Pipeline = NewObject<UInterchangeGenericAssetsPipeline>(Task);
-			Pipeline->CommonMeshesProperties->ForceAllMeshAsType = EInterchangeForceMeshType::IFMT_SkeletalMesh;
+			Pipeline->CommonMeshesProperties->ForceAllMeshAsType = bSkeletal ? EInterchangeForceMeshType::IFMT_SkeletalMesh : EInterchangeForceMeshType::IFMT_StaticMesh;
 			Pipeline->CommonMeshesProperties->bRecomputeNormals = false;
 			Pipeline->MeshPipeline->bCreatePhysicsAsset = false;
-			Pipeline->AnimationPipeline->bImportAnimations = true;
+			Pipeline->AnimationPipeline->bImportAnimations = bSkeletal;
 			UInterchangePipelineStackOverride* Override = NewObject<UInterchangePipelineStackOverride>(Task);
 			Override->AddPipeline(Pipeline);
 			Task->Options = Override;
@@ -122,6 +126,32 @@ namespace
 			*Name, Binding->AxisMap.X, Binding->AxisMap.Y, Binding->AxisMap.Z, Binding->SignMap.X, Binding->SignMap.Y, Binding->SignMap.Z, Binding->Scale,
 			Binding->MaxResidualCm, Binding->MeanResidualCm, Match.UVMismatch, Match.Ties, Binding->SkinBoneCount, Match.RenderWeights, Match.DescriptionWeights);
 		return (SaveAsset(Binding) ? 0 : 1) + (SaveAsset(Asset) ? 0 : 1);
+	}
+
+	/**
+	 * Interchange active Nanite sur un maillage importé, mais ses matériaux glTF (/InterchangeAssets/gltf) n'ont pas
+	 * l'usage Nanite : matériau par défaut en jeu. Contenu de plugin, jamais modifié : Nanite est coupé sur le maillage
+	 * de démonstration. Renvoie le nombre d'erreurs.
+	 */
+	int32 DisableNaniteWithoutUsage(UStaticMesh* Mesh)
+	{
+		if (!Mesh->IsNaniteEnabled()) return 0;
+		for (const FStaticMaterial& Slot : Mesh->GetStaticMaterials())
+		{
+			const UMaterial* Base = Slot.MaterialInterface ? Slot.MaterialInterface->GetMaterial() : nullptr;
+			if (Base && !Base->GetUsageByFlag(MATUSAGE_Nanite))
+			{
+				UE_LOG(LogDropSweatBuild, Display, TEXT("%s, %s : matériau de base %s sans usage Nanite, Nanite coupé sur le maillage"), *Mesh->GetName(),
+					*Slot.MaterialSlotName.ToString(), *Base->GetPathName());
+				FMeshNaniteSettings Settings = Mesh->GetNaniteSettings();
+				Settings.bEnabled = false;
+				Mesh->SetNaniteSettings(Settings);
+				Mesh->Build(true);
+				Mesh->PostEditChange();
+				return SaveAsset(Mesh) ? 0 : 1;
+			}
+		}
+		return 0;
 	}
 
 	/** Instance du matériau hôte d'exemple à la couleur de peau du personnage (tools/character : 0xc08a6c en sRGB). */
@@ -301,28 +331,7 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		return 1;
 	}
 	UE_LOG(LogDropSweatBuild, Display, TEXT("maillage : %s (Nanite %s)"), *Mesh->GetPathName(), Mesh->IsNaniteEnabled() ? TEXT("oui") : TEXT("non"));
-	// Interchange active Nanite sur le maillage, mais ses matériaux glTF (/InterchangeAssets/gltf) n'ont pas l'usage
-	// Nanite : matériau par défaut en jeu. Contenu de plugin, jamais modifié : Nanite est coupé sur ce maillage de
-	// démonstration (le matériau hôte de démonstration arrive au jalon 3.5).
-	if (Mesh->IsNaniteEnabled())
-	{
-		for (const FStaticMaterial& Slot : Mesh->GetStaticMaterials())
-		{
-			const UMaterial* Base = Slot.MaterialInterface ? Slot.MaterialInterface->GetMaterial() : nullptr;
-			if (Base && !Base->GetUsageByFlag(MATUSAGE_Nanite))
-			{
-				UE_LOG(LogDropSweatBuild, Display, TEXT("%s : matériau de base %s sans usage Nanite, Nanite coupé sur le maillage"),
-					*Slot.MaterialSlotName.ToString(), *Base->GetPathName());
-				FMeshNaniteSettings Settings = Mesh->GetNaniteSettings();
-				Settings.bEnabled = false;
-				Mesh->SetNaniteSettings(Settings);
-				Mesh->Build(true);
-				Mesh->PostEditChange();
-				Errors += SaveAsset(Mesh) ? 0 : 1;
-				break;
-			}
-		}
-	}
+	Errors += DisableNaniteWithoutUsage(Mesh);
 
 	// environnement d'éclairage des exemples Three.js (RoomEnvironment), exporté par « pnpm envmap »
 	const FString Env = RepoPath(TEXT("tools/envmap/room.hdr"));
@@ -362,7 +371,7 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 	else
 	{
 		const FString CharDest = Dest / TEXT("Character");
-		const TArray<UObject*> CharObjects = Import(CharGlb, CharDest, TEXT("SK_Character"), true);
+		const TArray<UObject*> CharObjects = Import(CharGlb, CharDest, TEXT("SK_Character"), EMeshImport::Skeletal);
 		USkeletalMesh* Skel = FindFirst<USkeletalMesh>(CharObjects);
 		UAnimSequence* Anim = FindFirst<UAnimSequence>(CharObjects);
 		// réimport : Interchange ne renvoie que le maillage, l'animation déjà présente est mise à jour sur place
@@ -384,6 +393,20 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 			CharAnim = Anim;
 			Skin = BuildSkinMaterial(CharDest / TEXT("MI_DropSweat_Skin"));
 			if (!Skin) ++Errors;
+
+			// même capsule en maillage statique et même boucle : support statique des mesures du jalon 3.8 (PLAN §11,
+			// 1 500 gouttes sur support statique)
+			UStaticMesh* CharStatic = FindFirst<UStaticMesh>(Import(CharGlb, CharDest, TEXT("SM_CharacterStatic"), EMeshImport::Static));
+			if (!CharStatic)
+			{
+				UE_LOG(LogDropSweatBuild, Error, TEXT("personnage statique : import de %s sans UStaticMesh"), *CharGlb);
+				++Errors;
+			}
+			else
+			{
+				Errors += DisableNaniteWithoutUsage(CharStatic);
+				Errors += BindAndSave(CharAsset, CharStatic, CharDest / TEXT("DSB_CharacterStatic"));
+			}
 		}
 	}
 

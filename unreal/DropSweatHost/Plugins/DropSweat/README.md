@@ -67,6 +67,120 @@ donc les gouttes n'ont pas une image de retard.
 `unreal/build.ps1 -Shots [-Scene character|map]` capture ces scènes en jeu. Pour le personnage et la carte, le
 journal donne aussi le retard des gouttes au squelette, mesuré après les ticks d'acteurs.
 
+## Guide d'intégration en jeu
+
+### Réglages du composant
+
+| Propriété | Défaut | Effet |
+| --- | --- | --- |
+| `Intensity` | 1 | Part des gouttes visibles, choisie par rang : à 0,3, seules les pistes de rang < 0,3 sont évaluées. Pilote aussi la force de l'humidité (`DropSweat_Intensity`). Les gouttes entrent et sortent en fondu de rang : pas d'apparition brutale. |
+| `Dryness` | 0 | Séchage forcé (abri, sortie de la pluie). Intensité effective des gouttes = `Intensity × (1 − Dryness)`. Le matériau atténue l'humidité du même facteur. |
+| `TimeScale` | 1 | Vitesse de lecture de la boucle. |
+| `MaxDrawDistance` | 0 | Distance (cm) au-delà de laquelle le composant passe au niveau 2. Règle aussi la distance de disparition des instances. |
+| `bRenderWithInstancedMesh` | vrai | Faux pour un rendu par Niagara seul. |
+| `bDriveHostMaterials` | vrai | Écrit les paramètres `DropSweat_*` des matériaux du support. |
+
+`Intensity` et `Dryness` peuvent changer à chaque image (Blueprint ou C++), sans coût de reconstruction. Pour une
+averse qui monte, animer `Intensity`. Pour un personnage qui s'abrite, animer `Dryness` de 0 à 1 sur la durée de
+séchage voulue. Le composant n'anime pas `Dryness` lui-même : c'est un facteur appliqué tel quel, et la durée de
+séchage du bake (`DropSweat_DryTime`) ne règle que la traîne humide à l'intérieur de la boucle.
+
+### Niveaux de détail
+
+Le niveau dépend des pixels d'écran par millimètre de surface, au point du support le plus proche de la vue. Avec un
+champ horizontal de 53,5° et 1 280 pixels de large, cela fait environ 1,27 px/mm divisé par la distance en mètres.
+
+| Niveau | Condition | Contenu |
+| --- | --- | --- |
+| 0 | au-dessus de `Lod1PxPerMm` (4) | gouttes, humidité, micro-condensation |
+| 1 | sous `Lod1PxPerMm` | Sans micro-condensation (`DropSweat_MicroMask` = 0). Les gouttes dont le diamètre à l'écran passe sous `DropMinPixels` (1,5 px) fondent, les plus petites d'abord. |
+| 2 | sous `Lod2PxPerMm` (0,5) | Plus aucune évaluation ni instance. Humidité constante, égale à la moyenne du bake (`DropSweat_WetOverride`). |
+
+- `LodHysteresis` (0,15) : marge relative entre l'entrée et la sortie d'un niveau, pour éviter le battement.
+- `ForcedLod` : impose un niveau (−1 = calculé).
+- `bPauseWhenNotRendered` : hors champ, le temps de boucle avance mais rien n'est évalué. Au retour dans le champ,
+  la trame est juste, puisque la lecture est déterministe.
+
+Exemple mesuré sur le personnage, en 1 280 × 800 (`build.ps1 -Shots -LodSweep -Scene character`) :
+
+| Sens du balayage | Passage | Distance | px/mm |
+| --- | --- | --- | --- |
+| aller | 0 → 1 | 0,88 m | 2,69 |
+| aller | 1 → 2 | 3,35 m | 0,43 |
+| retour | 2 → 1 | 2,15 m | 0,73 |
+| retour | 1 → 0 | 0,56 m | 8,2 |
+
+Le nombre de gouttes passe de 2 965 au niveau 0 à 1 765 à 0,88 m, puis à 717 à 2,68 m. Les seuils se règlent par
+support : un visage en gros plan peut garder le niveau 0 plus loin.
+
+### Rendu ISM ou pont Niagara
+
+- **ISM** (défaut) : deux `UInstancedStaticMeshComponent` transitoires, attachés au support. Les calottes et les
+  gouttes en vol restent sur un même emplacement d'instance d'une image à l'autre, ce qui donne des vélocités justes
+  au TSR. Les calottes prennent les bornes du support (`bUseAttachParentBound`), car elles reposent dessus.
+- **Niagara** : voir la section Niagara ci-dessous. Coût de jeu du même ordre (mesures plus bas). Les particules,
+  recréées à chaque image, n'ont pas de vélocité.
+- **Hybride** : ISM pour les gouttes (vélocités justes), Niagara pour les éclaboussures.
+
+Pour la logique de jeu, `GetCurrentFrame()` et l'événement `OnEvaluated` donnent la trame de l'image en repère local
+du support, en cm. On y trouve les positions, les rayons et les impacts de l'image, par exemple pour jouer un son de
+goutte.
+
+### Mesurer
+
+- `stat DropSweat` en jeu donne quatre compteurs :
+  - `DropSweat Evaluate` : pistes, arcs et skinning des sommets utiles ;
+  - `DropSweat Instances` : poses et mise à jour ISM ;
+  - `DropSweat Materials` ;
+  - `DropSweat Drops` : nombre de gouttes.
+  
+  Le pont ajoute `DropSweat Niagara Push`.
+- **Unreal Insights** (`-trace=cpu,frame -statnamedevents`) : les mêmes compteurs y apparaissent comme minuteurs.
+  Sans `-statnamedevents`, les compteurs `stat` n'émettent rien dans la trace. Sous-portées :
+  - `DropSweat_EvalTracks` (morceaux parallèles) ;
+  - `DropSweat_SkinAll` ;
+  - `DropSweat_DropTransforms` (parallèle) ;
+  - `DropSweat_Slots`, `DropSweat_Transforms`, `DropSweat_Flush`.
+  
+  Côté moteur, la mise à jour du proxy ISM se fait en fin d'image (`FISMCInstanceDataSceneProxy_Update`, dans
+  `DeferredRenderUpdates_GameThread`) et n'est pas comptée dans `DropSweat Instances`.
+- **Banc** :
+
+  ```
+  build.ps1 -Bench [-Scene ledge|static|character] [-Intensity x] [-Niagara drops] [-NoTrace]
+  ```
+
+  - Lance le jeu en 2 560 × 1 440 et joue deux phases de 600 images : composant actif (`DropSweat_on`), puis caché
+    (`DropSweat_off`).
+  - Le journal donne, par phase : composant moyen, médiane, 95e centile, fil de jeu, fil de rendu et GPU. Le coût GPU
+    des gouttes est la différence des médianes entre les deux phases.
+  - Avec trace, les statistiques de minuteurs Insights de chaque région sont exportées dans `tools/bench/out`.
+  - `-NoTrace` donne les chiffres sans le surcoût de la trace.
+- **Balayage des niveaux** : `build.ps1 -Shots -LodSweep -Scene character`. La caméra recule de 0,45 à 20 m puis
+  revient. Le journal donne une ligne par palier (px/mm, niveau, gouttes, `WetOverride`, `MicroMask`), et une capture
+  est prise à l'entrée de chaque niveau (`tools/shots/out/ue38/ue-char-lod*.png`).
+
+### Coûts mesurés
+
+Mesures en 2 560 × 1 440 et en Development, dans l'éditeur lancé en `-game`, sur 16 cœurs, avec `-NoTrace`.
+Toutes les durées sont en ms. Le budget est celui du PLAN §11.
+
+| Scène | Gouttes | Composant (moyenne) | Médiane | p95 | Fil de jeu (on / off) | GPU des gouttes | Budget |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| rebord, ISM | 811 | 0,162 | 0,138 | 0,390 | 1,34 / 1,17 | 0,116 | 0,3 |
+| statique, intensité 0,3, ISM | 1 531 | **0,329** | 0,290 | 0,543 | 1,58 / 1,17 | 0,153 | 0,3 |
+| statique, ISM | 3 004 | 0,386 | 0,341 | 0,643 | 1,62 / 1,20 | 0,198 | — |
+| personnage, ISM | 2 998 | 0,416 | 0,378 | 0,677 | 1,77 / 1,25 | 0,201 | 0,8 |
+| rebord, Niagara | 812 | 0,194 | 0,157 | 0,437 | 1,51 / 1,29 | 0,214 | 0,3 |
+| statique, intensité 0,3, Niagara | 1 526 | 0,299 | 0,263 | 0,503 | 1,63 / 1,26 | 0,234 | 0,3 |
+| personnage, Niagara | 3 003 | 0,460 | 0,421 | 0,696 | 1,84 / 1,33 | 0,238 | 0,8 |
+
+- Le budget GPU des gouttes, 0,5 ms en 1440p, est tenu partout.
+- Le budget squelettique, 0,8 ms, est tenu avec deux fois plus de gouttes que prévu.
+- Le budget statique de 0,3 ms pour 1 500 gouttes est dépassé de 10 % en moyenne avec le rendu ISM. La médiane est
+  dans le budget. Le dépassement vient de l'API ISM du moteur (détails dans `docs/JOURNAL.md`, jalon 3.8). Avec le
+  pont Niagara, la même scène tient le budget.
+
 ## Insérer `MF_DropSweat_Wetness` dans un matériau existant
 
 1. Ouvrir le matériau du support et poser un nœud *Material Function Call* sur `MF_DropSweat_Wetness`.
