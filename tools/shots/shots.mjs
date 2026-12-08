@@ -1,7 +1,9 @@
 // Captures automatiques du Studio (PLAN §7.4).
-// Usage : node tools/shots/shots.mjs [liste.json | url-query ...] [--headed] [--out dir]
+// Usage : node tools/shots/shots.mjs [liste.json | url-query ...] [--headed] [--out dir] [--root dir] [--preview]
+// --root : application Vite servie (défaut apps/studio ; examples/minimal pour l'exemple du jalon 2.6).
+// --preview : sert le build de production (dist/, à construire avant) au lieu du serveur de développement.
 // Sans argument : liste par défaut tools/shots/list.json.
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 import { chromium } from '@playwright/test';
 import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
@@ -13,7 +15,9 @@ const args = process.argv.slice(2);
 const headed = args.includes('--headed');
 const outIdx = args.indexOf('--out');
 const outDir = resolve(outIdx >= 0 ? args[outIdx + 1] : resolve(here, 'out'));
-const rest = args.filter((a, i) => !a.startsWith('--') && !(outIdx >= 0 && i === outIdx + 1));
+const rootIdx = args.indexOf('--root');
+const appRoot = resolve(root, rootIdx >= 0 ? args[rootIdx + 1] : 'apps/studio');
+const rest = args.filter((a, i) => !a.startsWith('--') && !(outIdx >= 0 && i === outIdx + 1) && !(rootIdx >= 0 && i === rootIdx + 1));
 
 let shots;
 if (rest.length === 0 || rest[0].endsWith('.json')) {
@@ -24,8 +28,11 @@ if (rest.length === 0 || rest[0].endsWith('.json')) {
 }
 mkdirSync(outDir, { recursive: true });
 
-const server = await createServer({ root: resolve(root, 'apps/studio'), configFile: resolve(root, 'apps/studio/vite.config.ts'), server: { port: 5178, strictPort: false }, logLevel: 'error' });
-await server.listen();
+const viteOpts = { root: appRoot, configFile: resolve(appRoot, 'vite.config.ts'), logLevel: 'error' };
+const server = args.includes('--preview')
+  ? await preview({ ...viteOpts, preview: { port: 5178, strictPort: false } })
+  : await createServer({ ...viteOpts, server: { port: 5178, strictPort: false } });
+if (server.listen) await server.listen();
 const base = server.resolvedUrls.local[0];
 
 const browser = await chromium.launch({

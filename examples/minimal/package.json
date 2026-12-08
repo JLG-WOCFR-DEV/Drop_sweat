@@ -1,0 +1,19 @@
+{
+  "name": "example-minimal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/prepare.mjs && vite --port 5179 --strictPort",
+    "build": "node scripts/prepare.mjs && vite build",
+    "preview": "vite preview --port 5179 --strictPort",
+    "assets": "node --experimental-strip-types --no-warnings scripts/make-assets.ts"
+  },
+  "dependencies": {
+    "@drop-sweat/three": "workspace:*",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0"
+  }
+}

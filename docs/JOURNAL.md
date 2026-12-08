@@ -519,3 +519,58 @@ de référence à régénérer.
 - **Temps réel** : Stuppacher et Supan (2007), CESCG, « Rendering of Water Drops in Real-Time » (carte de hauteur
   sur GPU) ; Chen, Chen et Wong (2013), « A heuristic approach to the simulation of water drops and flows on glass
   panes » ; Kaneda, Kagawa et Yamashita (1993), « Animation of Water Droplets on a Glass Plate ».
+
+
+## 2026-12-08 — Jalon 2.6 (paquet et exemple minimal)
+
+- **Build de `@drop-sweat/three`** (`pnpm --filter @drop-sweat/three build`) :
+  - Vite 8 en mode bibliothèque (`packages/three/vite.config.ts`) : un module ES `dist/drop-sweat-three.js` de 49,8 Ko
+    (16,6 Ko gzip), non minifié, avec table de correspondance. `three` (`three/webgpu`, `three/tsl`) reste externe.
+    Vite 8 utilise Rolldown : l'option est `build.rolldownOptions` (`rollupOptions` est dépréciée, vérifié dans
+    `vite/dist/node/index.d.ts`) ;
+  - `@drop-sweat/format` est privé : il est inclus dans le module et passe en `devDependencies` ;
+  - déclarations : `tsc -p tsconfig.build.json` (TypeScript 7) émet celles de three et de format sous `dist/types`,
+    puis `scripts/dts.mjs` remplace `@drop-sweat/format` par un chemin relatif et les extensions `.ts` par `.js`.
+    `dist/index.d.ts` réexporte l'entrée ;
+  - `index.ts` réexporte les types utiles de format (`DsweatFile`, `DsweatMeta`, `ImpactEvent`, `SurfaceSampler`) ;
+  - `package.json` : `exports` vers les sources dans l'espace de travail, `publishConfig.exports` vers `dist`,
+    `files: ["dist"]`, `sideEffects: false` (aucune instruction exécutée au chargement dans three et format,
+    vérifié) ;
+  - **vérification du paquet** : `pnpm pack`, installation du tarball dans un projet isolé hors dépôt, `tsc` avec une
+    configuration standard (`moduleResolution: Bundler`, `strict`, **`skipLibCheck: false`**) : aucune erreur. Un
+    import Node du module installé évalue le fichier de l'exemple à τ = 7,3 s : 796 instances, comme le navigateur.
+- **Exemple minimal** (`examples/minimal`, `pnpm example`, port 5179) :
+  - une page (`index.html`, `src/main.ts`) : `GLTFLoader`, `loadDropSweat`, `DropSweatPlayer`, `OrbitControls`,
+    environnement `RoomEnvironment`, curseurs d'intensité et de séchage, lien de bascule WebGPU / WebGL 2 ;
+  - l'exemple importe le **paquet construit** (alias Vite vers `packages/three/dist`), pas les sources : c'est le test
+    du build. `scripts/prepare.mjs` reconstruit le paquet avant `dev` et `build` ;
+  - ressources générées par `scripts/make-assets.ts` à partir du même maillage (scène `ledge` du Studio, soudée :
+    13 888 triangles, 11 675 sommets) : `ledge.glb` écrit à la main (glTF 2.0 binaire : positions, normales, UV,
+    indices, pierre `0x5f5d58`, rugosité 0,85 ; 529 Ko) et `ledge-storm.dsweat` (preset `storm`, graine 1, carte
+    1024²). Rattachement exact : `bindGap` = 0 mm. Le matériau du GLB (`MeshStandardMaterial`) passe par la
+    conversion de `applyWetness` : c'est le cas d'un jeu ;
+  - les ressources ne sont pas versionnées (5,7 Mo, régénérées en 5 s, déterministes) : `.gitignore`, génération au
+    premier `dev` ;
+  - `tools/shots/shots.mjs` gagne `--root` (application servie) et `--preview` (build de production).
+- **Choix du contenu** (captures regardées) : `lightRain` sur la pierre claire du Studio (`0x8c8a84`) donnait
+  203 gouttes petites, à peine visibles, et des traînées presque invisibles. Retenu : `storm` (approx., 3 065 pistes,
+  19 947 clés, 125 arcs), pierre plus sombre et caméra plus proche. Carte 512² : traînées nettement crénelées ;
+  1024² : crénelage réduit, encore visible sur certains bords ; 1024² retenu.
+- **Critère du jalon, tenu** : l'exemple tourne en WebGPU et avec `forceWebGL`, en développement comme en build de
+  production (`vite build` puis `vite preview`) :
+  - captures `tools/shots/example26.json` (`--root examples/minimal`), τ = 7,3 s et 15,9 s : 796 et 836 instances
+    dans les deux moteurs, images identiques à l'œil ;
+  - en lecture animée (2 s), τ avance, l'intensité 0,3 réduit les instances (833 → 635), aucune erreur ni
+    avertissement dans la console, dans les deux moteurs ;
+  - évaluation affichée : 0,2 à 0,3 ms par image pour environ 830 gouttes.
+- **Budgets** :
+  - `ledge-storm.dsweat` fait **5,06 Mo**, au-dessus de l'objectif de 4 Mo (§11). La carte d'humidité RGBA8 1024²
+    non compressée en occupe 4 Mo, les pistes 1 Mo. Le bloc compressé WETZ (étape 4) est la parade prévue ;
+  - le module de l'exemple pèse 1 047 Ko minifié (289 Ko gzip), presque entièrement `three/webgpu` (seuil
+    d'avertissement de taille de Vite relevé à 1 200 Ko).
+- **Constats sans correction dans ce jalon** :
+  - le mur vertical supérieur garde peu de gouttes (ruissellement rapide sous l'orage) ;
+  - certaines traînées paraissent plus claires que la pierre sèche : reflet de l'environnement sur le relief
+    mouillé, déjà présent dans le Studio ;
+  - à intensité 0,3, 76 % des instances restent visibles : les rangs sont biaisés vers le bas (jalon 2.5), ce n'est
+    pas un défaut du paquet.

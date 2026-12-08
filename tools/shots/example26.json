@@ -1,0 +1,6 @@
+[
+  { "name": "ex-webgpu-a", "query": "t=7.3" },
+  { "name": "ex-webgl-a", "query": "webgl=1&t=7.3" },
+  { "name": "ex-webgpu-b", "query": "t=15.9" },
+  { "name": "ex-webgl-b", "query": "webgl=1&t=15.9" }
+]

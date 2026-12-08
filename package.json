@@ -13,7 +13,8 @@
     "shots": "node tools/shots/shots.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "golden": "node --experimental-strip-types --no-warnings tools/golden/update.ts",
-    "bake": "node --experimental-strip-types --no-warnings tools/bake/loop.ts"
+    "bake": "node --experimental-strip-types --no-warnings tools/bake/loop.ts",
+    "example": "pnpm --filter example-minimal dev"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

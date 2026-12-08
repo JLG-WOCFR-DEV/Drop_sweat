@@ -49,6 +49,19 @@ importers:
         specifier: 0.187.0
         version: 0.187.0
 
+  examples/minimal:
+    dependencies:
+      '@drop-sweat/three':
+        specifier: workspace:*
+        version: link:../../packages/three
+      three:
+        specifier: 0.187.0
+        version: 0.187.0
+    devDependencies:
+      '@types/three':
+        specifier: 0.187.0
+        version: 0.187.0
+
   packages/bake:
     dependencies:
       '@drop-sweat/core':
@@ -63,11 +76,10 @@ importers:
   packages/format: {}
 
   packages/three:
-    dependencies:
+    devDependencies:
       '@drop-sweat/format':
         specifier: workspace:*
         version: link:../format
-    devDependencies:
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0

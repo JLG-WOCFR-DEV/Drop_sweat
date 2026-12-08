@@ -3,3 +3,4 @@ export * from './dropMaterial.ts';
 export * from './DropField.ts';
 export * from './wetness.ts';
 export * from './DropSweatPlayer.ts';
+export type { DsweatFile, DsweatMeta, ImpactEvent, SurfaceSampler } from '@drop-sweat/format';

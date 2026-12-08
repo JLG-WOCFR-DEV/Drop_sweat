@@ -15,6 +15,8 @@ pnpm shots      # captures automatiques (Chrome + WebGPU) dans tools/shots/out
 pnpm golden     # régénère tools/golden (hachages, sphere-sweat.dsweat + .eval.json ; changement voulu seulement)
 pnpm bench:player [fichier.dsweat]  # coût CPU du lecteur (statique, niveaux de détail, squelettique)
 pnpm bake sweat sphere out.dsweat   # bake de boucle en ligne de commande (preset, sphere|wall, sortie facultative)
+pnpm example    # exemple minimal hors Studio sur http://localhost:5179 (ajouter ?webgl=1 pour WebGL 2)
+pnpm --filter @drop-sweat/three build   # paquet : packages/three/dist (module ES + déclarations de types)
 ```
 
 Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`), `cam` (`front`, `close`, `side`, `under`),
@@ -30,6 +32,15 @@ player.intensity = 0.6; player.dryness = 0; player.timeScale = 1;
 renderer.setAnimationLoop(() => { player.update(timer.getDelta(), camera); renderer.render(scene, camera); });
 ```
 
+Exemple minimal (`examples/minimal`) : une page, un GLB, un `.dsweat`, sur le paquet construit (`packages/three/dist`)
+et non sur ses sources. `pnpm example` construit le paquet et, s'ils manquent, génère `public/ledge.glb` et
+`public/ledge-storm.dsweat` (rebord en pierre sous l'orage, environ 5 s) ; `pnpm --filter example-minimal assets` les
+régénère (à faire après un changement du solveur ou du format). Le bake est fait dans le repère du maillage avec la
+gravité vers −Y : le support doit rester dans cette orientation.
+
+Paquet publié : `three@0.187.0` en dépendance pair ; `@drop-sweat/format` est inclus dans le module (il n'est pas
+publié) et ses types utiles sont réexportés (`DsweatMeta`, `ImpactEvent`, …).
+
 ## Organisation
 
 | Dossier | Rôle |
@@ -39,5 +50,6 @@ renderer.setAnimationLoop(() => { player.update(timer.getDelta(), camera); rende
 | `packages/bake` | enregistrement de boucle, clés, carte de traînées |
 | `packages/three` | `@drop-sweat/three` : gouttes instanciées, matériau mouillé, lecteur |
 | `apps/studio` | outil d'édition web |
+| `examples/minimal` | exemple minimal du lecteur (paquet construit, WebGPU et WebGL 2) |
 | `tools/shots` | captures automatiques |
 | `unreal/` | projet hôte et plugin UE 5.9 |

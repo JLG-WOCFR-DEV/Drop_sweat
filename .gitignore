@@ -12,3 +12,6 @@ unreal/**/Saved/
 unreal/**/DerivedDataCache/
 unreal/**/.vs/
 unreal/**/*.sln
+# exemple minimal : ressources générées (pnpm --filter example-minimal assets)
+examples/minimal/public/*.glb
+examples/minimal/public/*.dsweat
