@@ -276,3 +276,60 @@ lectures d'humidité mises en cache par triangle, WASM.
   canette, corniche, plan) regardées : normales lisses partout, pas de couture.
 - 31 tests verts, `tsc` propre. Hachages de référence inchangés : les UV ajoutés aux maillages de test ne touchent pas
   la simulation.
+
+## 2026-12-08 — Jalon 2.4 (évaluateur)
+
+- `TrackEvaluator` (`packages/format/src/evaluator.ts`), source de vérité de la lecture :
+  - curseur par couple (piste, copie), avance amortie quand le temps est monotone, dichotomie après un saut ;
+  - interpolation linéaire entre clés en espace monde (position, rayon, étirement, rang, facteur pendant) ;
+  - direction `p₂ − p₁` projetée sur le plan tangent, sinon la précédente, sinon (0, −1, 0) ;
+  - fondu de coupe (`CUT`) sur 0,3 s ;
+  - arcs : mêmes règles que le rendu live (`simBridge.ts`) ;
+  - impacts : arcs `LANDED` dont la fin tombe dans `(prevTau, tau]` modulo la boucle.
+
+  Le temps de piste est recalé sur le tick entier quand il en est à 1e-6 près (`snapTick`), car `τ·120` n'est pas
+  exact en flottant.
+- **Écart au plan, format (avant toute publication)** : `ARCS` passe de 52 à 68 octets. Le bloc gagne `offset`
+  (écart entre l'ancre de surface et le point de départ réel), `flags` (`LANDED`), `landTri` et `id`.
+  `docs/FORMAT.md` est à jour ; le PLAN annonçait 48 octets.
+- Alignement des arcs sur le live :
+  - `t0` d'un arc est désormais son premier instant visible (départ au pas k → `t0 = k + 1`) ;
+  - `offset` et `v0` sont ramenés à cet instant.
+
+  Avant cette correction, les arcs avaient un tick d'avance.
+- **Correction du bake (clés de rayon)** :
+  - le rayon enregistré est `radiusOf(vol)`, celui que le rendu affiche ;
+  - les clés posées pour clore un segment (`flushPrev`, fin de piste) prennent la valeur de la droite admissible la plus
+    proche, la pente étant bornée par les échantillons depuis la clé précédente. Avec la valeur exacte, la droite
+    pouvait sortir de la tolérance entre les deux clés.
+
+  Écart de rayon : 2,88 % → 1,97 %, pour une tolérance de 2 %. Bake sueur 20 s : 79 362 clés (80 826 avant), 2,67 Mo
+  avec une carte 512².
+- Test `packages/bake/test/evaluator.test.ts` : le solveur est rejoué à l'identique, et chaque goutte et chaque arc
+  vivants sont comparés à l'instance de l'évaluateur à chaque tick de deux tours (le PLAN demandait seulement les
+  instants de clé). Résultats sur 948 080 comparaisons de gouttes et 957 d'arcs :
+  - écart de position maximal : 0,1000 mm, soit la tolérance de position du bake ;
+  - arcs : 0,0000 mm ;
+  - rayon : 1,97 % (seuil du test : 2,1 %) ;
+  - aucune instance manquante.
+
+  Second test : chaque arc atterri remonte exactement une fois par tour, pour des pas de 1/120, 1/60, 1/33 et 0,25 s.
+- Fichier de référence (PLAN §6.5), généré par `pnpm golden` avec les hachages :
+  - `tools/golden/sphere-sweat.dsweat` (1,6 Mo) : sphère de 8 cm au-dessus d'un sol, sueur, boucle de 5 s, carte 64² ;
+  - `sphere-sweat.eval.json` (249 Ko) : 20 instants sur 1,1 tour, dont le dernier franchit la boucle.
+
+  Le JSON complet ferait 10 Mo. Il consigne donc :
+  - le nombre total d'instances par instant ;
+  - toutes les instances d'arc ;
+  - les gouttes dont l'identifiant est multiple de 20 ;
+  - les impacts ;
+  - des valeurs à 7 chiffres significatifs (précision f32).
+
+  Le protocole est écrit dans le fichier : évaluateur neuf, instants dans l'ordre, `prevTau` = instant précédent.
+  L'ordre compte, car une goutte immobile reprend sa direction précédente. Le test `packages/bake/test/golden.test.ts`
+  vérifie que le re-bake est identique octet pour octet et que l'évaluation est identique au texte près. `.gitattributes`
+  marque `*.dsweat` comme binaire.
+- Coût de `evaluate` (6 739 pistes, 1 580 instances) : 0,22 ms par appel en lecture monotone, 0,24 ms après saut (Node 22).
+- Pas de capture à ce jalon : l'évaluateur n'a pas encore de rendu. La comparaison visuelle live / fichier est le
+  critère du jalon 2.5 (lecteur).
+- 35 tests verts, `tsc` propre. Hachages de référence du solveur inchangés.

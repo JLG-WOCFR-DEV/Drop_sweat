@@ -1,0 +1,112 @@
+import { describe, it, expect } from 'vitest';
+import { buildProxy, DropSim, DEAD, loopTicksOf } from '@drop-sweat/core';
+import { decodeDsweat, TrackEvaluator, ProxySampler, createInstanceBuffers, type ImpactEvent } from '@drop-sweat/format';
+import { GOLDEN_PARAMS, goldenBake, sphereOverFloor } from '../../../tools/golden/dsweat.ts';
+
+/**
+ * Critère du jalon 2.4 : écart live / fichier < 0,2 mm sur toutes les gouttes. Le solveur est rejoué à l'identique
+ * (même graine, même forçage) et chaque goutte enregistrée est comparée, à chaque instant de deux tours, à l'instance
+ * que l'évaluateur produit pour sa piste (même identifiant, même temps de piste). Scène et paramètres du fichier de
+ * référence (tools/golden/dsweat.ts) : sphère au-dessus d'un sol, sueur, boucle de 5 s.
+ */
+const params = GOLDEN_PARAMS;
+const mesh = () => buildProxy(sphereOverFloor());
+let cached: ReturnType<typeof goldenBake> | null = null;
+const bake = () => (cached ??= goldenBake());
+
+describe('TrackEvaluator', () => {
+  it('écart live / fichier < 0,2 mm sur toutes les gouttes et tous les arcs', () => {
+    const { bytes, report } = bake();
+    const f = decodeDsweat(bytes);
+    const ev = new TrackEvaluator(f);
+    const sampler = ProxySampler.fromFile(f);
+    const out = createInstanceBuffers(20000);
+    const L = report.loopTicks, P = loopTicksOf(5), start = report.periods * P;
+    // pistes et arcs du fichier par identifiant ; une piste d'apparition T est stockée à t0 = 0 (temps décalé de −T)
+    const trackOf = new Map<number, number>(), arcOf = new Map<number, number>();
+    for (let j = 0; j < f.tracks.count; j++) trackOf.set(f.tracks.id[j], j);
+    for (let j = 0; j < f.arcs.count; j++) arcOf.set(f.arcs.id[j], j);
+
+    const sim = new DropSim(mesh(), params);
+    const Q = [0, 0, 0];
+    let worstPos = 0, worstRad = 0, worstArc = 0, compared = 0, arcsCompared = 0, missing = 0;
+    for (let k = 0; k < start + 2 * L - 1; k++) {
+      if (k % P === 0) sim.resetForcing();
+      sim.step();
+      const rel = sim.tick - start;
+      if (rel < 1) continue;
+      const n = ev.evaluate((rel % L) / 120, 1, sampler, out);
+      const inst = new Map<string, number>();
+      for (let i = 0; i < n; i++) inst.set(`${out.kind[i]}:${out.id[i]}:${Math.round(out.time[i])}`, i);
+      for (let i = 0; i < sim.used; i++) {
+        if (sim.state[i] === DEAD) continue;
+        const j = trackOf.get(sim.id[i]);
+        if (j === undefined) continue; // goutte héritée ou née hors de la fenêtre
+        const time = f.tracks.t0[j] === 0 ? rel - L : rel;
+        if (time < f.tracks.t0[j] || time >= f.tracks.t1[j]) continue; // hors piste (coupée)
+        if (Math.floor(sim.rank[i] * 255 + 0.5) >= 255) continue; // invisible à l'intensité 1 dans le fichier
+        const m = inst.get(`0:${sim.id[i]}:${time}`);
+        if (m === undefined) {
+          if (process.env.DS_LOG && missing < 6) {
+            const cands = []; for (let q = 0; q < n; q++) if (out.kind[q] === 0 && out.id[q] === sim.id[i]) cands.push(out.time[q]);
+            console.log('manque piste', sim.id[i], 'rel', rel, 'time', time, 't0', f.tracks.t0[j], 't1', f.tracks.t1[j], 'rank', sim.rank[i], 'cands', cands.join(','));
+          }
+          missing++; continue;
+        }
+        sim.position(i, Q);
+        const o = m * 4;
+        const d = Math.hypot(out.posRadius[o] - Q[0], out.posRadius[o + 1] - Q[1], out.posRadius[o + 2] - Q[2]);
+        const a = sim.radiusOf(sim.vol[i]);
+        const cut = (f.tracks.flags[j] & 1) !== 0 && f.tracks.t1[j] - time < 0.3 * 120;
+        worstPos = Math.max(worstPos, d);
+        // écart relatif, quantification du rayon (1 µm) déduite
+        const er = (Math.abs(out.posRadius[o + 3] - a) - 1e-6) / a;
+        if (!cut && er > worstRad) {
+          worstRad = er;
+          if (process.env.DS_LOG && er > 0.02) console.log('rayon', sim.id[i], 'rel', rel, 'état', sim.state[i], 'a', a, 'fichier', out.posRadius[o + 3], 'clés', Array.from({ length: f.tracks.keyCount[j] }, (_, q) => `${f.keys.tick[f.tracks.keyStart[j] + q]}:${f.keys.radius[f.tracks.keyStart[j] + q]}:${f.keys.state[f.tracks.keyStart[j] + q]}`).filter((s) => { const t = +s.split(':')[0]; return Math.abs(t + f.tracks.t0[j] - time) < 40; }).join(' '));
+        }
+        compared++;
+      }
+      for (let a = 0; a < sim.arcUsed; a++) {
+        if (!sim.arcAlive[a]) continue;
+        const j = arcOf.get(sim.arcId[a]);
+        if (j === undefined) continue;
+        const time = f.arcs.t0[j] === 0 && sim.arcTick0[a] + 1 - start === L ? rel - L : rel;
+        if (time < f.arcs.t0[j] || time >= f.arcs.t0[j] + f.arcs.duration[j]) continue;
+        const m = inst.get(`1:${sim.arcId[a]}:${time}`);
+        if (m === undefined) {
+          if (process.env.DS_LOG && missing < 6) console.log('manque arc', sim.arcId[a], 'rel', rel, 'time', time, 't0', f.arcs.t0[j], 'dur', f.arcs.duration[j], 'rank', sim.arcRank[a]);
+          missing++; continue;
+        }
+        sim.arcPosition(a, sim.tick, Q);
+        const o = m * 4;
+        worstArc = Math.max(worstArc, Math.hypot(out.posRadius[o] - Q[0], out.posRadius[o + 1] - Q[1], out.posRadius[o + 2] - Q[2]));
+        arcsCompared++;
+      }
+    }
+    if (process.env.DS_LOG) console.log(`comparées ${compared} gouttes, ${arcsCompared} arcs ; écart max ${(worstPos * 1e3).toFixed(4)} mm, rayon ${(worstRad * 100).toFixed(2)} %, arcs ${(worstArc * 1e3).toFixed(4)} mm ; manquantes ${missing}`);
+    expect(compared).toBeGreaterThan(10000);
+    expect(arcsCompared).toBeGreaterThan(0);
+    expect(missing).toBe(0);
+    expect(worstPos).toBeLessThan(0.2e-3);
+    expect(worstArc).toBeLessThan(0.2e-3);
+    expect(worstRad).toBeLessThan(0.021); // tolérance du bake : 2 %
+  });
+
+  it('impacts : chaque arc atterri remonte une fois par tour, quel que soit le pas', () => {
+    const { bytes } = bake();
+    const f = decodeDsweat(bytes);
+    const landed = Array.from(f.arcs.flags).filter((x) => x & 1).length;
+    const ev = new TrackEvaluator(f);
+    const sampler = ProxySampler.fromFile(f);
+    const out = createInstanceBuffers(20000);
+    const T = 5;
+    for (const dt of [1 / 120, 1 / 60, 1 / 33, 0.25]) {
+      const impacts: ImpactEvent[] = [];
+      const t0 = 0.3, steps = Math.round(T / dt);
+      for (let s = 1; s <= steps; s++) ev.evaluate(t0 + s * dt, 1, sampler, out, t0 + (s - 1) * dt, impacts);
+      expect(impacts.length).toBe(landed);
+    }
+    expect(landed).toBeGreaterThan(0);
+  });
+});

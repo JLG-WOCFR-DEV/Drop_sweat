@@ -37,8 +37,9 @@ function sample(seed = 1, opts: { uv?: boolean; wet?: boolean; mask?: boolean; e
   for (let i = 0; i < nA; i++) {
     arcs.t0[i] = Math.floor(r() * 2400); arcs.duration[i] = 1 + Math.floor(r() * 100); arcs.tri[i] = Math.floor(r() * nT);
     arcs.u[i] = r() * 0.5; arcs.v[i] = r() * 0.5;
-    for (let c = 0; c < 3; c++) { arcs.v0[i * 3 + c] = r() - 0.5; arcs.g[i * 3 + c] = -9.81 * r(); }
-    arcs.lift[i] = r() * 1e-3; arcs.radius[i] = Math.floor(r() * 65536); arcs.rank[i] = Math.floor(r() * 256);
+    for (let c = 0; c < 3; c++) { arcs.offset[i * 3 + c] = (r() - 0.5) * 1e-3; arcs.v0[i * 3 + c] = r() - 0.5; arcs.g[i * 3 + c] = -9.81 * r(); }
+    arcs.flags[i] = i % 2; arcs.landTri[i] = i % 2 ? Math.floor(r() * nT) : 0xffffffff; arcs.id[i] = 5000 + i;
+    arcs.radius[i] = Math.floor(r() * 65536); arcs.rank[i] = Math.floor(r() * 256);
   }
   const meta = { format: 1, tickRate: 120, loopDuration: 20, loopTicks: 2400, keyRate: 30, note: 'é → ✓' };
   return {

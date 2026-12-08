@@ -8,7 +8,11 @@ export const DSWEAT_MAGIC = 'DSWT';
 export const DSWEAT_VERSION = 1;
 export const TRACK_SIZE = 24;
 export const KEY_SIZE = 16;
-export const ARC_SIZE = 52;
+export const ARC_SIZE = 68;
+/** drapeau d'arc : se termine par un atterrissage sur le proxy (sinon : sortie après la durée de chute maximale) */
+export const ARC_LANDED = 1;
+/** `landTri` d'un arc qui n'atterrit pas */
+export const NO_TRI = 0xffffffff;
 
 export const TRACK_CUT = 1;
 export const TRACK_FROM_ARC = 2;
@@ -29,10 +33,11 @@ export interface ArcTable {
   count: number;
   t0: Uint32Array; duration: Uint32Array; tri: Uint32Array; u: Float32Array; v: Float32Array;
   /** 3 composantes par arc */
+  /** décalage du point de départ par rapport à l'ancre, m (3 composantes) */
+  offset: Float32Array;
   v0: Float32Array; g: Float32Array;
-  /** décollement le long de la normale du triangle d'ancrage, m */
-  lift: Float32Array;
-  radius: Uint16Array; rank: Uint8Array; reserved: Uint8Array;
+  radius: Uint16Array; rank: Uint8Array; flags: Uint8Array;
+  id: Uint32Array; landTri: Uint32Array;
 }
 
 export interface ImageBlock { width: number; height: number; data: Uint8Array }
@@ -70,8 +75,8 @@ export function createKeyTable(n: number): KeyTable {
 export function createArcTable(n: number): ArcTable {
   return {
     count: n, t0: new Uint32Array(n), duration: new Uint32Array(n), tri: new Uint32Array(n), u: new Float32Array(n),
-    v: new Float32Array(n), v0: new Float32Array(n * 3), g: new Float32Array(n * 3), lift: new Float32Array(n), radius: new Uint16Array(n),
-    rank: new Uint8Array(n), reserved: new Uint8Array(n),
+    v: new Float32Array(n), offset: new Float32Array(n * 3), v0: new Float32Array(n * 3), g: new Float32Array(n * 3), radius: new Uint16Array(n),
+    rank: new Uint8Array(n), flags: new Uint8Array(n), id: new Uint32Array(n), landTri: new Uint32Array(n),
   };
 }
 
@@ -165,9 +170,12 @@ export function encodeDsweat(f: DsweatFile): Uint8Array {
       for (let i = 0; i < A.count; i++, o += ARC_SIZE) {
         dv.setUint32(o, A.t0[i], true); dv.setUint32(o + 4, A.duration[i], true); dv.setUint32(o + 8, A.tri[i], true);
         dv.setFloat32(o + 12, A.u[i], true); dv.setFloat32(o + 16, A.v[i], true);
-        for (let c = 0; c < 3; c++) { dv.setFloat32(o + 20 + c * 4, A.v0[i * 3 + c], true); dv.setFloat32(o + 32 + c * 4, A.g[i * 3 + c], true); }
-        dv.setFloat32(o + 44, A.lift[i], true);
-        dv.setUint16(o + 48, A.radius[i], true); dv.setUint8(o + 50, A.rank[i]); dv.setUint8(o + 51, A.reserved[i]);
+        for (let c = 0; c < 3; c++) {
+          dv.setFloat32(o + 20 + c * 4, A.offset[i * 3 + c], true); dv.setFloat32(o + 32 + c * 4, A.v0[i * 3 + c], true);
+          dv.setFloat32(o + 44 + c * 4, A.g[i * 3 + c], true);
+        }
+        dv.setUint16(o + 56, A.radius[i], true); dv.setUint8(o + 58, A.rank[i]); dv.setUint8(o + 59, A.flags[i]);
+        dv.setUint32(o + 60, A.id[i], true); dv.setUint32(o + 64, A.landTri[i], true);
       }
     },
   });
@@ -250,9 +258,12 @@ export function decodeDsweat(bytes: Uint8Array): DsweatFile {
   for (let i = 0, p = ab.o; i < nA; i++, p += ARC_SIZE) {
     A.t0[i] = dv.getUint32(p, true); A.duration[i] = dv.getUint32(p + 4, true); A.tri[i] = dv.getUint32(p + 8, true);
     A.u[i] = dv.getFloat32(p + 12, true); A.v[i] = dv.getFloat32(p + 16, true);
-    for (let c = 0; c < 3; c++) { A.v0[i * 3 + c] = dv.getFloat32(p + 20 + c * 4, true); A.g[i * 3 + c] = dv.getFloat32(p + 32 + c * 4, true); }
-    A.lift[i] = dv.getFloat32(p + 44, true);
-    A.radius[i] = dv.getUint16(p + 48, true); A.rank[i] = bytes[p + 50]; A.reserved[i] = bytes[p + 51];
+    for (let c = 0; c < 3; c++) {
+      A.offset[i * 3 + c] = dv.getFloat32(p + 20 + c * 4, true); A.v0[i * 3 + c] = dv.getFloat32(p + 32 + c * 4, true);
+      A.g[i * 3 + c] = dv.getFloat32(p + 44 + c * 4, true);
+    }
+    A.radius[i] = dv.getUint16(p + 56, true); A.rank[i] = bytes[p + 58]; A.flags[i] = bytes[p + 59];
+    A.id[i] = dv.getUint32(p + 60, true); A.landTri[i] = dv.getUint32(p + 64, true);
   }
   const readImage = (c: string, channels: number): ImageBlock | null => {
     const r = found.get(c);
@@ -286,7 +297,12 @@ export function validateDsweat(f: DsweatFile): void {
     if (T.t0[i] + K.tick[k1 - 1] >= T.t1[i]) throw new DsweatError(`piste ${i} : clé après t1`);
   }
   for (let i = 0; i < K.count; i++) if (K.tri[i] >= nTris) throw new DsweatError(`clé ${i} : triangle hors bornes`);
-  for (let i = 0; i < f.arcs.count; i++) if (f.arcs.tri[i] >= nTris) throw new DsweatError(`arc ${i} : triangle hors bornes`);
+  for (let i = 0; i < f.arcs.count; i++) {
+    if (f.arcs.tri[i] >= nTris) throw new DsweatError(`arc ${i} : triangle hors bornes`);
+    if (f.arcs.duration[i] < 1) throw new DsweatError(`arc ${i} : durée nulle`);
+    const lt = f.arcs.landTri[i];
+    if ((f.arcs.flags[i] & ARC_LANDED) !== 0 ? lt >= nTris : lt !== NO_TRI) throw new DsweatError(`arc ${i} : triangle d'atterrissage incohérent`);
+  }
 }
 
 /** META analysé (champs de FORMAT.md). */

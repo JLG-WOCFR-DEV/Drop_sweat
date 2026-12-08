@@ -15,7 +15,7 @@ import {
   type DropParams, type Proxy, type SimListener,
 } from '@drop-sweat/core';
 import {
-  createTrackTable, createKeyTable, createArcTable, encodeDsweat, TRACK_CUT, TRACK_FROM_ARC,
+  createTrackTable, createKeyTable, createArcTable, encodeDsweat, TRACK_CUT, TRACK_FROM_ARC, ARC_LANDED, NO_TRI,
   quantRadius, quantBary, quantUnit8, quantStretch, type DsweatFile,
 } from '@drop-sweat/format';
 import { WetMapRasterizer } from './WetMapRasterizer.ts';
@@ -113,7 +113,9 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
 
   // arcs
   const arT0: number[] = [], arDur: number[] = [], arTri: number[] = [], arU: number[] = [], arV: number[] = [];
-  const arLift: number[] = [], arV0: number[] = [], arG: number[] = [], arRad: number[] = [], arRank: number[] = [];
+  const arOff: number[] = [], arV0: number[] = [], arG: number[] = [], arRad: number[] = [], arRank: number[] = [];
+  const arId: number[] = [], arFlags: number[] = [], arLand: number[] = [];
+  const DT = 1 / TICK_RATE;
   const arcOf = new Int32Array(sim.arcCap).fill(-1);
   let openArcs = 0;
 
@@ -129,17 +131,29 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     kwX[tr] = W[0]; kwY[tr] = W[1]; kwZ[tr] = W[2]; kwS[tr] = sStr[tr];
     runBuf[tr] = [];
   };
-  /** Clé sur l'échantillon précédent s'il n'en a pas (clôt un segment avant une discontinuité). */
-  const flushPrev = (tr: number) => { if (sTick[tr] > trLastTick[tr]) pushKey(tr); };
+  /**
+   * Clé sur le dernier échantillon s'il n'en a pas (clôt un segment). Segment immobile : rayon ramené sur la droite
+   * admissible la plus proche (pente bornée par les échantillons depuis la dernière clé), sans quoi la droite vers la
+   * valeur exacte peut sortir de la tolérance entre les deux clés.
+   */
+  const flushPrev = (tr: number) => {
+    if (sTick[tr] <= trLastTick[tr]) return;
+    if (swLo[tr] > -Infinity || swHi[tr] < Infinity) {
+      const dtp = sTick[tr] - trLastTick[tr];
+      const sp = (sRad[tr] - trLastRad[tr]) / dtp;
+      sRad[tr] = trLastRad[tr] + Math.min(swHi[tr], Math.max(swLo[tr], sp)) * dtp;
+    }
+    pushKey(tr);
+  };
   const sample = (i: number, tr: number, now: number) => {
-    sTick[tr] = now; sTri[tr] = sim.tri[i]; sU[tr] = sim.u[i]; sV[tr] = sim.v[i]; sRad[tr] = sim.rad[i];
+    sTick[tr] = now; sTri[tr] = sim.tri[i]; sU[tr] = sim.u[i]; sV[tr] = sim.v[i]; sRad[tr] = sim.radiusOf(sim.vol[i]); // rayon affiché par le rendu live
     const st = sim.state[i];
     const vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
     sStr[tr] = st === RUNNING ? stretchOfSpeed(Math.sqrt(vx * vx + vy * vy + vz * vz)) : 1;
     sState[tr] = st; sRank[tr] = sim.rank[i]; sPend[tr] = sim.pend[i];
   };
   const closeTrack = (tr: number, t1: number, cut: boolean) => {
-    if (trLastTick[tr] < sTick[tr]) pushKey(tr);
+    flushPrev(tr);
     trT1[tr] = t1;
     if (cut) trFlags[tr] |= TRACK_CUT;
     openTracks--;
@@ -170,17 +184,22 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       const trf = trackOf[from];
       if (trf >= 0) trForce[trf] = 1;
       arcOf[a] = -1;
-      const t0 = sim.tick - start;
-      if (t0 < 0 || t0 >= T) return;
+      // départ pendant le pas k : l'arc est visible à partir de l'instant k + 1 (s = DT dans le solveur). Le fichier
+      // compte s depuis ce premier instant : le décalage et la vitesse absorbent ce pas.
+      const k0 = sim.tick - start;
+      if (k0 < 0 || k0 >= T) return;
       const ai = arT0.length;
       const t = sim.tri[from], u = sim.u[from], v = sim.v[from];
       const P = [0, 0, 0];
       sim.position(from, P);
-      const n = px.n;
-      const lift = (sim.arcP0[a * 3] - P[0]) * n[t * 3] + (sim.arcP0[a * 3 + 1] - P[1]) * n[t * 3 + 1] + (sim.arcP0[a * 3 + 2] - P[2]) * n[t * 3 + 2];
-      const g = sim.gravity;
-      arT0.push(t0); arDur.push(0); arTri.push(t); arU.push(u); arV.push(v); arLift.push(lift);
-      arV0.push(sim.arcV0[a * 3], sim.arcV0[a * 3 + 1], sim.arcV0[a * 3 + 2]); arG.push(g[0], g[1], g[2]);
+      const g = sim.gravity, o = a * 3;
+      arT0.push(k0 + 1); arDur.push(0); arTri.push(t); arU.push(u); arV.push(v);
+      for (let c = 0; c < 3; c++) {
+        arOff.push(sim.arcP0[o + c] - P[c] + sim.arcV0[o + c] * DT + 0.5 * g[c] * DT * DT);
+        arV0.push(sim.arcV0[o + c] + g[c] * DT);
+      }
+      arG.push(g[0], g[1], g[2]);
+      arId.push(sim.arcId[a]); arFlags.push(0); arLand.push(NO_TRI);
       arRad.push(Math.cbrt((3 * sim.arcVol[a]) / (4 * Math.PI))); arRank.push(sim.arcRank[a]);
       arcOf[a] = ai; openArcs++;
     },
@@ -189,7 +208,9 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       arcOf[a] = -1;
       if (landed >= 0 && trackOf[landed] >= 0) trFlags[trackOf[landed]] |= TRACK_FROM_ARC;
       if (ai < 0) return;
+      // fin pendant le pas k' : dernier instant visible k', l'impact a lieu à k' + 1
       arDur[ai] = sim.tick + 1 - start - arT0[ai];
+      if (landed >= 0) { arFlags[ai] = ARC_LANDED; arLand[ai] = sim.tri[landed]; }
       openArcs--;
     },
     onDeposit(x, y, z, r, tick) {
@@ -219,7 +240,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
         // immobile : le rayon entre deux clés est interpolé linéairement ; une clé n'est posée (sur l'échantillon
         // précédent) que lorsque plus aucune droite issue de la dernière clé ne passe à RAD_TOL près de tous
         // les échantillons depuis cette clé
-        const r = sim.rad[i], tol = RAD_TOL * r;
+        const r = sim.radiusOf(sim.vol[i]), tol = RAD_TOL * r;
         let dt = now - trLastTick[tr];
         let lo = Math.max(swLo[tr], (r - tol - trLastRad[tr]) / dt), hi = Math.min(swHi[tr], (r + tol - trLastRad[tr]) / dt);
         if (lo > hi) {
@@ -233,7 +254,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
         // (position monde, rayon, étirement) entre la dernière clé et l'échantillon courant s'écarte d'un
         // échantillon intermédiaire de plus que les tolérances, ou après MAX_GAP ticks
         sim.position(i, W);
-        const r = sim.rad[i];
+        const r = sim.radiusOf(sim.vol[i]);
         const vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
         const sc = stretchOfSpeed(Math.sqrt(vx * vx + vy * vy + vz * vz));
         const ta = trLastTick[tr], span = now - ta;
@@ -262,7 +283,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       }
       for (let a = 0; a < sim.arcUsed; a++) {
         const ai = arcOf[a];
-        if (ai >= 0) { arDur[ai] = now - arT0[ai]; arcOf[a] = -1; openArcs--; }
+        if (ai >= 0) { arDur[ai] = now + 1 - arT0[ai]; arcOf[a] = -1; openArcs--; }
       }
       break;
     }
@@ -297,10 +318,13 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   for (let a = 0; a < arT0.length; a++) if (arDur[a] > 0) arcKeep.push(a);
   const arcs = createArcTable(arcKeep.length);
   arcKeep.forEach((a, j) => {
-    arcs.t0[j] = arT0[a]; arcs.duration[j] = arDur[a]; arcs.tri[j] = arTri[a]; arcs.u[j] = arU[a]; arcs.v[j] = arV[a];
-    arcs.lift[j] = arLift[a];
-    for (let c = 0; c < 3; c++) { arcs.v0[j * 3 + c] = arV0[a * 3 + c]; arcs.g[j * 3 + c] = arG[a * 3 + c]; }
+    arcs.t0[j] = arT0[a] >= T ? arT0[a] - T : arT0[a]; // apparition à T ≡ 0
+    arcs.duration[j] = arDur[a]; arcs.tri[j] = arTri[a]; arcs.u[j] = arU[a]; arcs.v[j] = arV[a];
+    for (let c = 0; c < 3; c++) {
+      arcs.offset[j * 3 + c] = arOff[a * 3 + c]; arcs.v0[j * 3 + c] = arV0[a * 3 + c]; arcs.g[j * 3 + c] = arG[a * 3 + c];
+    }
     arcs.radius[j] = quantRadius(arRad[a]); arcs.rank[j] = quantUnit8(arRank[a]);
+    arcs.flags[j] = arFlags[a]; arcs.id[j] = arId[a]; arcs.landTri[j] = arLand[a];
   });
 
   // instances simultanées maximales sur la boucle

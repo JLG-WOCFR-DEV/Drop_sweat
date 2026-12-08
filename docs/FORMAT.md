@@ -115,25 +115,28 @@ jusqu'à `t1`. Le bake pose les clés pour que cette interpolation reste, à cha
 `tickRate / keyRate` ticks en glisse, et de part et d'autre de chaque discontinuité (changement d'état, fusion,
 détachement).
 
-## `ARCS` — gouttes en chute (52 octets chacune)
+## `ARCS` — gouttes en chute (68 octets chacune)
 
 | Décalage | Type | Champ | Sens |
 |---|---|---|---|
-| 0 | u32 | `t0` | tick de départ, `0 ≤ t0 < loopTicks` |
-| 4 | u32 | `duration` | durée en ticks (≥ 1) |
-| 8 | u32 | `tri` | triangle d'ancrage (point de départ) |
+| 0 | u32 | `t0` | premier instant visible, `0 ≤ t0 < loopTicks` |
+| 4 | u32 | `duration` | nombre d'instants visibles (≥ 1) ; l'arc finit (impact ou sortie) à `t0 + duration` |
+| 8 | u32 | `tri` | triangle d'ancrage (point de départ, sur la goutte quittée) |
 | 12 | f32 | `u` | barycentrique |
 | 16 | f32 | `v` | barycentrique |
-| 20 | f32 × 3 | `v0` | vitesse initiale, m/s |
-| 32 | f32 × 3 | `g` | accélération, m/s² |
-| 44 | f32 | `lift` | décollement initial le long de la normale `n` du triangle `tri`, m |
-| 48 | u16 | `radius` | rayon en micromètres |
-| 50 | u8 | `rank` | `rank8 / 255` |
-| 51 | u8 | réservé | 0 |
+| 20 | f32 × 3 | `offset` | position à `t0` moins l'ancre, m |
+| 32 | f32 × 3 | `v0` | vitesse à `t0`, m/s |
+| 44 | f32 × 3 | `g` | accélération, m/s² |
+| 56 | u16 | `radius` | rayon en micromètres |
+| 58 | u8 | `rank` | `rank8 / 255` |
+| 59 | u8 | `flags` | bit 0 `LANDED` : l'arc se termine en atterrissant sur le proxy ; sinon il sort après la durée de chute maximale |
+| 60 | u32 | `id` | identifiant stable (graine de forme, événements) |
+| 64 | u32 | `landTri` | triangle d'atterrissage si `LANDED`, sinon `0xFFFFFFFF` |
 
-Position à `s = (τ' − t0) / tickRate` secondes après le départ (τ' temps de la copie) :
-`p = ancre(tri, u, v) + lift·n + v0·s + ½·g·s²`, avec `n = normalize((p1 − p0) × (p2 − p0))`. Même règle de
-visibilité que les pistes avec `t1 = t0 + duration`. L'impact (ou la sortie) a lieu à `t0 + duration`.
+Position de la copie de temps `τ'` (même règle de visibilité que les pistes, avec `t1 = t0 + duration`), à
+`s = (τ' − t0) / tickRate` secondes : `p = ancre(tri, u, v) + offset + v0·s + ½·g·s²`. Vitesse affichée (étirement,
+orientation) : `v0 + g·(s + 0,5 / tickRate)`. Événement d'impact à l'instant `t0 + duration` (copie comprise) pour les
+arcs `LANDED`, en `p(duration / tickRate)`.
 
 ## `WETM` — carte d'humidité (optionnel)
 
@@ -159,4 +162,4 @@ Par texel, deux passages : `R = t1 / T`, `G = t2 / T` (instants modulo la durée
 
 | Version | Changement |
 |---|---|
-| 1 | première version (révisée en 2.2 avant tout fichier publié : `ARCS.lift`, visibilité multi-copies) |
+| 1 | première version (révisée avant tout fichier publié : 2.2 visibilité multi-copies, clés par tolérance ; 2.4 `ARCS` à 68 octets, `t0` = premier instant visible) |
