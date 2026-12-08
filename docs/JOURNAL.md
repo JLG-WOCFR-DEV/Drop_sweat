@@ -105,9 +105,12 @@ Mesures, écarts au plan et décisions prises en route. Le plus récent en bas.
 | Sueur, sphère, 30 000 sites/m² | 2 300 (160) | 2,38 ms | 0,88–0,99 ms |
 | Sueur, sphère, 60 000 sites/m² | 3 100 (220) | 3,86 ms | 1,31–1,34 ms |
 | Orage, paroi 0,36 m², 40 gouttes/m²/s | 3 900 (85) | — | 0,90–1,07 ms |
-| Orage, paroi, 160 gouttes/m²/s | 4 800 (170) | 2,86 ms | 1,26–1,30 ms |
-| Orage, paroi, pinRadius 0,8 mm, 800/m²/s | 7 100 (530) | 5,50 ms | 3,16 ms |
-| Orage, paroi, pinRadius 0,7 mm, 1 200/m²/s | 7 700 (1 570) | 8,94 ms | 4,75 ms |
+| Orage, paroi, 160 gouttes/m²/s | 4 800 (170) | 2,86 ms ¹ | 1,26–1,30 ms |
+| Orage, paroi, pinRadius 0,8 mm, 800/m²/s | 7 100 (530) | 5,50 ms ¹ | 3,16 ms |
+| Orage, paroi, pinRadius 0,7 mm, 1 200/m²/s | 7 700 (1 570) | 8,94 ms ¹ | 4,75 ms |
+
+¹ Mesure intermédiaire (le cas de la paroi a été ajouté en cours de route) : après la première refonte de la fusion,
+avant celles de la grille d'humidité et des grosses gouttes. La colonne « Avant » de la sphère est l'état initial.
 
 **Budget §11 (4 000 gouttes dont 1 000 en mouvement ≤ 1,5 ms) : tenu pour 4 000 gouttes peu mobiles (≈ 1 ms), pas
 tenu pour 1 000 gouttes mobiles** : une goutte mobile coûte ≈ 2 µs par tick (marche, 5 lectures d'humidité, dépôt en
