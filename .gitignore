@@ -17,3 +17,5 @@ examples/minimal/public/*.glb
 examples/minimal/public/*.dsweat
 # contenu de démonstration généré (unreal/build.ps1 -Content)
 unreal/DropSweatHost/Content/DropSweatDemo/
+# environnement des captures UE (node tools/envmap/dump.mjs)
+tools/envmap/room.hdr

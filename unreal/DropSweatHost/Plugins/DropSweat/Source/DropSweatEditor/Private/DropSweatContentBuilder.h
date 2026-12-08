@@ -1,0 +1,37 @@
+// Contenu autonome du plugin (PLAN §8.5), généré par -run=DropSweatBuild : maillages de gouttes, matériaux de goutte,
+// fonction d'humidité, matériau hôte d'exemple. Rien n'est fait à la main dans l'éditeur.
+#pragma once
+
+#include "CoreMinimal.h"
+
+class UMaterial;
+class UMaterialFunction;
+class UStaticMesh;
+class UTexture2D;
+
+namespace DropSweatContent
+{
+	/** Dossier du contenu du plugin. */
+	inline const TCHAR* Root = TEXT("/DropSweat");
+
+	struct FReport
+	{
+		TArray<FString> Notes;
+		TArray<FString> Errors;
+		TArray<UObject*> Assets;
+	};
+
+	/** Calotte unité (rayon de contact 1) à 90° et sphère unité, comme les construit le composant. */
+	UStaticMesh* BuildCapMesh(const FString& Path, int32 Rings, int32 Sectors, double ContactAngleDeg, FReport& Report);
+	UStaticMesh* BuildSphereMesh(const FString& Path, int32 Rings, int32 Sectors, FReport& Report);
+
+	/** Texture 1 × 1 nulle (surface sèche) : défaut du paramètre DropSweat_WetMap, même format que les cartes importées. */
+	UTexture2D* BuildDryTexture(const FString& Path, FReport& Report);
+
+	/** Goutte translucide couvrante : fond lu dans la couleur de scène à l'UV de la loupe (émissif) + spéculaire. */
+	UMaterial* BuildDropMaterial(const FString& Path, bool bCompile, FReport& Report);
+	UMaterialFunction* BuildWetnessFunction(const FString& Path, UTexture2D* Dry, FReport& Report);
+	UMaterial* BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, bool bCompile, FReport& Report);
+
+	bool Save(UObject* Asset, FReport& Report);
+}

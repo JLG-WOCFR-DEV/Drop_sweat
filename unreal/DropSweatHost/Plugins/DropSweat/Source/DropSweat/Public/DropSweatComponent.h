@@ -12,6 +12,7 @@ class UDropSweatAsset;
 class UDropSweatBinding;
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UMeshComponent;
 class UStaticMesh;
 
@@ -62,12 +63,28 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
 	TObjectPtr<UStaticMesh> CapMesh;
 
+	/** angle de contact (degrés) de CapMesh : SM_DropCap_Hi et SM_DropCap_Lo du plugin sont des demi-sphères (90°) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "1", ClampMax = "179"))
+	float CapMeshContactAngle = 90.f;
+
 	/** maillage des gouttes en vol (sphère unité) ; à défaut, sphère construite */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
 	TObjectPtr<UStaticMesh> SphereMesh;
 
+	/** matériau des gouttes ; à défaut, /DropSweat/Materials/M_DropSweat_Drop */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
 	TObjectPtr<UMaterialInterface> DropMaterial;
+
+	/** direction vers la lumière principale (repère monde), pour la fausse caustique du matériau des gouttes */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
+	FVector LightDirection = FVector(0.4, 0.5, 0.8);
+
+	/**
+	 * Règle les paramètres DropSweat_* (carte, temps, boucle, séchage, intensité, sécheresse, mètres par UV) des
+	 * matériaux du maillage cible qui les exposent (MF_DropSweat_Wetness), par un MID créé sur chaque emplacement.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
+	bool bDriveHostMaterials = true;
 
 	/** instant de boucle courant (s) */
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "DropSweat")
@@ -125,6 +142,20 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMesh> BuiltSphereMesh;
+
+	/** matériaux des gouttes (calottes, gouttes en vol) et du support pilotés par le composant */
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> CapMaterial;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> SphereMaterial;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> HostMaterials;
+
+	TWeakObjectPtr<UMeshComponent> HostMaterialsOwner;
+	void BindHostMaterials();
+	void UpdateMaterials();
 
 	/** emplacement d'instance de chaque goutte de l'image précédente (vecteurs de mouvement corrects) */
 	struct FSlots

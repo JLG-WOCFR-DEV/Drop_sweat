@@ -2,6 +2,9 @@
 // minimal (tools/shots/example26.json). Lancement :
 //   UnrealEditor.exe DropSweatHost.uproject /Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatShotMode -game
 //     -windowed -resx=1280 -resy=800 -DropSweatShot=<dossier> [-DropSweatTimes=7.3,15.9]
+//     [-DropSweatAnim] (capture supplémentaire en lecture, 1 s après le premier instant : traînées TSR)
+//     [-DropSweatDebug[=1|2|3]] (diagnostic du matériau des gouttes, paramètre DropSweat_Debug)
+// La capture attend la fin des compilations de shaders à la demande, puis 90 images de convergence (TSR, Lumen).
 #pragma once
 
 #include "CoreMinimal.h"
@@ -25,6 +28,10 @@ private:
 	TObjectPtr<UDropSweatComponent> Drops;
 
 	FString OutDir;
+	FString Prefix;
+	bool bAnim = false;
+	bool bAnimRunning = false;
+	float AnimStart = 0.f;
 	TArray<float> Times;
 	int32 Shot = -1;
 	int32 Frames = 0;

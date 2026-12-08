@@ -8,6 +8,8 @@
 #include "DropSweatMeshes.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/PlatformTime.h"
+#include "Materials/MaterialParameters.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "MeshDescription.h"
 
 namespace
@@ -26,6 +28,14 @@ namespace
 	}
 
 	FVector3d ToD(const FVector4f& V) { return FVector3d(V.X, V.Y, V.Z); }
+
+	const TCHAR* DefaultDropMaterial = TEXT("/DropSweat/Materials/M_DropSweat_Drop.M_DropSweat_Drop");
+
+	bool HasScalar(const UMaterialInterface* M, const TCHAR* Name)
+	{
+		float V;
+		return M && M->GetScalarParameterValue(FHashedMaterialParameterInfo(Name), V);
+	}
 
 	/** Rotation dont les axes X, Y, Z sont T, N × T, N (N et T unitaires et orthogonaux). */
 	FQuat Basis(const FVector3d& T, const FVector3d& N)
@@ -94,6 +104,7 @@ void UDropSweatComponent::Refresh()
 {
 	Evaluate(0.f, false);
 	UpdateInstances();
+	UpdateMaterials();
 }
 
 void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -101,6 +112,47 @@ void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	Evaluate(bAutoPlay ? DeltaTime : 0.f, true);
 	UpdateInstances();
+	UpdateMaterials();
+}
+
+void UDropSweatComponent::BindHostMaterials()
+{
+	UMeshComponent* Mesh = GetTargetMeshComponent();
+	if (HostMaterialsOwner.Get() == Mesh && (HostMaterials.Num() || !Mesh)) return;
+	HostMaterials.Reset();
+	HostMaterialsOwner = Mesh;
+	if (!Mesh || !bDriveHostMaterials) return;
+	for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
+	{
+		UMaterialInterface* M = Mesh->GetMaterial(Slot);
+		if (!HasScalar(M, TEXT("DropSweat_LoopTime"))) continue;
+		UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(M);
+		if (!Mid) Mid = Mesh->CreateAndSetMaterialInstanceDynamic(Slot);
+		if (Mid) HostMaterials.AddUnique(Mid);
+	}
+}
+
+void UDropSweatComponent::UpdateMaterials()
+{
+	const FVector L = LightDirection.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+	for (UMaterialInstanceDynamic* Mid : { CapMaterial.Get(), SphereMaterial.Get() })
+	{
+		if (Mid) Mid->SetVectorParameterValue(TEXT("DropSweat_LightDir"), FLinearColor(L.X, L.Y, L.Z, 0.f));
+	}
+	if (!bDriveHostMaterials || !Asset || !Asset->IsValidFile()) return;
+	BindHostMaterials();
+	const FDropSweatMeta& Meta = Asset->GetFile().Meta;
+	for (UMaterialInstanceDynamic* Mid : HostMaterials)
+	{
+		if (!Mid) continue;
+		if (Asset->WetTexture) Mid->SetTextureParameterValue(TEXT("DropSweat_WetMap"), Asset->WetTexture);
+		Mid->SetScalarParameterValue(TEXT("DropSweat_LoopTime"), LoopTime);
+		Mid->SetScalarParameterValue(TEXT("DropSweat_LoopSeconds"), Evaluator ? float(Evaluator->GetLoopSeconds()) : Asset->LoopDuration);
+		if (Meta.DryTime > 0) Mid->SetScalarParameterValue(TEXT("DropSweat_DryTime"), float(Meta.DryTime));
+		if (Meta.MetersPerUV > 0) Mid->SetScalarParameterValue(TEXT("DropSweat_MetersPerUV"), float(Meta.MetersPerUV));
+		Mid->SetScalarParameterValue(TEXT("DropSweat_Intensity"), Intensity);
+		Mid->SetScalarParameterValue(TEXT("DropSweat_Dryness"), Dryness);
+	}
 }
 
 bool UDropSweatComponent::EnsureEvaluator()
@@ -155,6 +207,17 @@ void UDropSweatComponent::EnsureRenderComponents()
 	if (!Parent) Parent = this;
 
 	const double Contact = (Asset && Asset->IsValidFile()) ? Asset->GetFile().Meta.ContactAngle : 70.0;
+	if (!DropMaterial) DropMaterial = LoadObject<UMaterialInterface>(nullptr, DefaultDropMaterial, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	// une instance par nature de goutte : DropSweat_Falling distingue les gouttes en vol (bord, caustique)
+	if (DropMaterial && HasScalar(DropMaterial, TEXT("DropSweat_Falling")))
+	{
+		if (!CapMaterial || CapMaterial->Parent != DropMaterial) CapMaterial = UMaterialInstanceDynamic::Create(DropMaterial, this);
+		if (!SphereMaterial || SphereMaterial->Parent != DropMaterial)
+		{
+			SphereMaterial = UMaterialInstanceDynamic::Create(DropMaterial, this);
+			SphereMaterial->SetScalarParameterValue(TEXT("DropSweat_Falling"), 1.f);
+		}
+	}
 	if (!CapMesh && !BuiltCapMesh)
 	{
 		FMeshDescription MD;
@@ -167,13 +230,13 @@ void UDropSweatComponent::EnsureRenderComponents()
 		DropSweatMeshes::BuildSphere(MD, 8, 12);
 		BuiltSphereMesh = DropSweatMeshes::CreateStaticMesh(this, TEXT("DropSphere"), RF_Transient, MD, DropMaterial, false);
 	}
-	auto Make = [&](TObjectPtr<UInstancedStaticMeshComponent>& Ism, UStaticMesh* Mesh, const TCHAR* Name)
+	auto Make = [&](TObjectPtr<UInstancedStaticMeshComponent>& Ism, UStaticMesh* Mesh, const TCHAR* Name, UMaterialInterface* Material)
 	{
 		if (Ism) return;
 		Ism = NewObject<UInstancedStaticMeshComponent>(Owner, MakeUniqueObjectName(Owner, UInstancedStaticMeshComponent::StaticClass(), Name), RF_Transient | RF_TextExportTransient);
 		Ism->SetupAttachment(Parent);
 		Ism->SetStaticMesh(Mesh);
-		if (DropMaterial) Ism->SetMaterial(0, DropMaterial);
+		if (Material) Ism->SetMaterial(0, Material);
 		Ism->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		Ism->SetCanEverAffectNavigation(false);
 		Ism->SetCastShadow(false);
@@ -182,8 +245,8 @@ void UDropSweatComponent::EnsureRenderComponents()
 		if (MaxDrawDistance > 0) Ism->SetCullDistances(0, int32(MaxDrawDistance));
 		Ism->RegisterComponent();
 	};
-	Make(CapInstances, CapMesh ? CapMesh.Get() : BuiltCapMesh.Get(), TEXT("DropSweatCaps"));
-	Make(SphereInstances, SphereMesh ? SphereMesh.Get() : BuiltSphereMesh.Get(), TEXT("DropSweatSpheres"));
+	Make(CapInstances, CapMesh ? CapMesh.Get() : BuiltCapMesh.Get(), TEXT("DropSweatCaps"), CapMaterial ? CapMaterial.Get() : DropMaterial.Get());
+	Make(SphereInstances, SphereMesh ? SphereMesh.Get() : BuiltSphereMesh.Get(), TEXT("DropSweatSpheres"), SphereMaterial ? SphereMaterial.Get() : DropMaterial.Get());
 	CapSlots = FSlots();
 	SphereSlots = FSlots();
 }
@@ -216,7 +279,8 @@ void UDropSweatComponent::UpdateInstances()
 	const double Rate = Evaluator->GetTickRate(), L = Evaluator->GetLoopTicks();
 	const double Tt = double(Frame.LoopTime) * Rate;
 	const double Contact = Asset->GetFile().Meta.ContactAngle;
-	const double H0 = DropSweatMeshes::CapHeight(Contact);
+	// hauteur de la calotte unité dessinée : celle de CapMesh (CapMeshContactAngle) ou de la calotte construite
+	const double H0 = DropSweatMeshes::CapHeight(CapMesh ? double(CapMeshContactAngle) : Contact);
 
 	for (FSlots* S : { &CapSlots, &SphereSlots })
 	{

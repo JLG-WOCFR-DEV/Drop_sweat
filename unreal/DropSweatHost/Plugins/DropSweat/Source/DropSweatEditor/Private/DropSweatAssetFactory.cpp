@@ -23,6 +23,12 @@ UTexture2D* UDropSweatAssetFactory::CreateWetTexture(UObject* Outer, FName Name,
 {
 	if (!Image.IsValid()) return nullptr;
 	UTexture2D* Tex = NewObject<UTexture2D>(Outer, Name, Flags);
+	FillWetTexture(Tex, Image);
+	return Tex;
+}
+
+void UDropSweatAssetFactory::FillWetTexture(UTexture2D* Tex, const FDropSweatImage& Image)
+{
 	TArray<uint8> Bgra;
 	Bgra.SetNumUninitialized(Image.Data.Num());
 	for (int32 I = 0; I + 3 < Image.Data.Num(); I += 4)
@@ -41,7 +47,6 @@ UTexture2D* UDropSweatAssetFactory::CreateWetTexture(UObject* Outer, FName Name,
 	Tex->AddressX = TA_Clamp;
 	Tex->AddressY = TA_Clamp;
 	Tex->PostEditChange();
-	return Tex;
 }
 
 UObject* UDropSweatAssetFactory::FactoryCreateBinary(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags, UObject* Context,

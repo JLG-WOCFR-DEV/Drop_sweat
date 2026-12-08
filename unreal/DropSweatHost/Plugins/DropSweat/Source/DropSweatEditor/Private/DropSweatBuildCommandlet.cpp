@@ -6,6 +6,7 @@
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
 #include "DropSweatBindingBuilder.h"
+#include "DropSweatContentBuilder.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "FileHelpers.h"
@@ -86,6 +87,28 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 	FParse::Value(*Params, TEXT("Dest="), Dest);
 	int32 Errors = 0;
 
+	// ---------------------------------------------------------------- contenu du plugin (PLAN §8.5)
+	{
+		using namespace DropSweatContent;
+		const bool bCompile = !FParse::Param(*Params, TEXT("NoCompile"));
+		const FString R = Root;
+		FReport Report;
+		// calottes à 90° (le composant ajuste la hauteur à l'angle de chaque goutte) : 6 × 12 de près, 3 × 8 en jeu
+		BuildCapMesh(R / TEXT("Meshes/SM_DropCap_Hi"), 6, 12, 90.0, Report);
+		BuildCapMesh(R / TEXT("Meshes/SM_DropCap_Lo"), 3, 8, 90.0, Report);
+		BuildSphereMesh(R / TEXT("Meshes/SM_DropSphere"), 8, 12, Report);
+		UTexture2D* Dry = BuildDryTexture(R / TEXT("Textures/T_DropSweat_Dry"), Report);
+		BuildDropMaterial(R / TEXT("Materials/M_DropSweat_Drop"), bCompile, Report);
+		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, Report);
+		BuildDemoHostMaterial(R / TEXT("Materials/M_DropSweat_DemoHost"), Wetness, bCompile, Report);
+		for (UObject* A : Report.Assets) Save(A, Report);
+		for (const FString& N : Report.Notes) UE_LOG(LogDropSweatBuild, Display, TEXT("%s"), *N);
+		for (const FString& E : Report.Errors) UE_LOG(LogDropSweatBuild, Error, TEXT("%s"), *E);
+		UE_LOG(LogDropSweatBuild, Display, TEXT("contenu du plugin : %d assets, %d erreurs"), Report.Assets.Num(), Report.Errors.Num());
+		Errors += Report.Errors.Num();
+		if (FParse::Param(*Params, TEXT("PluginOnly"))) return Errors ? 1 : 0;
+	}
+
 	// ---------------------------------------------------------------- démonstration statique : rebord sous l'orage
 	if (!FPaths::FileExists(Glb) || !FPaths::FileExists(Dsweat))
 	{
@@ -122,6 +145,19 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 				break;
 			}
 		}
+	}
+
+	// environnement d'éclairage des exemples Three.js (RoomEnvironment), exporté par « pnpm envmap »
+	const FString Env = RepoPath(TEXT("tools/envmap/room.hdr"));
+	if (FPaths::FileExists(Env))
+	{
+		UObject* Cube = FindFirst<UObject>(Import(Env, Dest, TEXT("T_RoomEnvironment")));
+		UE_LOG(LogDropSweatBuild, Display, TEXT("environnement : %s (%s)"), *GetPathNameSafe(Cube), Cube ? *Cube->GetClass()->GetName() : TEXT("échec"));
+		if (!Cube) ++Errors;
+	}
+	else
+	{
+		UE_LOG(LogDropSweatBuild, Warning, TEXT("%s absent : lancer « pnpm envmap » (captures éclairées par la cubemap du moteur)"), *Env);
 	}
 
 	UDropSweatAsset* Asset = FindFirst<UDropSweatAsset>(Import(Dsweat, Dest, TEXT("DS_LedgeStorm")));

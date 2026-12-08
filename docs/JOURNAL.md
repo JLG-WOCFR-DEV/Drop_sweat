@@ -729,3 +729,80 @@ de référence à régénérer.
     - La comparaison porte donc sur les positions, les tailles et le nombre de gouttes, pas sur l'ombrage.
   - **Non vérifié à ce jalon** : la lecture animée (vecteurs de mouvement, impacts en jeu) ; les captures sont
     figées.
+
+## 2026-12-08 — Jalon 3.5 (matériaux)
+
+- Contenu du plugin généré par `-run=DropSweatBuild` (`-PluginOnly` pour s'arrêter là), sous `/DropSweat` :
+  - `SM_DropCap_Hi` (6 × 12), `SM_DropCap_Lo` (3 × 8), calottes à 90° que le composant met à la hauteur de l'angle
+    de chaque goutte (`CapMeshContactAngle`) ; `SM_DropSphere` ;
+  - `T_DropSweat_Dry` (carte nulle 1 × 1, même format que les cartes importées) ;
+  - `M_DropSweat_Drop`, `MF_DropSweat_Wetness`, `M_DropSweat_DemoHost`.
+  - Construction par `UMaterialEditingLibrary`, sur le modèle de Prairies ; les corps HLSL des nœuds Custom sont
+    dans `DropSweatMaterialCode.h`. Chaque matériau est compilé pour PCD3D_SM6 et le commandlet vérifie que le
+    jeu de shaders est complet.
+- `MF_DropSweat_Wetness` : portage de `wetness.ts`, mêmes formules et constantes.
+  - Quatre `Load` et interpolation bilinéaire faite à la main sur l'humidité évaluée ; séchage linéaire ;
+    micro-condensation (cellules de 1 mm, hachage PCG de three/tsl) ; relief par gradient d'écran.
+  - Assombrissement `lerp(1 ; Darken ; wet × Porosity)`, rugosité, vernis `max(cc ; 0,4 wet)`.
+  - Entrées couleur, rugosité, normale tangente, UV (UV0 par défaut), vernis ; sorties de même nom plus `Wet`.
+  - Le composant crée les instances dynamiques des emplacements qui exposent `DropSweat_LoopTime` et y écrit la
+    carte, le temps, les durées, `MetersPerUV`, l'intensité et la sécheresse. Recette d'insertion :
+    `Plugins/DropSweat/README.md`.
+- Environnement de comparaison : `pnpm envmap` rend le `RoomEnvironment` de Three.js en cubemap, l'écrit en
+  équirectangulaire RGBE 512 × 256 (`tools/envmap/room.hdr`, ignoré par git) dans la convention long-lat d'Unreal,
+  et le commandlet l'importe en `T_RoomEnvironment`. La capture l'utilise en lumière du ciel (intensité 0,9) :
+  l'éclairage des murs rejoint celui de Three.js.
+- **Choix du matériau des gouttes** (PLAN §8.5 : deux variantes à comparer). Variante retenue : **translucide
+  couvrante**, comme la variante `backdrop` de `dropMaterial.ts`.
+  - Opacité 1, `Surface ForwardShading`, couleur de base noire, spéculaire 0,25 (F0 0,02), rugosité 0,03.
+  - L'émissif contient le fond lu par le nœud SceneColor à l'UV de la loupe de Three.js
+    (`screenUV − (n.x P00, −n.y P11) × a / profondeur × 0,5`), assombri au bord, plus la fausse caustique.
+  - Vélocité de translucidité en sortie.
+  - Variantes écartées :
+    - **Réfraction par indice (1,333)** : le décalage d'Unreal ne dépend pas de la taille de la goutte. Pour des
+      gouttes de quelques millimètres, il lit loin, hors de la goutte, au-delà du support : gouttes noires.
+    - **Réfraction « 2D Offset » + Thin Translucent.** Le décalage est calibré (Unreal multiplie l'entrée par
+      0,00023 × 4 × taille de vue × (P00, −P11), `DistortionCommon.ush`). Mais la passe de distorsion est rendue
+      *après* la translucidité (`DeferredShadingRenderer.cpp`) et relit la couleur de scène goutte comprise :
+      l'éclairage de la goutte est déplacé hors de sa silhouette.
+      - `r.Translucency.StandardSeparated=1` évite cette auto-réfraction (reflets visibles), mais c'est un
+        réglage global au projet.
+      - Dans ce tampon séparé, le Thin Translucent hors Substrate rend la goutte noire. Cause non élucidée (piste :
+        la composition du tampon de modulation).
+    - **Single Layer Water** : gouttes invisibles à la capture, hors un liseré sur la goutte en vol ; non creusé
+      davantage.
+  - Critères de §8.5 :
+    - **Traînée TSR** : aucune traînée sur `ue-anim.png` (gouttes en mouvement, 1 s de lecture après 7,3 s). Le
+      personnage en mouvement vient au jalon 3.6.
+    - **Reflets Lumen** : le projet hôte a Lumen. Les reflets de premier plan des translucides (réglage de projet)
+      changent peu l'image (écart moyen 0,35 / 255, reflets un peu plus nets) : facultatifs, laissés désactivés.
+    - **Coût** : non mesuré, prévu au jalon 3.8.
+  - Limite : le fond ne contient que les opaques (une goutte en vol devant une calotte ne la voit pas), comme
+    `viewportSharedTexture` dans Three.js.
+  - `DropSweat_Debug` (1 : bord et caustique ; 2 : UV du fond ; 3 : fond seul) et `-DropSweatDebug[=n]` dans le
+    mode de capture.
+- Résultats (`tools/shots/out/ue35`, contre `ex26`) :
+  - **Gouttes** : 796 et 836 gouttes, comme Three.js. Forme, bord sombre, reflets, loupe, gouttes en vol et
+    pendantes sont très proches de Three.js.
+  - **Humidité** : les traînées sont aux mêmes places, ce qui confirme l'orientation des UV et de la carte notée
+    au 3.4.
+  - **Tests** : les 6 tests d'automatisation sont verts.
+- Écarts et constats :
+  - **Shaders compilés à la demande.** Le jeu lancé depuis l'éditeur compile les shaders absents du cache, et ne
+    dessine pas les maillages concernés tant qu'ils compilent. Après chaque régénération, la première capture
+    n'avait donc pas de gouttes, ce qui a faussé une partie du diagnostic des variantes. Le mode de capture attend
+    maintenant la fin des compilations (`GShaderCompilingManager`) avant les 90 images de convergence.
+  - **Traînées plus claires que dans Three.js.** Dans Three.js, une partie des traînées humides est plus sombre que
+    le mur sec ; dans Unreal, elles sont plus claires. Les formules sont les mêmes (assombrissement 0,8 à humidité
+    pleine, vernis 0,4) : le reflet de l'environnement sur le vernis l'emporte ici sur l'assombrissement. Le mur
+    sec est aussi plus clair : luminance moyenne 162 contre 147 sur le bas du mur, capture a. Cause non établie
+    (vernis d'Unreal, Lumen ou exposition) ; à reprendre à la passe visuelle du jalon 3.8.
+  - **Bord de goutte.** Le bord vaut UV.x² sur la calotte générée à 90°. C'est une approximation de
+    `1 − (cos φ − cos θ)/(1 − cos θ)` de Three.js (0,25 contre 0,28 à mi-hauteur pour θ = 70°).
+  - **Profondeur de la loupe.** Elle utilise celle du pixel et non celle du centre de la goutte : écart
+    négligeable devant la distance de vue.
+  - **Relief.** Le gradient d'écran est normalisé comme dans `wetness.ts`, donc dépend de l'empreinte du pixel.
+  - **Non vérifié** : Nanite (dérivées `ddx` dans la fonction d'humidité) et Substrate (`r.Substrate` vaut 0 dans
+    UE 5.9 par défaut).
+  - **Reportés** : la carte `L_DropSweat_Demo` au jalon 3.6 (elle demande le personnage squelettique), les
+    recettes Niagara du README au jalon 3.7.

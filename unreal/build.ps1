@@ -57,11 +57,12 @@ if ($Test) {
     if ($code -ne 0 -or $failed) { throw "Automation : $failed échec(s), code $code" }
 }
 if ($Shots) {
-    # captures de comparaison avec l'exemple Three.js (tools/shots/out/ex26) : rebord sous l'orage à 7,3 et 15,9 s
-    $out = Join-Path (Split-Path -Parent $root) 'tools\shots\out\ue34'
+    # captures de comparaison avec l'exemple Three.js (tools/shots/out/ex26) : rebord sous l'orage à 7,3 et 15,9 s,
+    # puis en lecture 1 s après 7,3 s (ue-anim.png : traînées TSR)
+    $out = Join-Path (Split-Path -Parent $root) 'tools\shots\out\ue35'
     New-Item -ItemType Directory -Force $out | Out-Null
     $shotArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatShotMode', '-game', '-windowed',
-        '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", '-unattended', '-nosplash', '-log=DropSweatShot.log')
+        '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", '-DropSweatAnim', '-unattended', '-nosplash', '-log=DropSweatShot.log')
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $shotArgs -PassThru -Wait
     Select-String -Path (Join-Path $root 'DropSweatHost\Saved\Logs\DropSweatShot.log') -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
     if ($p.ExitCode -ne 0) { throw "captures : code $($p.ExitCode)" }

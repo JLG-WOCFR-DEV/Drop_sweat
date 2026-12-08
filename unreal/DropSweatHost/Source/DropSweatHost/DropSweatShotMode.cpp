@@ -13,12 +13,14 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TextureCube.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
+#include "ShaderCompiler.h"
 #include "UnrealClient.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogDropSweatShot, Log, All);
@@ -45,6 +47,8 @@ void ADropSweatShotMode::StartPlay()
 	TArray<FString> Parts;
 	TimesArg.ParseIntoArray(Parts, TEXT(","));
 	for (const FString& P : Parts) Times.Add(FCString::Atof(*P));
+	bAnim = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAnim"));
+	Prefix = TEXT("ue");
 
 	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UStaticMesh* Mesh = Binding ? Cast<UStaticMesh>(Binding->Mesh.LoadSynchronous()) : nullptr;
@@ -63,19 +67,43 @@ void ADropSweatShotMode::StartPlay()
 	Drops->Asset = Binding->Asset;
 	Drops->Binding = Binding;
 	Drops->bAutoPlay = false;
-	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
+	// support : matériau hôte d'exemple (fonction d'humidité), piloté par le composant
+	if (UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost")))
 	{
-		// matériau provisoire : les matériaux de gouttes arrivent au jalon 3.5
-		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, Ledge);
-		Mid->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.75f, 0.85f, 1.0f));
-		Drops->DropMaterial = Mid;
+		Ledge->GetStaticMeshComponent()->SetMaterial(0, Host);
 	}
-	Drops->SetupAttachment(Ledge->GetRootComponent());
-	Drops->RegisterComponent();
-
 	// lumière de l'exemple : soleil en (0,4 ; 0,8 ; 0,5) vers l'origine, glTF → Unreal (x, z, y)
 	const FDropSweatSpace Space = Binding->GetSpace();
 	auto ToUE = [&](double X, double Y, double Z) { return Space.Point(X, Y, Z); };
+	Drops->LightDirection = ToUE(0.4, 0.8, 0.5).GetSafeNormal();
+	Drops->SetupAttachment(Ledge->GetRootComponent());
+	Drops->RegisterComponent();
+	float DebugMode = 0.f;
+	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatDebug"))) DebugMode = 1.f;
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatDebug="), DebugMode);
+	if (DebugMode > 0.f)
+	{
+		// diagnostic du matériau des gouttes : DropSweat_Debug sur les instances de matériau des ISM (1 : bord et
+		// caustique, 2 : UV de lecture du fond, 3 : fond seul à mi-intensité)
+		TArray<UActorComponent*> Isms;
+		Ledge->GetComponents(UInstancedStaticMeshComponent::StaticClass(), Isms);
+		for (UActorComponent* C : Isms)
+		{
+			UInstancedStaticMeshComponent* Ism = Cast<UInstancedStaticMeshComponent>(C);
+			UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(Ism->GetMaterial(0));
+			float Value = -1.f;
+			if (Mid)
+			{
+				Mid->SetScalarParameterValue(TEXT("DropSweat_Debug"), DebugMode);
+				Mid->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_Debug")), Value);
+			}
+			UE_LOG(LogDropSweatShot, Display, TEXT("diagnostic : %s, matériau %s (parent %s), DropSweat_Debug %g"), *Ism->GetName(),
+				*GetPathNameSafe(Ism->GetMaterial(0)), Mid ? *GetPathNameSafe(Mid->Parent) : TEXT("-"), Value);
+		}
+		Prefix += DebugMode > 1.5f ? FString::Printf(TEXT("-debug%d"), int32(DebugMode)) : FString(TEXT("-debug"));
+	}
+	UE_LOG(LogDropSweatShot, Display, TEXT("gouttes : %s ; support : %s"), Drops->DropMaterial ? *Drops->DropMaterial->GetPathName() : TEXT("aucun"),
+		*GetNameSafe(Ledge->GetStaticMeshComponent()->GetMaterial(0)));
 	ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, (-ToUE(0.4, 0.8, 0.5)).Rotation());
 	Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
 	// Three.js : luminance = intensité × albédo / π × cos, comme une lumière directionnelle Unreal en lux
@@ -85,9 +113,13 @@ void ADropSweatShotMode::StartPlay()
 	USkyLightComponent* SkyC = Sky->GetLightComponent();
 	SkyC->SetMobility(EComponentMobility::Movable);
 	SkyC->SourceType = SLS_SpecifiedCubemap;
-	SkyC->SetCubemap(LoadObject<UTextureCube>(nullptr, TEXT("/Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap")));
-	SkyC->bLowerHemisphereIsBlack = false; // l'environnement « pièce » de l'exemple éclaire aussi par le bas
-	SkyC->SetIntensity(1.f);
+	// environnement de l'exemple : RoomEnvironment de Three.js exporté (tools/envmap), intensité 0,9
+	// (scene.environmentIntensity) ; à défaut, cubemap du moteur
+	UTextureCube* Room = LoadObject<UTextureCube>(nullptr, TEXT("/Game/DropSweatDemo/T_RoomEnvironment.T_RoomEnvironment"), nullptr, LOAD_NoWarn);
+	SkyC->SetCubemap(Room ? Room : LoadObject<UTextureCube>(nullptr, TEXT("/Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap")));
+	SkyC->bLowerHemisphereIsBlack = false; // la pièce éclaire aussi par le bas
+	SkyC->SetIntensity(Room ? 0.9f : 1.f);
+	UE_LOG(LogDropSweatShot, Display, TEXT("ciel : %s"), *GetPathNameSafe(SkyC->Cubemap));
 	SkyC->RecaptureSky();
 
 	// caméra de l'exemple : (0,12 ; 0,04 ; 0,25) vers (0 ; 0 ; 0,02), champ vertical 35° à 1280 × 800
@@ -123,6 +155,15 @@ void ADropSweatShotMode::Begin(int32 Index)
 	Shot = Index;
 	Frames = 0;
 	bRequested = false;
+	if (Shot == Times.Num() && bAnim && Times.Num())
+	{
+		// lecture : depuis le premier instant, capture 1 s plus tard (gouttes en mouvement, vecteurs de mouvement)
+		Drops->Seek(Times[0]);
+		Drops->bAutoPlay = true;
+		bAnimRunning = true;
+		AnimStart = Drops->LoopTime;
+		return;
+	}
 	if (!Times.IsValidIndex(Shot))
 	{
 		FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
@@ -136,11 +177,24 @@ void ADropSweatShotMode::Begin(int32 Index)
 void ADropSweatShotMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (!Drops || !Times.IsValidIndex(Shot)) return;
+	if (!Drops || !(Times.IsValidIndex(Shot) || bAnimRunning)) return;
+	// le jeu lancé depuis l'éditeur compile à la demande les shaders absents du cache : tant qu'ils compilent, les
+	// maillages concernés ne sont pas dessinés (gouttes absentes de la première capture après une régénération)
+	if (!bRequested && GShaderCompilingManager && GShaderCompilingManager->IsCompiling())
+	{
+		if (Frames >= 0) UE_LOG(LogDropSweatShot, Display, TEXT("attente des shaders (%d tâches)"), GShaderCompilingManager->GetNumRemainingJobs());
+		Frames = -1;
+		return;
+	}
+	if (Frames < 0) Frames = 0;
 	++Frames;
 	const FString File = FPaths::Combine(OutDir.IsEmpty() ? FPaths::ProjectSavedDir() / TEXT("Shots") : OutDir,
-		FString::Printf(TEXT("ue-%c.png"), TCHAR('a' + Shot)));
-	if (!bRequested && Frames >= SettleFrames)
+		bAnimRunning ? Prefix + TEXT("-anim.png") : FString::Printf(TEXT("%s-%c.png"), *Prefix, TCHAR('a' + Shot)));
+	if (bAnimRunning && !bRequested)
+	{
+		if (Drops->LoopTime - AnimStart < 1.f) return; // la lecture continue pendant la capture
+	}
+	if (!bRequested && (bAnimRunning || Frames >= SettleFrames))
 	{
 		IFileManager::Get().Delete(*File, false, true, true);
 		FScreenshotRequest::RequestScreenshot(File, false, false);
@@ -150,6 +204,12 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 	else if (bRequested && ((!FScreenshotRequest::IsScreenshotRequested() && IFileManager::Get().FileSize(*File) > 0) || Frames > MaxWaitFrames))
 	{
 		if (Frames > MaxWaitFrames) UE_LOG(LogDropSweatShot, Error, TEXT("capture %s : délai dépassé"), *File);
+		if (bAnimRunning)
+		{
+			bAnimRunning = false;
+			FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
+			return;
+		}
 		Begin(Shot + 1);
 	}
 }

@@ -24,4 +24,7 @@ public:
 	 * filtrage au plus proche, bords bloqués. La ligne 0 du fichier (v = 0) est la ligne 0 de la texture.
 	 */
 	static UTexture2D* CreateWetTexture(UObject* Outer, FName Name, EObjectFlags Flags, const FDropSweatImage& Image);
+
+	/** Remplit une texture existante avec la carte (mêmes réglages que CreateWetTexture). */
+	static void FillWetTexture(UTexture2D* Tex, const FDropSweatImage& Image);
 };
