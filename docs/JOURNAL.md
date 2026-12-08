@@ -333,3 +333,94 @@ lectures d'humidité mises en cache par triangle, WASM.
 - Pas de capture à ce jalon : l'évaluateur n'a pas encore de rendu. La comparaison visuelle live / fichier est le
   critère du jalon 2.5 (lecteur).
 - 35 tests verts, `tsc` propre. Hachages de référence du solveur inchangés.
+
+## 2026-12-08 — Jalon 2.5 (lecteur)
+
+- `DropSweatPlayer` (`packages/three/src/DropSweatPlayer.ts`), avec `loadDropSweat` / `parseDropSweat` :
+  - **rattachement** : sommet de l'hôte le plus proche par grille de hachage, avertissement au-delà de 0,5 mm
+    (`bindGap` = 0 sur l'hôte d'origine) ;
+  - **support statique** : échantillonnage du proxy du fichier. Écart au PLAN : les positions des clés ne sont pas
+    précalculées au chargement, car l'évaluation coûte moins de 0,4 ms par image ;
+  - **`SkinnedMesh`** : `SkinnedSampler` applique `applyBoneTransform` (r187, vérifié dans `SkinnedMesh.js`) à la
+    position de repos du proxy (w = 1) et à sa normale (w = 0), avec un cache par sommet et par image. Les os sont mis
+    à jour dans `update()`, donc sans retard d'une image (test : écart < 1e-6 m après rotation et translation de l'os) ;
+  - **sortie** : l'évaluateur écrit directement dans les tampons d'instances du `DropField` ;
+  - **intensité** : part des gouttes par rang, et humidité `min(1, intensité × 1,5)`, comme le live ;
+  - **`dryness`** : réduit l'humidité (uniforme existant) et la part des gouttes visibles
+    (`intensité × (1 − dryness)`) ;
+  - **niveaux de détail** en pixels par millimètre au point de l'hôte le plus proche, avec 15 % d'hystérésis :
+    - 0 : tout ;
+    - 1 (< 4 px/mm) : sans micro-condensation, fondu des gouttes dont le diamètre à l'écran passe sous 1,5 px ;
+    - 2 (< 0,5 px/mm) : aucune évaluation, humidité constante `META.wetMean` (nouvel uniforme `wetOverride` dans
+      `applyWetness`) ;
+  - **impacts** : remontés dans `player.impacts` à chaque mise à jour.
+- Studio :
+  - `periodic=1` applique au live le forçage périodique du bake ;
+  - `src=file` lit le fichier au même instant, `τ = (tick − début de l'enregistrement) mod T`, avec le même champ de
+    gouttes et le même matériau. Seule la source change.
+- **Défaut de la boucle approchée trouvé en vérifiant la bascule (écart au PLAN §6.1).** Avec des pistes jusqu'à 2T,
+  une goutte qui vit plus de T a deux copies visibles ensemble (temps τ et τ + T), superposées si elle est immobile.
+  Mesure sur la sueur, sphère, 20 s : 191 doublons pour 2 192 instances par instant, dont 187 superposés. Le test de
+  l'évaluateur ne le voyait pas, car il ne cherchait que les gouttes du live. Corrections :
+  - piste d'au plus T en boucle approchée (une copie visible à la fois) ;
+  - une goutte plus longue n'est gardée que sur sa **dernière** période, la plus visible (grosse goutte, départ en
+    glisse, traînée, mort naturelle) :
+    - `LOOPED` : immobile au même point sur cette période et encore là à la fin de l'enregistrement. Elle est visible
+      à tout instant ; sur la dernière seconde, l'état rejoint celui du début, pour un raccord sans saut ;
+    - `FADE_IN` sinon : fondu d'entrée de 0,3 s, la goutte apparaît comme une goutte de condensation.
+
+    Les T *premières* secondes, essayées d'abord, faisaient disparaître en fondu les plus grosses gouttes et
+    supprimaient leur départ en glisse ;
+  - **lignées** : le fichier contient les gouttes émises pendant la période et toute leur descendance (perles,
+    atterrissages, éclaboussures) à tout instant, ainsi que leurs arcs. `onBirth(i, from)` donne l'origine d'une
+    naissance ; c'est l'écouteur seul qui change, les hachages du solveur sont inchangés. Avant, un arc pouvait partir
+    d'une goutte héritée absente du fichier, et la goutte d'un atterrissage apparaître sans arc ;
+  - `t0` des pistes et des arcs pris modulo T. Fin d'enregistrement de la boucle approchée portée à 4T (au lieu de
+    2T), pour laisser aux descendances nées tard une vie visible complète ;
+  - carte d'humidité : dépôts des seules gouttes du fichier, sur toute leur vie (`onDeposit` reçoit l'indice de la
+    goutte). Les traînées correspondent exactement aux gouttes affichées ;
+  - `docs/FORMAT.md` est à jour : drapeaux `LOOPED` (bit 2) et `FADE_IN` (bit 3), `META.loop.looped`, règle de la
+    boucle approchée, et une ligne d'historique (le format n'est toujours pas publié). Le fichier de référence est
+    régénéré ;
+  - `BakeResult` expose `trackOffset` / `arcOffset` (tick relatif du temps 0 de chaque piste), pour l'outillage et
+    les tests.
+- **Mesures (sueur, sphère, graine 7)** :
+
+  | | doublons | instances par instant | live |
+  |---|---|---|---|
+  | 20 s, avant correction | 191 | 2 192 | ≈ 2 420 |
+  | 20 s, après correction | 0 | 2 070 (94 bouclées, 12 coupées) | ≈ 2 420 |
+  | 60 s | 0 | 2 419, fichier de 5,8 Mo | ≈ 2 420 |
+
+  Le manque restant est inhérent à une boucle approchée. Une goutte qui vit 3T n'est montrée qu'une fois, là où le live
+  montre trois gouttes distinctes, à des endroits différents. Au même instant du live, 18 % des gouttes ont plus de
+  20 s. Pour la sueur, une boucle de 60 s comble l'écart.
+- **Vérifications (`packages/three/test/player.test.ts`, tests du bake)** :
+  - **raccord de boucle sur 3 tours, tick par tick** :
+    - aucune instance n'apparaît ni ne disparaît en cours de piste ;
+    - saut maximal au raccord 2,5 mm, contre 9,2 mm pour un tick ordinaire (arcs) ;
+    - chaque impact remonte une fois par tour (414 = 3 × 138) ;
+  - **fondus** : 1/36 du rayon au premier tick d'une fenêtre `FADE_IN` ;
+  - **skinning, niveaux de détail et hystérésis, intensité et sécheresse** : vérifiés ;
+  - **évaluateur** : 730 521 comparaisons de gouttes et 772 d'arcs. Écart maximal 0,1 mm, rayon 1,97 %, aucune
+    instance manquante, aucun doublon.
+- **Captures** (`tools/shots/play25.json`, sueur, sphère, graine 1, boucle de 20 s, τ = 10 s) :
+  - vue d'ensemble : live et fichier ont le même aspect (densité, traînées, reflets) ;
+  - gros plan : les gouttes nées dans la période coïncident ; ailleurs, la disposition diffère et le fichier est plus
+    clairsemé (1 856 instances contre 2 525 en live), il y manque surtout de grosses gouttes anciennes ;
+  - **conclusion** : la bascule est indiscernable en vue d'ensemble, pas en gros plan sur une boucle approchée de
+    20 s. Le critère du jalon n'est donc tenu qu'en partie : le défaut est inhérent à une boucle approchée de 20 s, et
+    une boucle de 60 s comble l'écart de densité (mesure ci-dessus) ;
+  - **raccord** : entre τ = 20 − 1/120 et τ = 0, 0,002 % des pixels changent de plus de 24/255, contre 0,5 % pour un
+    tick ordinaire ; les tours 1 et 3 sont identiques au pixel près.
+- **CPU, `pnpm bench:player`** (Node 22, 1 200 images à 60 Hz, moyenne / p99) :
+
+  | | 20 s, 9 173 pistes, 2 074 gouttes | 60 s, 26 859 pistes, 2 448 gouttes |
+  |---|---|---|
+  | statique | 0,32 / 0,68 ms | 0,55 / 0,95 ms |
+  | niveau 1 | 0,38 ms | 0,47 ms |
+  | niveau 2 | 0,001 ms | 0,002 ms |
+  | squelettique (2 os animés) | 0,76 / 1,43 ms | 1,17 / 1,81 ms |
+
+  L'évaluation parcourt toutes les pistes : son coût croît avec la durée de boucle.
+- 41 tests verts, `tsc` propre, hachages de référence du solveur inchangés.

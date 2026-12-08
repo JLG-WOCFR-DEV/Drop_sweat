@@ -24,12 +24,14 @@ export const DIE_MERGED = 1, DIE_EVAPORATED = 2, DIE_DETACHED = 3, DIE_CAPACITY 
  * Le solveur n'en dépend pas pour son comportement.
  */
 export interface SimListener {
-  onBirth?(i: number): void;
+  /** naissance de `i` ; `from` : −1 émission, ≥ 0 goutte mère (perle, éclaboussure), ≤ −2 arc `−2 − from` (atterrissage) */
+  onBirth?(i: number, from: number): void;
   onDeath?(i: number, cause: number, into: number): void;
   onMerge?(survivor: number, victim: number): void;
   onArcStart?(a: number, fromDrop: number): void;
   onArcEnd?(a: number, landedDrop: number): void;
-  onDeposit?(x: number, y: number, z: number, r: number, tick: number): void;
+  /** dépôt d'humidité de la goutte `drop` (points espacés le long de son trajet) */
+  onDeposit?(x: number, y: number, z: number, r: number, tick: number, drop: number): void;
 }
 
 export interface VolumeLedger { emitted: number; deposited: number; evaporated: number; exited: number; }
@@ -303,6 +305,8 @@ export class DropSim {
     if (this.used < this.cap) return this.used++;
     return -1;
   }
+  /** origine de la prochaine naissance, transmise à l'écouteur (voir `SimListener.onBirth`) */
+  private birthFrom = -1;
   spawn(tri: number, u: number, v: number, vol: number, rank: number, state = PINNED): number {
     const i = this.alloc();
     if (i < 0) return -1;
@@ -314,7 +318,7 @@ export class DropSim {
     this.birth[i] = this.tick; this.pend[i] = 0;
     this.edgeOut[i * 3] = this.edgeOut[i * 3 + 1] = this.edgeOut[i * 3 + 2] = 0;
     this.alive++;
-    this.listener?.onBirth?.(i);
+    this.listener?.onBirth?.(i, this.birthFrom);
     return i;
   }
   private kill(i: number, cause: number, into = -1): void {
@@ -481,7 +485,7 @@ export class DropSim {
         const s = this.site[i];
         if (s >= 0) { this.releaseSite(s); this.site[i] = -1; }
         wet.deposit(P[0], P[1], P[2], a * p.trailWidth, this.tick, nx, ny, nz);
-        this.listener?.onDeposit?.(P[0], P[1], P[2], a * p.trailWidth, this.tick);
+        this.listener?.onDeposit?.(P[0], P[1], P[2], a * p.trailWidth, this.tick, i);
       } else if (st === RUNNING && D < p.stopFactor * Dc) {
         st = cosB > 0.5 ? HANGING : PINNED;
       }
@@ -554,7 +558,7 @@ export class DropSim {
         while (d <= seg) {
           if (L?.onDeposit) {
             const f = seg > 0 ? d / seg : 1;
-            L.onDeposit(sx + ex * f, sy + ey * f, sz + ez * f, rr, this.tick);
+            L.onDeposit(sx + ex * f, sy + ey * f, sz + ez * f, rr, this.tick, i);
           }
           d += spacing;
         }
@@ -565,7 +569,9 @@ export class DropSim {
         const bv = p.beadFraction * this.lost[i];
         this.travel[i] = 0; this.lost[i] = 0; this.nextBead[i] = this.drawBeadSpacing(i);
         if (bv > p.volMin * 2) {
+          this.birthFrom = i;
           const b = this.spawn(this.tri[i], this.u[i], this.v[i], bv, this.rank[i], PINNED);
+          this.birthFrom = -1;
           if (b >= 0) { this.parent[b] = i; this.ledger.deposited -= bv; this.stats.beads++; }
         }
       }
@@ -778,7 +784,9 @@ export class DropSim {
     const p = this.p;
     const vol = this.arcVol[a];
     const keep = vol * p.landKeep;
+    this.birthFrom = -2 - a;
     const i = this.spawn(t, u, v, keep, this.arcRank[a], PINNED);
+    this.birthFrom = i >= 0 ? i : -1; // éclaboussures : filles de la goutte atterrie
     let rest = vol - (i >= 0 ? keep : 0);
     if (i >= 0) {
       // vitesse d'impact projetée sur la surface, amortie
@@ -801,6 +809,7 @@ export class DropSim {
       if (i >= 0) this.parent[b] = i;
       rest -= share;
     }
+    this.birthFrom = -1;
     if (rest > 0) this.ledger.evaporated += rest;
     this.freeArc(a);
   }

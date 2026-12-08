@@ -97,6 +97,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     regrowTime: uniform(opts.regrowTime ?? 6),
     /** diagnostic : 1 = affiche (humidité, hauteur du film, couverture micro) en RVB à la place du rendu */
     debugView: uniform(0),
+    /** humidité constante (≥ 0) à la place de la carte, sans relief : niveau de détail lointain. −1 = carte */
+    wetOverride: uniform(-1),
   };
   (u.size as any).value = { x: source.width, y: source.height };
   const wetTex = texture(source.texture);
@@ -132,7 +134,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     const wh = mix(mix(a.x, b.x, g.x), mix(c.x, d.x, g.x), g.y);
     const since = min(min(a.y, b.y), min(c.y, d.y));
     const k = u.intensity.mul(float(1).sub(u.dryness));
-    return vec3(w.mul(k), since, wh.mul(k));
+    const ov = u.wetOverride.greaterThanEqual(0);
+    return vec3(ov.select(u.wetOverride, w).mul(k), since, ov.select(float(0), wh).mul(k));
   });
 
   const ws = wetSample().toVar('dsWet');

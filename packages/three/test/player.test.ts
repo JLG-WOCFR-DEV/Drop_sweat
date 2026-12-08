@@ -1,0 +1,189 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import {
+  BufferGeometry, BufferAttribute, Mesh, MeshStandardMaterial, SkinnedMesh, Skeleton, Bone, PerspectiveCamera,
+  Vector3, Matrix4, Quaternion,
+} from 'three/webgpu';
+import { TRACK_CUT, TRACK_FADE_IN, ARC_LANDED } from '@drop-sweat/format';
+import { DropSweatPlayer, parseDropSweat } from '../src/index.ts';
+
+// Fichier de référence (tools/golden) : sphère au-dessus d'un sol, sueur, boucle approchée de 5 s.
+const bytes = new Uint8Array(readFileSync(new URL('../../../tools/golden/sphere-sweat.dsweat', import.meta.url)));
+const asset = parseDropSweat(bytes);
+const f = asset.file;
+
+function hostGeometry(): BufferGeometry {
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(Float32Array.from(f.positions), 3));
+  g.setIndex(new BufferAttribute(Uint32Array.from(f.indices), 1));
+  return g;
+}
+const internals = (p: DropSweatPlayer) => (p as unknown as { buf: { id: Uint32Array; kind: Uint8Array; time: Float64Array } }).buf;
+
+describe('DropSweatPlayer', () => {
+  it('rattachement exact sur l\'hôte d\'origine, humidité branchée', () => {
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    const p = new DropSweatPlayer(asset, host, { lod: { force: 0 } });
+    expect(p.bindGap).toBe(0);
+    expect(p.wet).not.toBeNull();
+    expect(host.children).toContain(p.field);
+    p.update(0.5);
+    expect(p.stats.instances).toBeGreaterThan(100);
+    expect(p.wet!.uniforms.time.value).toBeCloseTo(0.5, 9);
+    p.dispose();
+    expect(host.children).not.toContain(p.field);
+  });
+
+  it('raccord de boucle : aucune instance n\'apparaît ni ne disparaît en cours de piste sur 3 tours', () => {
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    const p = new DropSweatPlayer(asset, host, { wetness: false, lod: { force: 0 } });
+    const L = p.evaluator.loopTicks, T = f.tracks, A = f.arcs;
+    const trackOf = new Map<number, number>(), arcOf = new Map<number, number>();
+    for (let j = 0; j < T.count; j++) trackOf.set(T.id[j], j);
+    for (let j = 0; j < A.count; j++) arcOf.set(A.id[j], j);
+    const buf = internals(p);
+    let prev = new Map<string, [number, number, number, number]>();
+    let pops = 0, seamsChecked = 0, maxJump = 0, maxJumpSeam = 0, maxRadJump = 0, impacts = 0;
+    for (let k = 1; k <= 3 * L + 1; k++) {
+      p.update(1 / 120);
+      impacts += p.impacts.length;
+      const n = p.stats.instances, cur = new Map<string, [number, number, number, number]>();
+      for (let i = 0; i < n; i++) {
+        const o = i * 4, pr = p.field.posRadius;
+        cur.set(`${buf.kind[i]}:${buf.id[i]}:${Math.round(buf.time[i])}`, [pr[o], pr[o + 1], pr[o + 2], pr[o + 3]]);
+      }
+      const seam = k % L === 0;
+      if (seam) seamsChecked++;
+      if (k > 1) {
+        // apparitions : uniquement au premier instant d'une piste ou d'un arc
+        for (const [key] of cur) {
+          const [kind, id, t] = key.split(':').map(Number);
+          if (prev.has(`${kind}:${id}:${t - 1}`)) continue;
+          const t0 = kind === 0 ? T.t0[trackOf.get(id)!] : A.t0[arcOf.get(id)!];
+          if (t !== t0 && !(t0 === 0 && t === L)) pops++;
+        }
+        // disparitions : uniquement au dernier instant (mort, atterrissage, fin de coupe)
+        for (const [key, a] of prev) {
+          const [kind, id, t] = key.split(':').map(Number);
+          const b = cur.get(`${kind}:${id}:${t + 1}`);
+          if (b) {
+            const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            maxJump = Math.max(maxJump, d); if (seam) maxJumpSeam = Math.max(maxJumpSeam, d);
+            if (kind === 0) maxRadJump = Math.max(maxRadJump, Math.abs(b[3] - a[3]) / Math.max(a[3], 1e-4));
+            continue;
+          }
+          const end = kind === 0 ? T.t1[trackOf.get(id)!] : A.t0[arcOf.get(id)!] + A.duration[arcOf.get(id)!];
+          if (t + 1 !== end) pops++;
+        }
+      }
+      prev = cur;
+    }
+    const landed = Array.from(A.flags).filter((x) => x & ARC_LANDED).length;
+    if (process.env.DS_LOG) console.log(`raccords ${seamsChecked}, sauts max ${(maxJump * 1e3).toFixed(3)} mm (raccord ${(maxJumpSeam * 1e3).toFixed(3)} mm), rayon ${(maxRadJump * 100).toFixed(2)} %, impacts ${impacts}`);
+    expect(seamsChecked).toBe(3);
+    expect(pops).toBe(0);
+    expect(maxJumpSeam).toBeLessThanOrEqual(maxJump);
+    expect(impacts).toBe(3 * landed);
+  });
+
+  it('fondus : une fenêtre de fin de vie entre à 1/36 de son rayon, une piste coupée en sort à 1/36', () => {
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    const p = new DropSweatPlayer(asset, host, { wetness: false, lod: { force: 0 } });
+    const buf = internals(p), L = p.evaluator.loopTicks, T = f.tracks, K = f.keys;
+    const ratioAt = (j: number, tk: number, key: number) => {
+      p.seek((tk % L) / 120);
+      p.update(0);
+      for (let i = 0; i < p.stats.instances; i++) {
+        if (buf.kind[i] === 0 && buf.id[i] === T.id[j] && Math.round(buf.time[i]) === tk) return p.field.posRadius[i * 4 + 3] / (K.radius[key] * 1e-6);
+      }
+      return NaN;
+    };
+    let fadeIn = 0, cut = 0, worst = 0;
+    for (let j = 0; j < T.count && fadeIn + cut < 80; j++) {
+      const k0 = T.keyStart[j], k1 = k0 + T.keyCount[j] - 1;
+      if (T.flags[j] & TRACK_FADE_IN && fadeIn < 40) { worst = Math.max(worst, ratioAt(j, T.t0[j], k0)); fadeIn++; }
+      if (T.flags[j] & TRACK_CUT && cut < 40) { worst = Math.max(worst, ratioAt(j, T.t1[j] - 1, k1)); cut++; }
+    }
+    expect(fadeIn).toBeGreaterThan(0);
+    // 0,3 s de fondu : 1/36 du rayon au premier ou au dernier tick (à l'interpolation près)
+    expect(worst).toBeGreaterThan(0);
+    expect(worst).toBeLessThan(0.04);
+  });
+
+  it('SkinnedMesh : les gouttes suivent l\'os sans retard', () => {
+    const g = hostGeometry();
+    const nV = g.getAttribute('position').count;
+    g.setAttribute('skinIndex', new BufferAttribute(new Uint16Array(nV * 4), 4));
+    const w = new Float32Array(nV * 4); for (let i = 0; i < nV; i++) w[i * 4] = 1;
+    g.setAttribute('skinWeight', new BufferAttribute(w, 4));
+    const bone = new Bone();
+    const sk = new SkinnedMesh(g, new MeshStandardMaterial());
+    sk.add(bone);
+    sk.bind(new Skeleton([bone]));
+    const ref = new DropSweatPlayer(asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { wetness: false, lod: { force: 0 } });
+    const p = new DropSweatPlayer(asset, sk, { wetness: false, lod: { force: 0 } });
+    // pose : rotation de 40° autour de z et translation, appliquées à l'os seulement (le maillage ne bouge pas)
+    bone.position.set(0.02, -0.01, 0.03);
+    bone.quaternion.setFromAxisAngle(new Vector3(0, 0, 1), (40 * Math.PI) / 180);
+    const M = new Matrix4().compose(bone.position, bone.quaternion, new Vector3(1, 1, 1));
+    const R = new Quaternion().copy(bone.quaternion);
+    ref.update(1.7); p.update(1.7); // os mis à jour par le lecteur dans update()
+    expect(p.stats.instances).toBe(ref.stats.instances);
+    let worstP = 0, worstN = 0;
+    const v = new Vector3(), nn = new Vector3();
+    for (let i = 0; i < ref.stats.instances; i++) {
+      if (ref.field.misc[i * 4 + 1] > 0) continue; // arcs : trajectoire monde, ne suivent pas l'os (PLAN)
+      const o = i * 4, a = ref.field.posRadius, b = p.field.posRadius;
+      v.set(a[o], a[o + 1], a[o + 2]).applyMatrix4(M);
+      worstP = Math.max(worstP, Math.hypot(b[o] - v.x, b[o + 1] - v.y, b[o + 2] - v.z));
+      const an = ref.field.normalStretch, bn = p.field.normalStretch;
+      nn.set(an[o], an[o + 1], an[o + 2]).applyQuaternion(R);
+      worstN = Math.max(worstN, Math.hypot(bn[o] - nn.x, bn[o + 1] - nn.y, bn[o + 2] - nn.z));
+    }
+    expect(worstP).toBeLessThan(1e-6);
+    expect(worstN).toBeLessThan(1e-5);
+  });
+
+  it('niveaux de détail : seuils, hystérésis, humidité constante au loin', () => {
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    host.updateMatrixWorld();
+    const renderer = { getDrawingBufferSize: (v: { x: number; y: number; set(x: number, y: number): unknown }) => { v.set(1280, 800); return v; } };
+    const p = new DropSweatPlayer(asset, host, { renderer: renderer as never });
+    const cam = new PerspectiveCamera(35, 1.6, 0.01, 100);
+    const at = (d: number) => { cam.position.set(0, 0, d); cam.updateMatrixWorld(); p.update(1 / 60, cam); return p.stats.lod; };
+    // 800 px / (2·d·tan 17,5°) : 4 px/mm vers 0,63 m de la surface, 0,5 px/mm vers 2,5 m (rayon englobant ~0,3 m)
+    expect(at(0.5)).toBe(0);
+    expect(p.wet!.uniforms.microMask.value).toBe(1);
+    expect(at(1.2)).toBe(1);
+    expect(p.wet!.uniforms.microMask.value).toBe(0);
+    const n1 = p.stats.instances;
+    expect(at(0.9)).toBe(1); // hystérésis : il faut repasser 15 % au-dessus du seuil
+    expect(at(0.5)).toBe(0);
+    expect(at(8)).toBe(2);
+    expect(p.stats.instances).toBe(0);
+    expect(p.wet!.uniforms.wetOverride.value).toBe(asset.meta.wetMean);
+    expect(at(1.2)).toBe(1);
+    expect(p.wet!.uniforms.wetOverride.value).toBe(-1);
+    expect(n1).toBeGreaterThan(0);
+  });
+
+  it('intensité et sécheresse : part des gouttes et force de l\'humidité', () => {
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    const p = new DropSweatPlayer(asset, host, { lod: { force: 0 } });
+    p.seek(2); p.update(0);
+    const all = p.stats.instances;
+    p.intensity = 0.5; p.update(0);
+    const half = p.stats.instances;
+    p.intensity = 0.25; p.update(0);
+    const quarter = p.stats.instances;
+    p.intensity = 1; p.dryness = 0.5; p.update(0);
+    expect(p.stats.instances).toBe(half);
+    expect(p.wet!.uniforms.dryness.value).toBe(0.5);
+    p.dryness = 1; p.update(0);
+    expect(p.stats.instances).toBe(0);
+    // rangs des gouttes vivantes biaisés vers le bas (la fusion garde le plus petit) : part non proportionnelle
+    expect(quarter).toBeGreaterThan(0);
+    expect(quarter).toBeLessThan(half);
+    expect(half).toBeLessThan(all);
+  });
+});

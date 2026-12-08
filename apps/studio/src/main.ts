@@ -2,9 +2,9 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Pane } from 'tweakpane';
-import { DropField, applyWetness, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
+import { DropField, DropSweatPlayer, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
 import { decodeDsweat, parseMeta } from '@drop-sweat/format';
-import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, type DropParams } from '@drop-sweat/core';
+import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
 import { buildScene, supportMaterial, SCENES } from './scenes.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, type LiveSim } from './simBridge.ts';
 
@@ -54,6 +54,10 @@ const state = {
   bakeRes: qn('bakeres', 1024),
   /** affiche la carte d'humidité du dernier bake (boucle) au lieu de la carte live */
   showBaked: Q.has('showbaked'),
+  /** forçage périodique du live (comme le bake) : le live et le fichier montrent alors les mêmes gouttes */
+  periodic: Q.get('periodic') === '1',
+  /** gouttes et humidité affichées : simulation live ou fichier baké (lecteur), au même instant */
+  source: qs('src', 'live'),
   stats: '',
   bake: 'aucun bake',
 };
@@ -67,6 +71,10 @@ let wetTex: THREE.DataTexture | null = null;
 let baked: Uint8Array | null = null;
 let bakedWet: WetSource | null = null;
 let liveWet: WetSource | null = null;
+/** lecteur du dernier bake et tick du solveur correspondant à τ = 0 */
+let player: DropSweatPlayer | null = null;
+let bakeStart = 0;
+let evalMs = 0;
 let ts = buildScene(state.scene, { tilt: state.tilt });
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
 /** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
@@ -79,6 +87,7 @@ function objectGravity(): [number, number, number] {
 }
 
 function rebuildScene() {
+  player = null; baked = null;
   if (host) { scene.remove(host); host.geometry.dispose(); field?.dispose(); }
   ts = buildScene(state.scene, { tilt: state.tilt });
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
@@ -125,7 +134,11 @@ function setCam(name: string) {
 
 function stepSim(n: number) {
   if (!live) return;
-  for (let k = 0; k < n; k++) live.sim.step();
+  const sim = live.sim, P = loopTicksOf(params.loopDuration);
+  for (let k = 0; k < n; k++) {
+    if (state.periodic && sim.tick % P === 0) sim.resetForcing(); // comme bakeLoop
+    sim.step();
+  }
 }
 
 rebuildScene();
@@ -202,6 +215,8 @@ if (!shot) {
   fB.addButton({ title: 'Baker la boucle' }).on('click', () => startBake());
   fB.addBinding(state, 'bakeRes', { options: { '1024²': 1024, '2048²': 2048, '4096²': 4096 }, label: 'carte' });
   fB.addBinding(state, 'showBaked', { label: 'carte bakée' }).on('change', () => applyWetSource());
+  fB.addBinding(state, 'source', { options: { live: 'live', fichier: 'file' }, label: 'lecture' }).on('change', () => applyWetSource());
+  fB.addBinding(state, 'periodic', { label: 'forçage périodique' }).on('change', () => rebuildSim());
   fB.addButton({ title: 'Télécharger .dsweat' }).on('click', () => downloadBake());
   fB.addBinding(state, 'bake', { readonly: true, multiline: true, rows: 7, label: '' });
   const fD = pane.addFolder({ title: 'Diagnostic' });
@@ -212,7 +227,7 @@ if (!shot) {
 /** carte d'humidité affichée : live, ou celle du dernier bake si demandé */
 function applyWetSource() {
   if (!wet) return;
-  const s = state.showBaked && bakedWet ? bakedWet : liveWet;
+  const s = (state.showBaked || (state.source === 'file' && player)) && bakedWet ? bakedWet : liveWet;
   if (s) wet.setSource(s);
 }
 let baking = false;
@@ -238,6 +253,9 @@ function startBake() {
     const r = m.report;
     baked = m.bytes;
     const f = decodeDsweat(m.bytes);
+    // lecteur sur le même hôte, le même champ de gouttes et le même matériau : seule la source change
+    player = new DropSweatPlayer(parseDropSweat(m.bytes), host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
+    bakeStart = r.periods * loopTicksOf(params.loopDuration);
     if (f.wetMap) {
       const meta = parseMeta(f);
       bakedWet?.texture.dispose();
@@ -289,12 +307,22 @@ renderer.setAnimationLoop(() => {
   }
   if (live && field && wet && wetTex) {
     const sim = live.sim;
-    fillFromSim(sim, field, state.intensity);
+    if (state.source === 'file' && player) {
+      // même instant que le live : τ = (tick − début de l'enregistrement) modulo la boucle
+      player.intensity = state.intensity;
+      player.seek((sim.tick - bakeStart) / 120);
+      player.update(0, camera);
+      evalMs = evalMs * 0.9 + player.stats.evalMs * 0.1;
+    } else fillFromSim(sim, field, state.intensity);
     // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant)
     const ld = field.material.dropUniforms.lightDir.value;
     ld.copy(sun.position).normalize().applyQuaternion(host!.quaternion.clone().invert());
-    wet.uniforms.time.value = sim.tick * DT;
-    wet.uniforms.intensity.value = Math.min(1, state.intensity * 1.5);
+    if (state.source !== 'file' || !player) {
+      wet.uniforms.time.value = sim.tick * DT;
+      wet.uniforms.intensity.value = Math.min(1, state.intensity * 1.5);
+      wet.uniforms.microMask.value = 1;
+      wet.uniforms.wetOverride.value = -1;
+    }
     const now = performance.now();
     if (live.raster.dirty && (now - lastUpload > 50 || shot)) {
       live.raster.applyDilation();
@@ -307,14 +335,16 @@ renderer.setAnimationLoop(() => {
       `sauts coque ${s.shellJumps}  croisements max ${s.maxCrossings}\n` +
       `tick ${tickMs.toFixed(3)} ms   sites ${sim.siteCount}\n` +
       `proxy ${live.proxy.nTris} tri  bords ${live.proxy.boundaryEdges}  coques ${live.proxy.shells}\n` +
-      `humidité : ${sim.wet.size} cellules`;
-    if (!shot) hud.textContent = `${backend}  ${field.instanceCount} instances`;
+      `humidité : ${sim.wet.size} cellules` +
+      (player ? `
+fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${evalMs.toFixed(3)} ms` : '');
+    if (!shot) hud.textContent = `${backend}  ${field.instanceCount} instances  ${state.source === 'file' && player ? 'fichier' : 'live'}`;
   }
   controls.update();
   renderer.render(scene, camera);
   if (++frames >= 3 && bakeDone && !(window as any).__ready) {
     const sim = live!.sim;
-    (window as any).__info = { backend, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
+    (window as any).__info = { backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
     (window as any).__ready = true;
   }
   pane?.refresh();

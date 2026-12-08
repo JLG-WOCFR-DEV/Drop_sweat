@@ -1,0 +1,11 @@
+[
+ {"name": "25_live_front", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=170&src=live", "timeout": 300000},
+ {"name": "25_file_front", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=170&src=file", "timeout": 300000},
+ {"name": "25_live_close", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=170&cam=close&src=live", "timeout": 300000},
+ {"name": "25_file_close", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=170&cam=close&src=file", "timeout": 300000},
+ {"name": "25_file_close_next", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=170.0083333&cam=close&src=file", "timeout": 300000},
+ {"name": "25_file_seam1_a", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=179.9916667&cam=close&src=file", "timeout": 300000},
+ {"name": "25_file_seam1_b", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=180&cam=close&src=file", "timeout": 300000},
+ {"name": "25_file_seam3_a", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=219.9916667&cam=close&src=file", "timeout": 300000},
+ {"name": "25_file_seam3_b", "query": "scene=sphere&preset=sweat&periodic=1&bake=1&t=220&cam=close&src=file", "timeout": 300000}
+]

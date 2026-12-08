@@ -13,7 +13,7 @@ import { decodeDsweat, TrackEvaluator, ProxySampler, createInstanceBuffers, type
 export const GOLDEN_PARAMS: Partial<DropParams> = { ...PRESETS.sweat, seed: 7, loopDuration: 5, maxPeriods: 2, growthRate: 2e-9 };
 export const GOLDEN_WET_RES = 64;
 
-/** Sphère de 8 cm au-dessus d'un sol en y = −0,1 (arcs atterris, événements d'impact). */
+/** Sphère de 8 cm au-dessus d'un sol en y = −0,1 (arcs atterris, événements d'impact), avec UV. */
 export function sphereOverFloor(): RawMesh {
   const s = uvSphere(0.08, 48, 32), g = grid(0.4, 20);
   const nS = s.positions.length / 3;
@@ -25,7 +25,11 @@ export function sphereOverFloor(): RawMesh {
   const I = new Uint32Array(s.indices.length + g.indices.length);
   I.set(s.indices);
   for (let i = 0; i < g.indices.length; i++) I[s.indices.length + i] = g.indices[i] + nS;
-  return { positions: P, indices: I };
+  // atlas sans chevauchement : sphère à gauche (u ∈ [0, ½]), sol à droite
+  const UV = new Float32Array(P.length / 3 * 2);
+  for (let i = 0; i < nS; i++) { UV[i * 2] = s.uvs![i * 2] * 0.5; UV[i * 2 + 1] = s.uvs![i * 2 + 1]; }
+  for (let i = 0; i < g.positions.length / 3; i++) { UV[(nS + i) * 2] = 0.5 + g.uvs![i * 2] * 0.5; UV[(nS + i) * 2 + 1] = g.uvs![i * 2 + 1]; }
+  return { positions: P, indices: I, uvs: UV };
 }
 
 export function goldenBake() {

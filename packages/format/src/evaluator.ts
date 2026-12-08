@@ -9,7 +9,7 @@
  *   misc          fondu, chute (0 piste, 1 arc), graine (0..1), asymétrie
  * plus l'identifiant, la nature (0 piste, 1 arc) et le temps de piste (ticks) pour le débogage et les tests.
  */
-import { type DsweatFile, parseMeta, TRACK_CUT, ARC_LANDED } from './dsweat.ts';
+import { type DsweatFile, parseMeta, TRACK_CUT, TRACK_FADE_IN, ARC_LANDED } from './dsweat.ts';
 
 /** Surface sur laquelle les clés sont posées (pose de repos ou pose courante d'un maillage déformé). */
 export interface SurfaceSampler {
@@ -213,6 +213,7 @@ export class TrackEvaluator {
         else { dx = 0; dy = -1; dz = 0; }
         let fade = Math.min(1, (intensity - rank) / RANK_FADE);
         if ((T.flags[j] & TRACK_CUT) !== 0) radius *= Math.min(1, (t1 - tk) / cutTicks);
+        if ((T.flags[j] & TRACK_FADE_IN) !== 0) radius *= Math.min(1, (tk - t0 + 1) / cutTicks);
         const asym = state === RUNNING ? Math.min(0.45, 0.24 * (stretch - 1)) : 0;
         if (fade > 1) fade = 1;
         this.write(out, n++, x, y, z, radius, nx, ny, nz, stretch, dx, dy, dz, pend, fade, 0, shapeSeed(T.id[j]), asym, T.id[j], 0, tk);

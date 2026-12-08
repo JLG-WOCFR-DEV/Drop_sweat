@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildProxy, DropSim, PRESETS, loopTicksOf, type DropParams } from '@drop-sweat/core';
-import { decodeDsweat, validateDsweat, parseMeta } from '@drop-sweat/format';
+import { decodeDsweat, validateDsweat, parseMeta, TRACK_CUT, TRACK_LOOPED, TRACK_FADE_IN } from '@drop-sweat/format';
 import { grid } from '../../core/test/meshes.ts';
 import { bakeLoop } from '../src/index.ts';
 
@@ -40,17 +40,30 @@ describe('bake de boucle', () => {
     expect(mismatches).toBe(0);
   });
 
-  it('boucle approchée : pistes coupées au plus à 2T, fichier valide', () => {
+  it("boucle approchée : pistes d'au plus T (une copie visible à la fois), raccords bouclés ou fondus, fichier valide", () => {
     const { bytes, report } = bakeLoop(mesh(), { ...params, evaporation: 1e-5, maxPeriods: 2 }, {});
     expect(report.kind).toBe('approx');
     const f = decodeDsweat(bytes);
     validateDsweat(f);
     const L = report.loopTicks;
+    let looped = 0, fadeIn = 0;
     for (let j = 0; j < f.tracks.count; j++) {
+      const fl = f.tracks.flags[j];
       expect(f.tracks.t0[j]).toBeLessThan(L);
-      expect(f.tracks.t1[j]).toBeLessThanOrEqual(2 * L + 1);
       expect(f.tracks.t1[j]).toBeGreaterThan(f.tracks.t0[j]);
+      expect(f.tracks.t1[j] - f.tracks.t0[j]).toBeLessThanOrEqual(L);
+      if (fl & TRACK_LOOPED) {
+        looped++;
+        // couvre la boucle, dernière clé = première (raccord sans saut)
+        const k0 = f.tracks.keyStart[j], k1 = k0 + f.tracks.keyCount[j] - 1;
+        expect(f.tracks.t1[j] - f.tracks.t0[j]).toBe(L);
+        expect(f.keys.tick[k1]).toBe(L - 1);
+        for (const c of ['radius', 'tri', 'u', 'v', 'stretch', 'state', 'rank', 'pend'] as const) expect(f.keys[c][k1]).toBe(f.keys[c][k0]);
+        expect(fl & (TRACK_CUT | TRACK_FADE_IN)).toBe(0);
+      }
+      if (fl & TRACK_FADE_IN) { fadeIn++; expect(f.tracks.t1[j] - f.tracks.t0[j]).toBe(L); }
     }
-    expect(report.stitched).toBeGreaterThan(0);
+    expect(report.looped).toBe(looped);
+    expect(looped + fadeIn).toBeGreaterThan(0);
   });
 });

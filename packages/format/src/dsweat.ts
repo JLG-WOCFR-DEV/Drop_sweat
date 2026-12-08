@@ -16,6 +16,10 @@ export const NO_TRI = 0xffffffff;
 
 export const TRACK_CUT = 1;
 export const TRACK_FROM_ARC = 2;
+/** piste bouclée (boucle approchée) : t1 = t0 + loopTicks, visible à tout instant, dernière clé = état de la première */
+export const TRACK_LOOPED = 4;
+/** fondu d'entrée (boucle approchée : fenêtre de fin de vie d'une goutte plus longue que la boucle) */
+export const TRACK_FADE_IN = 8;
 
 export interface TrackTable {
   count: number;
@@ -313,7 +317,7 @@ export interface DsweatMeta {
   loopTicks: number;
   forcingPeriod?: number;
   keyRate: number;
-  loop: { kind: 'exact' | 'approx'; periods: number; stitched: number; cycle?: number };
+  loop: { kind: 'exact' | 'approx'; periods: number; stitched: number; looped?: number; cycle?: number };
   counts: { tracks: number; keys: number; arcs: number; maxConcurrent: number };
   mesh: { nVerts: number; nTris: number; bboxMin: number[]; bboxMax: number[]; hash: number };
   wetMean: number;

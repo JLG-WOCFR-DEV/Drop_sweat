@@ -9,6 +9,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "bench": "node --experimental-strip-types tools/bench.ts",
+    "bench:player": "node --experimental-strip-types --no-warnings packages/three/bench/player.ts",
     "shots": "node tools/shots/shots.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "golden": "node --experimental-strip-types --no-warnings tools/golden/update.ts",

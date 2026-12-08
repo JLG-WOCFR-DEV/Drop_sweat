@@ -1,0 +1,355 @@
+import { Vector2, Vector3, Vector4, Quaternion, Sphere, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
+import {
+  decodeDsweat, parseMeta, TrackEvaluator, ProxySampler,
+  type DsweatFile, type DsweatMeta, type SurfaceSampler, type InstanceBuffers, type ImpactEvent,
+} from '@drop-sweat/format';
+import { DropField, type DropQuality } from './DropField.ts';
+import { applyWetness, wetSourceFromImage, type WetnessOptions } from './wetness.ts';
+
+/** Fichier `.dsweat` décodé, prêt pour un ou plusieurs lecteurs. */
+export interface DropSweatAsset {
+  file: DsweatFile;
+  meta: DsweatMeta;
+}
+
+export function parseDropSweat(bytes: Uint8Array | ArrayBuffer): DropSweatAsset {
+  const file = decodeDsweat(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  return { file, meta: parseMeta(file) };
+}
+
+export async function loadDropSweat(url: string, init?: RequestInit): Promise<DropSweatAsset> {
+  const r = await fetch(url, init);
+  if (!r.ok) throw new Error(`loadDropSweat : ${url} → ${r.status}`);
+  return parseDropSweat(await r.arrayBuffer());
+}
+
+type PosAttr = BufferAttribute | InterleavedBufferAttribute;
+
+/**
+ * Rattachement (PLAN §5.5) : chaque sommet du proxy reçoit le sommet de l'hôte le plus proche en position de repos
+ * (grille de hachage). `maxGap` (m) mesure l'écart entre le maillage baké et l'hôte.
+ */
+export function bindProxyToHost(proxyPos: Float32Array, host: PosAttr): { map: Uint32Array; maxGap: number } {
+  const nH = host.count, nP = proxyPos.length / 3;
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+  const H = new Float64Array(nH * 3);
+  for (let i = 0; i < nH; i++) {
+    const x = host.getX(i), y = host.getY(i), z = host.getZ(i);
+    H[i * 3] = x; H[i * 3 + 1] = y; H[i * 3 + 2] = z;
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); z0 = Math.min(z0, z); x1 = Math.max(x1, x); y1 = Math.max(y1, y); z1 = Math.max(z1, z);
+  }
+  const diag = Math.hypot(x1 - x0, y1 - y0, z1 - z0) || 1;
+  const cell = Math.max(1e-5, diag / Math.max(1, Math.cbrt(nH)) / 2);
+  const key = (ix: number, iy: number, iz: number) => ((ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791)) | 0;
+  const grid = new Map<number, number[]>();
+  for (let i = 0; i < nH; i++) {
+    const k = key(Math.floor(H[i * 3] / cell), Math.floor(H[i * 3 + 1] / cell), Math.floor(H[i * 3 + 2] / cell));
+    let l = grid.get(k); if (!l) grid.set(k, (l = [])); l.push(i);
+  }
+  const map = new Uint32Array(nP);
+  let maxGap = 0;
+  for (let v = 0; v < nP; v++) {
+    const px = proxyPos[v * 3], py = proxyPos[v * 3 + 1], pz = proxyPos[v * 3 + 2];
+    const cx = Math.floor(px / cell), cy = Math.floor(py / cell), cz = Math.floor(pz / cell);
+    let best = Infinity, bi = 0;
+    // anneaux croissants ; au-delà de l'anneau r, tout sommet est à plus de r·cell
+    for (let r = 0; r < 64; r++) {
+      for (let ix = cx - r; ix <= cx + r; ix++) for (let iy = cy - r; iy <= cy + r; iy++) for (let iz = cz - r; iz <= cz + r; iz++) {
+        if (Math.max(Math.abs(ix - cx), Math.abs(iy - cy), Math.abs(iz - cz)) !== r) continue;
+        const l = grid.get(key(ix, iy, iz));
+        if (!l) continue;
+        for (const i of l) {
+          const d = (H[i * 3] - px) ** 2 + (H[i * 3 + 1] - py) ** 2 + (H[i * 3 + 2] - pz) ** 2;
+          if (d < best) { best = d; bi = i; }
+        }
+      }
+      if (best <= (r * cell) ** 2) break;
+    }
+    map[v] = bi;
+    maxGap = Math.max(maxGap, Math.sqrt(best));
+  }
+  return { map, maxGap };
+}
+
+/**
+ * Échantillonneur sur un `SkinnedMesh` : chaque sommet du proxy suit les os du sommet de l'hôte associé
+ * (`applyBoneTransform` de three.js sur la position de repos du proxy), avec un cache par sommet et par image.
+ */
+export class SkinnedSampler implements SurfaceSampler {
+  private frame = 1;
+  private readonly stamp: Int32Array;
+  private readonly P: Float64Array;
+  private readonly N: Float64Array;
+  private readonly v3 = new Vector3();
+  private readonly v4 = new Vector4();
+  readonly host: SkinnedMesh;
+  readonly rest: ProxySampler;
+  readonly map: Uint32Array;
+  constructor(host: SkinnedMesh, rest: ProxySampler, map: Uint32Array) {
+    this.host = host; this.rest = rest; this.map = map;
+    const n = rest.pos.length / 3;
+    this.stamp = new Int32Array(n);
+    this.P = new Float64Array(n * 3);
+    this.N = new Float64Array(n * 3);
+  }
+  /** À appeler une fois par image, après la mise à jour des os. */
+  beginFrame(): void { this.frame++; }
+  private vert(v: number): void {
+    if (this.stamp[v] === this.frame) return;
+    this.stamp[v] = this.frame;
+    const R = this.rest.pos, RN = this.rest.vn, o = v * 3, hv = this.map[v];
+    this.v3.set(R[o], R[o + 1], R[o + 2]);
+    this.host.applyBoneTransform(hv, this.v3);
+    this.P[o] = this.v3.x; this.P[o + 1] = this.v3.y; this.P[o + 2] = this.v3.z;
+    // direction (w = 0) : la normale suit la rotation des os, sans translation
+    this.v4.set(RN[o], RN[o + 1], RN[o + 2], 0);
+    (this.host.applyBoneTransform as (i: number, t: Vector4) => Vector4)(hv, this.v4);
+    const l = Math.hypot(this.v4.x, this.v4.y, this.v4.z) || 1;
+    this.N[o] = this.v4.x / l; this.N[o + 1] = this.v4.y / l; this.N[o + 2] = this.v4.z / l;
+  }
+  position(tri: number, u: number, v: number, out: Float64Array): void {
+    const I = this.rest.idx, a = I[tri * 3], b = I[tri * 3 + 1], c = I[tri * 3 + 2];
+    this.vert(a); this.vert(b); this.vert(c);
+    const P = this.P, w = 1 - u - v;
+    out[0] = w * P[a * 3] + u * P[b * 3] + v * P[c * 3];
+    out[1] = w * P[a * 3 + 1] + u * P[b * 3 + 1] + v * P[c * 3 + 1];
+    out[2] = w * P[a * 3 + 2] + u * P[b * 3 + 2] + v * P[c * 3 + 2];
+  }
+  normal(tri: number, u: number, v: number, out: Float64Array): void {
+    const I = this.rest.idx, a = I[tri * 3], b = I[tri * 3 + 1], c = I[tri * 3 + 2];
+    this.vert(a); this.vert(b); this.vert(c);
+    const N = this.N, w = 1 - u - v;
+    const x = w * N[a * 3] + u * N[b * 3] + v * N[c * 3];
+    const y = w * N[a * 3 + 1] + u * N[b * 3 + 1] + v * N[c * 3 + 1];
+    const z = w * N[a * 3 + 2] + u * N[b * 3 + 2] + v * N[c * 3 + 2];
+    const l = Math.sqrt(x * x + y * y + z * z) || 1;
+    out[0] = x / l; out[1] = y / l; out[2] = z / l;
+  }
+}
+
+/**
+ * Niveaux de détail (PLAN §5.5), en pixels d'écran par millimètre au point de l'hôte le plus proche de la caméra :
+ * - 0 : gouttes + humidité + micro-condensation ;
+ * - 1 (sous `lod1PxPerMm`) : sans micro-condensation, les gouttes dont le diamètre à l'écran passe sous
+ *   `dropMinPixels` fondent (les plus petites d'abord) ;
+ * - 2 (sous `lod2PxPerMm`) : plus aucune évaluation de piste, humidité constante (`META.wetMean`).
+ */
+export interface DropSweatLodOptions {
+  lod1PxPerMm?: number;
+  lod2PxPerMm?: number;
+  dropMinPixels?: number;
+  /** marge relative entre l'entrée et la sortie d'un niveau (évite le battement) */
+  hysteresis?: number;
+  /** niveau imposé (0, 1, 2) ; indéfini = calculé */
+  force?: 0 | 1 | 2;
+}
+
+export interface DropSweatPlayerOptions {
+  /** pour la hauteur de l'image (niveaux de détail) ; à défaut 1080 px */
+  renderer?: { getDrawingBufferSize(target: Vector2): Vector2 };
+  /** canal d'UV de la carte d'humidité */
+  uvChannel?: 'uv' | 'uv1' | 0 | 1;
+  quality?: DropQuality;
+  maxInstances?: number;
+  /** options d'humidité du support ; `false` = ne pas toucher au matériau de l'hôte */
+  wetness?: WetnessOptions | false;
+  /** force de l'humidité relative à l'intensité des gouttes : uniforme = min(1, intensity × wetGain) */
+  wetGain?: number;
+  lod?: DropSweatLodOptions;
+  /** reprend un champ de gouttes et un matériau mouillé existants (Studio : bascule live / fichier) */
+  field?: DropField;
+  wet?: ReturnType<typeof applyWetness>;
+  /** avertissement de rattachement (écart maillage baké / hôte au-delà de 0,5 mm) */
+  onWarning?: (msg: string) => void;
+}
+
+const _v2 = new Vector2(), _c = new Vector3(), _q = new Quaternion(), _s = new Sphere();
+
+/**
+ * Lecteur d'une boucle bakée (PLAN §5.5). Les gouttes sont un `DropField` enfant de l'hôte (repère local) ; le
+ * matériau de l'hôte reçoit l'humidité de la carte du fichier.
+ *
+ * ```ts
+ * const player = new DropSweatPlayer(await loadDropSweat(url), mesh, { renderer });
+ * player.intensity = 0.6; player.dryness = 0; player.timeScale = 1;
+ * renderer.setAnimationLoop(() => { player.update(timer.getDelta(), camera); renderer.render(scene, camera); });
+ * ```
+ */
+export class DropSweatPlayer {
+  readonly asset: DropSweatAsset;
+  readonly host: Mesh;
+  readonly field: DropField;
+  readonly wet: ReturnType<typeof applyWetness> | null;
+  readonly evaluator: TrackEvaluator;
+  readonly sampler: SurfaceSampler;
+  /** durée de la boucle (s) */
+  readonly loopSeconds: number;
+  /** écart maximal proxy / hôte au rattachement (m) */
+  readonly bindGap: number;
+
+  /** 0..1 : part des gouttes visibles (rang) et force de l'humidité */
+  intensity = 1;
+  /** vitesse de lecture */
+  timeScale = 1;
+  /** 0..1 : séchage forcé (abri) ; réduit l'humidité et la part des gouttes visibles */
+  dryness = 0;
+  /** instant dans la boucle (s), dans [0, loopSeconds) */
+  time = 0;
+  /** impacts de la dernière mise à jour (arcs atterris), repère local de l'hôte */
+  readonly impacts: ImpactEvent[] = [];
+  /** dernière mesure : niveau, instances, durée de l'évaluation (ms) */
+  readonly stats = { lod: 0, instances: 0, evalMs: 0, pxPerMm: 0 };
+
+  private readonly buf: InstanceBuffers;
+  private readonly ownsField: boolean;
+  private readonly ownsWet: boolean;
+  private readonly wetGain: number;
+  private readonly lodOpts: Required<Omit<DropSweatLodOptions, 'force'>> & { force?: 0 | 1 | 2 };
+  private readonly renderer?: DropSweatPlayerOptions['renderer'];
+  private lod = 0;
+  private skinned: SkinnedSampler | null = null;
+  private rootBones: Object3D[] = [];
+  private disposeWetTexture: (() => void) | null = null;
+
+  constructor(asset: DropSweatAsset, host: Mesh, opts: DropSweatPlayerOptions = {}) {
+    this.asset = asset;
+    this.host = host;
+    const { file, meta } = asset;
+    this.evaluator = new TrackEvaluator(file);
+    this.loopSeconds = this.evaluator.loopTicks / this.evaluator.tickRate;
+    this.renderer = opts.renderer;
+    this.wetGain = opts.wetGain ?? 1.5;
+    const L = opts.lod ?? {};
+    this.lodOpts = { lod1PxPerMm: L.lod1PxPerMm ?? 4, lod2PxPerMm: L.lod2PxPerMm ?? 0.5, dropMinPixels: L.dropMinPixels ?? 1.5, hysteresis: L.hysteresis ?? 0.15, force: L.force };
+
+    // rattachement
+    const rest = ProxySampler.fromFile(file);
+    const bind = bindProxyToHost(file.positions, host.geometry.getAttribute('position') as PosAttr);
+    this.bindGap = bind.maxGap;
+    if (bind.maxGap > 0.5e-3) {
+      (opts.onWarning ?? console.warn)(`DropSweatPlayer : le maillage baké s'écarte de l'hôte de ${(bind.maxGap * 1e3).toFixed(2)} mm (> 0,5 mm)`);
+    }
+    if ((host as SkinnedMesh).isSkinnedMesh) {
+      const sk = host as SkinnedMesh;
+      this.skinned = new SkinnedSampler(sk, rest, bind.map);
+      this.sampler = this.skinned;
+      this.rootBones = sk.skeleton.bones.filter((b) => !(b.parent as any)?.isBone);
+    } else {
+      // support statique : le proxy du fichier est l'hôte au repos (positions et normales exactes du bake)
+      this.sampler = rest;
+    }
+
+    // gouttes
+    this.ownsField = !opts.field;
+    const params = meta.params as { contactAngle?: number; dryTime?: number };
+    this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.max(1024, Math.ceil(meta.counts.maxConcurrent * 1.25)), quality: opts.quality ?? 'game', contactAngle: params.contactAngle });
+    if (this.ownsField) host.add(this.field);
+    const f = this.field;
+    // l'évaluateur écrit directement dans les tampons d'instances du champ
+    this.buf = {
+      capacity: f.maxInstances, posRadius: f.posRadius, normalStretch: f.normalStretch, dirPend: f.dirPend, misc: f.misc,
+      id: new Uint32Array(f.maxInstances), kind: new Uint8Array(f.maxInstances), time: new Float64Array(f.maxInstances),
+    };
+
+    // humidité
+    this.ownsWet = !opts.wet && opts.wetness !== false && !!file.wetMap;
+    if (opts.wet) this.wet = opts.wet;
+    else if (opts.wetness !== false && file.wetMap) {
+      const { source, texture } = wetSourceFromImage(file.wetMap.data, file.wetMap.width, file.wetMap.height, meta.loopDuration);
+      this.disposeWetTexture = () => texture.dispose();
+      const ch = opts.uvChannel === undefined ? (opts.wetness?.uvChannel ?? 0) : opts.uvChannel === 'uv1' || opts.uvChannel === 1 ? 1 : 0;
+      this.wet = applyWetness(host, source, { dryTime: params.dryTime, metersPerUV: meta.metersPerUV || undefined, ...(opts.wetness || {}), uvChannel: ch });
+    } else this.wet = null;
+  }
+
+  /** Direction de la lumière principale (repère monde) pour la fausse caustique des gouttes. */
+  setLightDirection(worldDir: Vector3): void {
+    this.host.getWorldQuaternion(_q).invert();
+    this.field.material.dropUniforms.lightDir.value.copy(worldDir).normalize().applyQuaternion(_q);
+  }
+
+  /** Place la lecture à l'instant `t` (s) sans remonter d'impacts. */
+  seek(t: number): void {
+    const L = this.loopSeconds;
+    this.time = ((t % L) + L) % L;
+  }
+
+  /** Niveau de détail pour la caméra (pixels par millimètre au point de l'hôte le plus proche). */
+  private computeLod(camera?: Camera): number {
+    const o = this.lodOpts;
+    if (o.force !== undefined) return o.force;
+    if (!camera) return 0;
+    const g = this.host.geometry;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    _s.copy(g.boundingSphere!).applyMatrix4(this.host.matrixWorld);
+    camera.getWorldPosition(_c);
+    const dist = Math.max(1e-3, _c.distanceTo(_s.center) - _s.radius);
+    const h = this.renderer ? this.renderer.getDrawingBufferSize(_v2).y : 1080;
+    const cam = camera as Camera & { isPerspectiveCamera?: boolean; fov?: number; zoom?: number; top?: number; bottom?: number };
+    let pxPerM: number;
+    if (cam.isPerspectiveCamera) pxPerM = h / (2 * dist * Math.tan(((cam.fov! * Math.PI) / 180) / 2)) * (cam.zoom ?? 1);
+    else pxPerM = (h * (cam.zoom ?? 1)) / Math.max(1e-6, (cam.top ?? 1) - (cam.bottom ?? -1));
+    const pxPerMm = pxPerM * 1e-3;
+    this.stats.pxPerMm = pxPerMm;
+    const k = 1 + o.hysteresis;
+    let lod = this.lod;
+    // entrée dans un niveau plus grossier sous le seuil, retour au-dessus du seuil × (1 + marge)
+    if (lod === 0 && pxPerMm < o.lod1PxPerMm) lod = 1;
+    if (lod === 1 && pxPerMm >= o.lod1PxPerMm * k) lod = 0;
+    if (lod === 1 && pxPerMm < o.lod2PxPerMm) lod = 2;
+    if (lod === 2 && pxPerMm >= o.lod2PxPerMm * k) lod = pxPerMm >= o.lod1PxPerMm * k ? 0 : 1;
+    return lod;
+  }
+
+  /** À chaque image : avance le temps, choisit le niveau de détail, évalue les pistes et met à jour l'humidité. */
+  update(deltaSeconds: number, camera?: Camera): void {
+    const L = this.loopSeconds;
+    const prev = this.time;
+    const adv = deltaSeconds * this.timeScale;
+    this.time = (((prev + adv) % L) + L) % L;
+    this.impacts.length = 0;
+    this.lod = this.computeLod(camera);
+    this.stats.lod = this.lod;
+    const intensity = Math.min(1, Math.max(0, this.intensity));
+    const dry = Math.min(1, Math.max(0, this.dryness));
+
+    if (this.wet) {
+      const u = this.wet.uniforms;
+      u.time.value = this.time;
+      u.intensity.value = Math.min(1, intensity * this.wetGain);
+      u.dryness.value = dry;
+      u.microMask.value = this.lod === 0 ? 1 : 0;
+      u.wetOverride.value = this.lod === 2 ? this.asset.meta.wetMean : -1;
+    }
+    if (this.lod === 2) {
+      this.field.commit(0);
+      this.stats.instances = 0; this.stats.evalMs = 0;
+      return;
+    }
+
+    const t0 = performance.now();
+    if (this.skinned) {
+      // os à jour avant l'échantillonnage : les gouttes suivent la pose de cette image, sans retard
+      for (const b of this.rootBones) b.updateWorldMatrix(true, true);
+      this.skinned.beginFrame();
+    }
+    const withImpacts = adv > 0 && adv < L;
+    const n = this.evaluator.evaluate(this.time, intensity * (1 - dry), this.sampler, this.buf, withImpacts ? prev : undefined, withImpacts ? this.impacts : undefined);
+    if (this.lod === 1) {
+      // fondu par taille à l'écran : rayon × smoothstep(min, 2·min, diamètre en pixels)
+      const pr = this.buf.posRadius, m = this.buf.misc, pxPerM = this.stats.pxPerMm * 1e3, lo = this.lodOpts.dropMinPixels;
+      for (let i = 0; i < n; i++) {
+        const x = Math.min(1, Math.max(0, (2 * pr[i * 4 + 3] * pxPerM - lo) / lo));
+        m[i * 4] *= x * x * (3 - 2 * x);
+      }
+    }
+    this.field.commit(n);
+    this.stats.instances = n;
+    this.stats.evalMs = performance.now() - t0;
+  }
+
+  dispose(): void {
+    if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
+    if (this.ownsWet) this.disposeWetTexture?.();
+  }
+}

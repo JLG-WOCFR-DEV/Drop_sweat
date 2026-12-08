@@ -12,12 +12,23 @@ pnpm dev        # Studio sur http://localhost:5177
 pnpm test       # tests unitaires (vitest)
 pnpm bench      # banc de mesure du solveur
 pnpm shots      # captures automatiques (Chrome + WebGPU) dans tools/shots/out
-pnpm golden     # régénère tools/golden/hashes.json (changement de comportement voulu seulement)
+pnpm golden     # régénère tools/golden (hachages, sphere-sweat.dsweat + .eval.json ; changement voulu seulement)
+pnpm bench:player [fichier.dsweat]  # coût CPU du lecteur (statique, niveaux de détail, squelettique)
 pnpm bake sweat sphere out.dsweat   # bake de boucle en ligne de commande (preset, sphere|wall, sortie facultative)
 ```
 
 Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`), `cam` (`front`, `close`, `side`, `under`),
-`preset`, `seed`, `t` (secondes simulées avant la première image), `webgl=1` (repli WebGL2), `shot=1` (interface masquée).
+`preset`, `seed`, `t` (secondes simulées avant la première image), `webgl=1` (repli WebGL2), `shot=1` (interface masquée),
+`bake=1` (bake de boucle au démarrage), `periodic=1` (forçage périodique du live, comme le bake), `src=file` (lecture du
+fichier baké au même instant que le live, via `DropSweatPlayer`).
+
+Lecteur Three.js :
+
+```ts
+const player = new DropSweatPlayer(await loadDropSweat(url), mesh, { renderer });
+player.intensity = 0.6; player.dryness = 0; player.timeScale = 1;
+renderer.setAnimationLoop(() => { player.update(timer.getDelta(), camera); renderer.render(scene, camera); });
+```
 
 ## Organisation
 

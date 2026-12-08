@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildProxy, DropSim, DEAD, loopTicksOf } from '@drop-sweat/core';
-import { decodeDsweat, TrackEvaluator, ProxySampler, createInstanceBuffers, type ImpactEvent } from '@drop-sweat/format';
+import { decodeDsweat, TrackEvaluator, ProxySampler, createInstanceBuffers, TRACK_CUT, TRACK_LOOPED, TRACK_FADE_IN, type ImpactEvent } from '@drop-sweat/format';
 import { GOLDEN_PARAMS, goldenBake, sphereOverFloor } from '../../../tools/golden/dsweat.ts';
 
 /**
@@ -16,20 +16,20 @@ const bake = () => (cached ??= goldenBake());
 
 describe('TrackEvaluator', () => {
   it('écart live / fichier < 0,2 mm sur toutes les gouttes et tous les arcs', () => {
-    const { bytes, report } = bake();
+    const { bytes, report, trackOffset, arcOffset } = bake();
     const f = decodeDsweat(bytes);
     const ev = new TrackEvaluator(f);
     const sampler = ProxySampler.fromFile(f);
     const out = createInstanceBuffers(20000);
     const L = report.loopTicks, P = loopTicksOf(5), start = report.periods * P;
-    // pistes et arcs du fichier par identifiant ; une piste d'apparition T est stockée à t0 = 0 (temps décalé de −T)
+    // pistes et arcs du fichier par identifiant ; t0 est stocké modulo L (temps de piste décalé d'un multiple de L)
     const trackOf = new Map<number, number>(), arcOf = new Map<number, number>();
     for (let j = 0; j < f.tracks.count; j++) trackOf.set(f.tracks.id[j], j);
     for (let j = 0; j < f.arcs.count; j++) arcOf.set(f.arcs.id[j], j);
 
     const sim = new DropSim(mesh(), params);
     const Q = [0, 0, 0];
-    let worstPos = 0, worstRad = 0, worstArc = 0, compared = 0, arcsCompared = 0, missing = 0;
+    let worstPos = 0, worstRad = 0, worstArc = 0, compared = 0, arcsCompared = 0, missing = 0, dups = 0;
     for (let k = 0; k < start + 2 * L - 1; k++) {
       if (k % P === 0) sim.resetForcing();
       sim.step();
@@ -37,12 +37,20 @@ describe('TrackEvaluator', () => {
       if (rel < 1) continue;
       const n = ev.evaluate((rel % L) / 120, 1, sampler, out);
       const inst = new Map<string, number>();
-      for (let i = 0; i < n; i++) inst.set(`${out.kind[i]}:${out.id[i]}:${Math.round(out.time[i])}`, i);
+      const ids = new Set<number>();
+      for (let i = 0; i < n; i++) {
+        inst.set(`${out.kind[i]}:${out.id[i]}:${Math.round(out.time[i])}`, i);
+        // une goutte n'a jamais deux copies visibles ensemble
+        const key = out.kind[i] * 2 ** 32 + out.id[i];
+        if (ids.has(key)) dups++; else ids.add(key);
+      }
       for (let i = 0; i < sim.used; i++) {
         if (sim.state[i] === DEAD) continue;
         const j = trackOf.get(sim.id[i]);
         if (j === undefined) continue; // goutte héritée ou née hors de la fenêtre
-        const time = f.tracks.t0[j] === 0 ? rel - L : rel;
+        // temps de piste = tick relatif − décalage (t0 ramené modulo L ; fenêtre de fin de vie en boucle approchée)
+        const looped = (f.tracks.flags[j] & TRACK_LOOPED) !== 0;
+        const time = rel - trackOffset[j];
         if (time < f.tracks.t0[j] || time >= f.tracks.t1[j]) continue; // hors piste (coupée)
         if (Math.floor(sim.rank[i] * 255 + 0.5) >= 255) continue; // invisible à l'intensité 1 dans le fichier
         const m = inst.get(`0:${sim.id[i]}:${time}`);
@@ -57,7 +65,9 @@ describe('TrackEvaluator', () => {
         const o = m * 4;
         const d = Math.hypot(out.posRadius[o] - Q[0], out.posRadius[o + 1] - Q[1], out.posRadius[o + 2] - Q[2]);
         const a = sim.radiusOf(sim.vol[i]);
-        const cut = (f.tracks.flags[j] & 1) !== 0 && f.tracks.t1[j] - time < 0.3 * 120;
+        // hors comparaison de rayon : fondu de coupe, raccord d'une piste bouclée (dernière seconde)
+        const cut = ((f.tracks.flags[j] & TRACK_CUT) !== 0 && f.tracks.t1[j] - time < 0.3 * 120) || (looped && f.tracks.t1[j] - time <= 121) ||
+          ((f.tracks.flags[j] & TRACK_FADE_IN) !== 0 && time - f.tracks.t0[j] < 0.3 * 120);
         worstPos = Math.max(worstPos, d);
         // écart relatif, quantification du rayon (1 µm) déduite
         const er = (Math.abs(out.posRadius[o + 3] - a) - 1e-6) / a;
@@ -71,7 +81,7 @@ describe('TrackEvaluator', () => {
         if (!sim.arcAlive[a]) continue;
         const j = arcOf.get(sim.arcId[a]);
         if (j === undefined) continue;
-        const time = f.arcs.t0[j] === 0 && sim.arcTick0[a] + 1 - start === L ? rel - L : rel;
+        const time = rel - arcOffset[j];
         if (time < f.arcs.t0[j] || time >= f.arcs.t0[j] + f.arcs.duration[j]) continue;
         const m = inst.get(`1:${sim.arcId[a]}:${time}`);
         if (m === undefined) {
@@ -84,10 +94,11 @@ describe('TrackEvaluator', () => {
         arcsCompared++;
       }
     }
-    if (process.env.DS_LOG) console.log(`comparées ${compared} gouttes, ${arcsCompared} arcs ; écart max ${(worstPos * 1e3).toFixed(4)} mm, rayon ${(worstRad * 100).toFixed(2)} %, arcs ${(worstArc * 1e3).toFixed(4)} mm ; manquantes ${missing}`);
+    if (process.env.DS_LOG) console.log(`comparées ${compared} gouttes, ${arcsCompared} arcs ; écart max ${(worstPos * 1e3).toFixed(4)} mm, rayon ${(worstRad * 100).toFixed(2)} %, arcs ${(worstArc * 1e3).toFixed(4)} mm ; manquantes ${missing}, doublons ${dups}`);
     expect(compared).toBeGreaterThan(10000);
     expect(arcsCompared).toBeGreaterThan(0);
     expect(missing).toBe(0);
+    expect(dups).toBe(0);
     expect(worstPos).toBeLessThan(0.2e-3);
     expect(worstArc).toBeLessThan(0.2e-3);
     expect(worstRad).toBeLessThan(0.021); // tolérance du bake : 2 %

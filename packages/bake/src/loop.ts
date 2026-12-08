@@ -15,7 +15,7 @@ import {
   type DropParams, type Proxy, type SimListener,
 } from '@drop-sweat/core';
 import {
-  createTrackTable, createKeyTable, createArcTable, encodeDsweat, TRACK_CUT, TRACK_FROM_ARC, ARC_LANDED, NO_TRI,
+  createTrackTable, createKeyTable, createArcTable, encodeDsweat, TRACK_CUT, TRACK_FROM_ARC, TRACK_LOOPED, TRACK_FADE_IN, ARC_LANDED, NO_TRI,
   quantRadius, quantBary, quantUnit8, quantStretch, type DsweatFile,
 } from '@drop-sweat/format';
 import { WetMapRasterizer } from './WetMapRasterizer.ts';
@@ -35,7 +35,10 @@ export interface BakeReport {
   periods: number;
   /** nombre de périodes de forçage dans la boucle (exacte) */
   cycle: number;
+  /** pistes coupées (fondu) */
   stitched: number;
+  /** pistes bouclées (boucle approchée : gouttes immobiles sur toute la dernière période) */
+  looped: number;
   loopTicks: number;
   tracks: number;
   keys: number;
@@ -46,7 +49,11 @@ export interface BakeReport {
   hashes: number[];
 }
 
-export interface BakeResult { file: DsweatFile; bytes: Uint8Array; report: BakeReport; raster: WetMapRasterizer | null }
+export interface BakeResult {
+  file: DsweatFile; bytes: Uint8Array; report: BakeReport; raster: WetMapRasterizer | null;
+  /** par piste / arc du fichier : tick relatif (depuis le début de l'enregistrement) de son temps 0 ; outillage et tests */
+  trackOffset: Int32Array; arcOffset: Int32Array;
+}
 
 /** Étirement affiché d'une goutte en glisse (identique au Studio live). */
 export function stretchOfSpeed(sp: number): number { return 1 + Math.min(2.2, sp / 0.08); }
@@ -84,7 +91,12 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   // ---------------------------------------------------------------- 2. enregistrement
   const start = sim.tick;
   const cap = sim.cap;
-  const capTicks = exact ? Math.min(65535, (opts.maxTrackPeriods ?? 8) * T) : 2 * T;
+  // boucle approchée : 4T laisse aux descendances nées tard (perles, atterrissages) une vie visible complète
+  const capTicks = Math.min(65535, exact ? (opts.maxTrackPeriods ?? 8) * T : 4 * T);
+  // Boucle approchée : une piste plus longue que T aurait deux copies visibles ensemble (temps τ et τ + T),
+  // superposées si la goutte est immobile ; elle est réduite à sa dernière période à l'assemblage (§ 3). Boucle
+  // exacte : la périodicité exclut ces doublons, seule la limite des décalages de clés s'applique.
+  const maxSpan = 65535;
 
   // pistes
   const trT0: number[] = [], trT1: number[] = [], trId: number[] = [], trFlags: number[] = [], trRank0: number[] = [];
@@ -160,9 +172,13 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   };
 
   const listener: SimListener = {
-    onBirth(i) {
+    onBirth(i, from) {
       trackOf[i] = -1;
-      if (!recording) return;
+      // le fichier contient les lignées des gouttes émises pendant la période enregistrée : émission avant T,
+      // puis toute leur descendance (perles, atterrissages, éclaboussures), quel qu'en soit l'instant. Une goutte
+      // ou un arc n'y apparaît donc jamais sans son origine.
+      const tracked = from === -1 ? recording : from >= 0 ? trackOf[from] >= 0 : arcOf[-2 - from] >= 0;
+      if (!tracked) return;
       const tr = trT0.length;
       const appear = sim.tick + 1 - start;
       trT0.push(appear); trT1.push(0); trId.push(sim.id[i]); trFlags.push(0); trRank0.push(sim.rank[i]);
@@ -187,7 +203,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       // départ pendant le pas k : l'arc est visible à partir de l'instant k + 1 (s = DT dans le solveur). Le fichier
       // compte s depuis ce premier instant : le décalage et la vitesse absorbent ce pas.
       const k0 = sim.tick - start;
-      if (k0 < 0 || k0 >= T) return;
+      if (trf < 0 || k0 < 0) return; // arc d'une goutte hors du fichier
       const ai = arT0.length;
       const t = sim.tri[from], u = sim.u[from], v = sim.v[from];
       const P = [0, 0, 0];
@@ -213,10 +229,13 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       if (landed >= 0) { arFlags[ai] = ARC_LANDED; arLand[ai] = sim.tri[landed]; }
       openArcs--;
     },
-    onDeposit(x, y, z, r, tick) {
-      if (!raster) return;
+    onDeposit(x, y, z, r, tick, drop) {
+      // dépôts des seules gouttes enregistrées, sur toute leur piste : la carte montre exactement les traînées des
+      // gouttes du fichier (une piste raccordée au-delà de T laisse sa traînée à τ = t mod T, une goutte héritée
+      // absente du fichier n'en laisse pas)
+      if (!raster || trackOf[drop] < 0) return;
       const rel = tick + 1 - start;
-      if (rel < 1 || rel > T) return; // une seule période de dépôts (toutes origines confondues)
+      if (rel < 1) return;
       raster.deposit(x, y, z, r, rel / TICK_RATE); // instants croissants ; ramenés modulo T à l'encodage
     },
   };
@@ -271,7 +290,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
         runBuf[tr].push(now, W[0], W[1], W[2], r, sc);
       }
       sample(i, tr, now);
-      if (now - trT0[tr] >= 65534) { closeTrack(tr, now + 1, true); trackOf[i] = -1; continue; }
+      if (now + 1 - trT0[tr] >= maxSpan) { closeTrack(tr, now + 1, true); trackOf[i] = -1; continue; }
       const due = first || disc;
       if (due) pushKey(tr);
     }
@@ -291,34 +310,78 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   sim.listener = null;
 
   // ---------------------------------------------------------------- 3. assemblage
-  // pistes visibles seulement, apparition T ramenée à 0
+  // pistes visibles seulement, apparition ramenée modulo T (descendances nées après T)
   const keep: number[] = [];
   for (let tr = 0; tr < trT0.length; tr++) if (trT1[tr] > trT0[tr]) keep.push(tr);
   const keysOf: number[][] = trT0.map(() => []);
   for (let k = 0; k < kTrack.length; k++) keysOf[kTrack[k]].push(k);
+  // clé brute : [tick de piste, rayon, tri, u, v, étirement, état, rang, pendant]
+  type RawKey = [number, number, number, number, number, number, number, number, number];
+  const rawKey = (k: number): RawKey => [kTick[k], kRad[k], kTri[k], kU[k], kV[k], kStr[k], kState[k], kRank[k], kPend[k]];
+  /** état au tick de piste t, comme l'évaluateur (clé active, interpolée vers la suivante ; position d'une goutte immobile) */
+  const stateAt = (ks: RawKey[], t: number): RawKey => {
+    let i = 0;
+    while (i + 1 < ks.length && ks[i + 1][0] <= t) i++;
+    const a = ks[i], b = i + 1 < ks.length ? ks[i + 1] : a;
+    const f = b[0] === a[0] ? 0 : (t - a[0]) / (b[0] - a[0]);
+    return [t, a[1] + (b[1] - a[1]) * f, a[2], a[3], a[4], a[5] + (b[5] - a[5]) * f, a[6], a[7] + (b[7] - a[7]) * f, a[8] + (b[8] - a[8]) * f];
+  };
+  // Boucle approchée, piste plus longue que T (voir maxSpan) : seule sa dernière période est gardée, la plus visible
+  // (grosse goutte, départ en glisse, traînée, mort naturelle) :
+  // - bouclée si la goutte est encore là à la fin de l'enregistrement et immobile au même point sur toute cette
+  //   période : visible à tout instant ; sur la dernière seconde, l'état rejoint celui du début (raccord sans saut) ;
+  // - sinon fenêtre de fin de vie avec fondu d'entrée (la goutte apparaît comme une goutte de condensation).
+  const BLEND = Math.min(TICK_RATE, T >> 2);
+  let looped = 0;
+  const plan = keep.map((tr) => {
+    let ks = keysOf[tr].map(rawKey);
+    let t0 = trT0[tr], t1 = trT1[tr], flags = trFlags[tr];
+    if (!exact && t1 - t0 > T) {
+      const w = t1 - t0 - T;
+      const atW = stateAt(ks, w);
+      const tail = ks.filter((k) => k[0] > w);
+      const alive = (flags & TRACK_CUT) !== 0 && t1 === capTicks + 1;
+      const still = alive && atW[6] !== RUNNING && tail.every((k) => k[2] === atW[2] && k[3] === atW[3] && k[4] === atW[4] && k[6] !== RUNNING);
+      if (still) {
+        const end = T - 1, b = end - BLEND;
+        const body = tail.filter((k) => k[0] < w + b).map((k): RawKey => [k[0] - w, ...k.slice(1)] as RawKey);
+        const atB = stateAt(ks, w + b);
+        ks = [[0, ...atW.slice(1)] as RawKey, ...body, [b, ...atB.slice(1)] as RawKey, [end, ...atW.slice(1)] as RawKey];
+        t0 += w; t1 = t0 + T; flags = (flags & ~TRACK_CUT) | TRACK_LOOPED; looped++;
+      } else {
+        ks = [[0, ...atW.slice(1)] as RawKey, ...tail.map((k): RawKey => [k[0] - w, ...k.slice(1)] as RawKey)];
+        t0 += w; flags = (flags & ~TRACK_FROM_ARC) | TRACK_FADE_IN;
+      }
+    }
+    return { tr, ks, t0, t1, flags };
+  });
   let nKeys = 0;
-  for (const tr of keep) nKeys += keysOf[tr].length;
-  const tracks = createTrackTable(keep.length);
+  for (const pl of plan) nKeys += pl.ks.length;
+  const tracks = createTrackTable(plan.length);
   const keys = createKeyTable(nKeys);
   let kk = 0, stitched = 0;
-  keep.forEach((tr, j) => {
-    const shift = trT0[tr] >= T ? T : 0;
-    tracks.t0[j] = trT0[tr] - shift; tracks.t1[j] = trT1[tr] - shift;
-    tracks.keyStart[j] = kk; tracks.keyCount[j] = keysOf[tr].length;
-    tracks.id[j] = trId[tr]; tracks.flags[j] = trFlags[tr]; tracks.rank0[j] = quantUnit8(trRank0[tr]);
-    if (trFlags[tr] & TRACK_CUT) stitched++;
-    for (const k of keysOf[tr]) {
-      keys.tick[kk] = kTick[k]; keys.radius[kk] = quantRadius(kRad[k]); keys.tri[kk] = kTri[k];
-      keys.u[kk] = quantBary(kU[k]); keys.v[kk] = quantBary(kV[k]); keys.stretch[kk] = quantStretch(kStr[k]);
-      keys.state[kk] = kState[k]; keys.rank[kk] = quantUnit8(kRank[k]); keys.pend[kk] = quantUnit8(kPend[k]);
+  const trackOffset = new Int32Array(plan.length);
+  plan.forEach((pl, j) => {
+    const shift = Math.floor(pl.t0 / T) * T;
+    trackOffset[j] = shift;
+    tracks.t0[j] = pl.t0 - shift; tracks.t1[j] = pl.t1 - shift;
+    tracks.keyStart[j] = kk; tracks.keyCount[j] = pl.ks.length;
+    tracks.id[j] = trId[pl.tr]; tracks.flags[j] = pl.flags; tracks.rank0[j] = quantUnit8(trRank0[pl.tr]);
+    if (pl.flags & TRACK_CUT) stitched++;
+    for (const k of pl.ks) {
+      keys.tick[kk] = k[0]; keys.radius[kk] = quantRadius(k[1]); keys.tri[kk] = k[2];
+      keys.u[kk] = quantBary(k[3]); keys.v[kk] = quantBary(k[4]); keys.stretch[kk] = quantStretch(k[5]);
+      keys.state[kk] = k[6]; keys.rank[kk] = quantUnit8(k[7]); keys.pend[kk] = quantUnit8(k[8]);
       kk++;
     }
   });
   const arcKeep: number[] = [];
   for (let a = 0; a < arT0.length; a++) if (arDur[a] > 0) arcKeep.push(a);
   const arcs = createArcTable(arcKeep.length);
+  const arcOffset = new Int32Array(arcKeep.length);
   arcKeep.forEach((a, j) => {
-    arcs.t0[j] = arT0[a] >= T ? arT0[a] - T : arT0[a]; // apparition à T ≡ 0
+    arcOffset[j] = arT0[a] - (arT0[a] % T);
+    arcs.t0[j] = arT0[a] % T; // modulo T : arcs de descendances, apparition à T ≡ 0
     arcs.duration[j] = arDur[a]; arcs.tri[j] = arTri[a]; arcs.u[j] = arU[a]; arcs.v[j] = arV[a];
     for (let c = 0; c < 3; c++) {
       arcs.offset[j * 3 + c] = arOff[a * 3 + c]; arcs.v0[j * 3 + c] = arV0[a * 3 + c]; arcs.g[j * 3 + c] = arG[a * 3 + c];
@@ -357,7 +420,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     forcingPeriod: P,
     loopTicks: T,
     keyRate: p.keyRate,
-    loop: { kind: exact ? 'exact' : 'approx', periods, stitched, cycle },
+    loop: { kind: exact ? 'exact' : 'approx', periods, stitched, looped, cycle },
     counts: { tracks: tracks.count, keys: keys.count, arcs: arcs.count, maxConcurrent },
     mesh: { nVerts: px.nVerts, nTris: px.nTris, bboxMin: fp.bboxMin, bboxMax: fp.bboxMax, hash: fp.hash },
     wetMean,
@@ -375,12 +438,12 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   };
   const bytes = encodeDsweat(file);
   const report: BakeReport = {
-    kind: exact ? 'exact' : 'approx', periods, cycle, stitched, loopTicks: T,
+    kind: exact ? 'exact' : 'approx', periods, cycle, stitched, looped, loopTicks: T,
     tracks: tracks.count, keys: keys.count, arcs: arcs.count, maxConcurrent, bytes: bytes.length,
     ms: performance.now() - t0ms, hashes,
   };
   log(`boucle ${report.kind}${exact ? ` (cycle de ${cycle} période${cycle > 1 ? 's' : ''})` : ''} après ${periods} périodes : ${report.tracks} pistes, ${report.keys} clés, ${report.arcs} arcs, ${(bytes.length / 1e6).toFixed(2)} Mo`);
-  return { file, bytes, report, raster };
+  return { file, bytes, report, raster, trackOffset, arcOffset };
 }
 
 /**
