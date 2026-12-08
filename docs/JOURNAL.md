@@ -424,3 +424,98 @@ lectures d'humidité mises en cache par triangle, WASM.
 
   L'évaluation parcourt toutes les pistes : son coût croît avec la durée de boucle.
 - 41 tests verts, `tsc` propre, hachages de référence du solveur inchangés.
+
+## 2026-12-08 — Revue bibliographique et audit physique (avant jalon 2.6)
+
+Vérification des références citées, ajout d'articles récents (2002–2021) et confrontation quantitative au solveur actuel (`packages/core/src/sim/sim.ts`, `params.ts`, `presets.ts`) et aux shaders (`packages/three/src/dropMaterial.ts`, `wetness.ts`).
+
+### Références vérifiées
+
+- **Physique des gouttes & mouillage** :
+  - **Furmidge (1962)**, *J. Colloid Sci.* 17(4), 309–324 : force de rétention $F_\parallel = k\,w\,\gamma(\cos\theta_R - \cos\theta_A)$.
+  - **Harkins & Brown (1919)**, *J. Am. Chem. Soc.* 41, 499–524 ; **Pitts (1974)**, *J. Fluid Mech.* 63, 487–508 : loi de Tate corrigée et volume maximal stable d'une goutte pendante sous plafond horizontal (échelle longueur capillaire $\ell_c = \sqrt{\gamma/(\rho g)} \approx 2,72\text{ mm}$ pour l'eau à 20 °C).
+  - **Picknett & Bexon (1977)**, *J. Colloid Interface Sci.* 61(2), 336–350 ; **Hu & Larson (2002)**, *J. Phys. Chem. B* 106(6), 1334–1344 : évaporation en air calme limitée par diffusion, $\dot{m} = -\pi R D(1-H)c_v f(\theta) \propto R$ (et non $R^2$).
+  - **Podgorski, Flesselles & Limat (2001)**, *Phys. Rev. Lett.* 87, 036102 (« Corners, cusps, and pearls in running drops ») ; **Le Grand, Daerr & Limat (2005)**, *J. Fluid Mech.* 541, 293–315 (« Shape and motion of drops sliding down an inclined plane ») : transitions arrondi → coin → pointe (*cusp*, demi-angle critique ~45°) → perlage gouvernées par le nombre capillaire $Ca = \eta U / \gamma$.
+  - **Kim, Lee & Kang (2002)**, *J. Colloid Interface Sci.* 247, 372–380 ; **Puthenveettil et al. (2013)**, *J. Fluid Mech.* 726, 26–61 : loi de vitesse de glisse (dissipation ligne de contact / régime inertiel).
+  - **Gao et al. (2018)**, *Nature Physics* 14, 191–194 (« How drops start sliding over solid surfaces ») : distinction friction statique / friction cinétique (rapport cinétique/statique typique ~0,65–0,90).
+  - **Peau & sueur** : littérature dermatologique/physiologique : angle de contact statique de l'eau sur peau ~70–113° (plus mouillable sur zones riches en sébum comme le front, forte hystérésis), densité ~200–360 glandes eccrines/cm² au front, débit ~1 mg·cm⁻²·min⁻¹ au repos/chaleur douce.
+- **Infographie — simulation sur surfaces** :
+  - **Kaneda, Zuyama, Yamashita & Nishita (1996)**, *Pacific Graphics* ; **Kaneda, Ikeda & Yamashita (1999)**, *JVCA* : modèle particulaire discret sur surfaces courbes avec mémoire d'humidité (le plus proche de notre approche).
+  - **Fournier, Habibi & Poulin (1998)**, *Graphics Interface* (« Simulating the Flow of Liquid Droplets ») : séparation mouvement sur maillage triangulaire / forme.
+  - **Wang, Mucha & Turk (2005)**, *ACM TOG / SIGGRAPH* (« Water Drops on Surfaces ») : level-set + angle de contact.
+  - **Zhang, Wang, Wang, Tong & Zhou (2012)**, *IEEE TVCG* (« A Deformable Surface Model for Real-Time Water Drop Animation ») ; **Zhu et al. (2014)**, *SIGGRAPH* ; **Da et al. (2016)**, *SIGGRAPH* ; **Stomakhin, Moffat & Boyle (2019)**, *SIGGRAPH Talks* (« A Practical Guide to Thin Film and Drips Simulation ») ; **Ruan et al. (2021)**, *SIGGRAPH*.
+- **Rendu des matériaux mouillés & temps réel jeu** :
+  - **Lekner & Dorf (1988)**, *Applied Optics* 27(7), 1278–1280 (« Why some things are darker when wet ») : réflexions internes multiples dans les pores (assombrissement **et** hausse de saturation).
+  - **Jensen, Legakis & Dorsey (1999)**, *EGWR / Rendering Techniques '99* (« Rendering of Wet Materials ») : modèle double couche + diffusion sous-surfacique.
+  - **Tatarchuk (2006)**, *EG Workshop on Natural Phenomena / I3D / ATI ToyShop* (« Artist-Directable Real-Time Rain Rendering in City Environments »).
+  - **Lagarde (2013)**, série « Water drop 3a/3b – Physically based wet surfaces » : approximation PBR porosité, assombrissement `lerp(1, 0.2, porosity)` (ou puissance pour la saturation) et baisse de rugosité.
+
+### Écarts mesurés et pistes d'amélioration
+
+| Mécanisme | Modèle / ordre de grandeur physique | Implémentation actuelle | Verdict |
+|---|---|---|---|
+| Accrochage (`pinRadius`) | Furmidge : $a^2\sin\alpha = 2k\ell_c^2\Delta\cos\theta / c_\theta$ ⇒ $a \approx 1,4\text{–}2,6\text{ mm}$ pour l'eau ($\ell_c = 2,72\text{ mm}$) | `a²·slope > pinR²`, `pinRadius = 1,5–1,9 mm` | **Loi d'échelle exacte**, valeurs dans la plage réelle. Manque le couplage $1/\sqrt{c_\theta}$ si l'utilisateur change `contactAngle`. |
+| Friction statique / cinétique | Gao et al. (2018) : rapport ~0,65–0,90 | `stopFactor = 0,7` | **Cohérent.** |
+| Vitesse de glisse | Kim et al. (2002) / Puthenveettil (2013) : $0,05\text{–}0,35\text{ m/s}$ typique pour 20–50 µL | ~0,15–0,35 m/s en pratique (`mobility = 0,15`), plafond `maxSpeed = 1,5 m/s` | **Cohérent** en régime usuel (`maxSpeed` un peu haut pour de l'eau). |
+| Forme arrière & perlage | Podgorski (2001) / Le Grand (2005) : coin puis pointe (*cusp*, demi-angle ~45°) à l'arrière ; perlage hydrodynamique pur à $Ca_c \sim 10^{-2}$ (plus tôt sur défauts de surface) | Étirement elliptique (`x < 0 ? x·stretch : x`) sans pincement en pointe ; `beadMinSpeed = 0,03 m/s` | **Piste visuelle (shader seul, sans toucher aux hachages)** : pincer légèrement `y` vers l'arrière quand `stretch > 1,3` pour obtenir le vrai coin/pointe en goutte d'eau. |
+| Évaporation | Picknett & Bexon (1977) / Hu & Larson (2002) : $\frac{dV}{dt} \propto -a$ (vie $\propto a^2$ ; 5–15 min pour $a = 1\text{ mm}$) | `ev = evaporation · a² · dt` (vie $\propto a$ : ~300 s pour 1 mm, ~60 s pour 0,2 mm) | **Écart de loi d'échelle** : passer en $\propto a$ accélère sélectivement la disparition des micro-perles (~12 s pour 0,2 mm à durée égale pour 1 mm), ce qui nettoie les vieilles gouttes et aide la boucle. |
+| Surplombs & détachement | Pitts (1974) / Harkins-Brown (1919) : $a \sim \ell_c \approx 2,7\text{ mm}$ ($V \sim 20\text{ µL}$), fraction partie ~0,6–0,7 | `hangRadius = 2,8 mm` ($V \approx 22\text{ µL}$), `detachFraction = 0,8` | **Très cohérent** ; `detachFraction` légèrement optimiste (0,65–0,7 plus réaliste). |
+| Sueur (angle & débit) | Peau : $\theta \approx 70\text{–}100^\circ$, débit ~1–3 mg·cm⁻²·min⁻¹ | `contactAngle = 65°`, `growthRate = 4e-10` (~10–30× plus rapide) | Compression temporelle **volontaire** pour le jeu ; `contactAngle` 75–85° plus fidèle sur peau peu grasse. |
+| Assombrissement mouillé | Lekner & Dorf (1988) / Lagarde (2013) : assombrissement **+** saturation (rebonds internes multiples), facteur jusqu'à 0,2 sur très poreux | Multiplication linéaire `baseColor × mix(1, 0.6, wet·porosity)` | **Piste visuelle (shader seul)** : remplacer ou combiner avec une élévation en puissance `pow(baseColor, 1 + k·wet·porosity)` pour retrouver la saturation chromatique de la pierre/tissu/peau mouillés. |
+| Caustique des gouttes | Lentille convergente projetée sur le support, proportionnelle à l'éclairement reçu | `emissiveNode` pondéré par `L·N` (mais non atténué par les ombres portées / intensité lumineuse) | Bon rendu sous éclairage direct ; à garder en tête pour les zones d'ombre en jeu (moduler par l'intensité de la lumière principale). |
+
+Aucune modification de code ni de hachage n'a été faite à ce stade : décision laissée à l'utilisateur avant le jalon 2.6.
+
+
+### Relecture de l'audit : corrections et compléments
+
+Points revérifiés par recherche le 2026-12-08. Ce qui reste cité de mémoire est marqué « non vérifié ».
+
+**Corrections**
+
+- **Assombrissement.** La formule en puissance n'est pas de Lagarde. Son shader (« Water drop 3b », lu) est une
+  multiplication linéaire, de même forme que la nôtre :
+  `Diffuse *= lerp(1, lerp(1, 0.2, (1 − Metalness) × Porosity), WetLevel)`, puis
+  `Gloss = lerp(1, Gloss, lerp(1, factor, 0.5 × WetLevel))`. La hausse de saturation y est citée (Lu et al.) sans
+  formule. L'article de Lekner et Dorf n'a pas pu être lu (accès refusé) : son équation n'est donc pas vérifiée. Lu
+  chez Lagarde : albédo sec 0,12 → facteur 0,68 ; Zhang et Voss (2006) jugent ce modèle insuffisant. Notre facteur
+  (0,64 pour la pierre) est dans cette plage. Aucune formule en puissance à implémenter sans source.
+- **Coin et pointe.** Les seuils sont en nombre capillaire : coin vers Ca ≈ 0,004, perlage vers 0,007 (Snoeijer et
+  al., huile silicone) ; pointe à 45° de demi-angle (Le Grand 2005), perlage vers 25 à 30°. Pour l'eau, Ca = 0,004
+  correspond à 0,29 m/s. Notre étirement vaut 1,3 dès 0,024 m/s et sature à 3,2 dès 0,18 m/s : pincer à partir de
+  1,3 serait dix fois trop tôt. Si on pince, seulement près de la saturation (étirement > 2,5).
+- **Perles.** `beadMinSpeed` = 0,03 m/s est 10 à 15 fois sous le perlage hydrodynamique de l'eau. Nos perles
+  figurent le liquide retenu par les défauts de la surface, pas le perlage de Podgorski. Le réglage reste valable,
+  mais cette référence ne le justifie pas.
+- **`detachFraction`.** La plage 0,65 à 0,7 vient de Harkins et Brown, qui traitent une goutte au bout d'un tube.
+  Sous un plafond plan, le volume maximal ne dépend que de l'angle de contact et n'a pas de forme close ; aucune
+  valeur trouvée pour l'eau. On garde 0,8 faute de source.
+- **Évaporation.** La loi en `a` vaut en air calme. Avec du vent, la corrélation de Ranz et Marshall
+  (`Sh = 2 + 0,6 Re^½ Sc^⅓`, non vérifiée) donne un exposant proche de 1,5.
+
+**Mesure : évaporation en `a` (essai annulé ensuite, code inchangé)**
+
+Sueur, sphère, graine 7, 8 périodes de 20 s ; loi `evaporation × 1 mm × a`, même durée de vie à 1 mm.
+
+| | gouttes vivantes | plus de 20 s | immobiles au même point sur 20 s |
+|---|---|---|---|
+| loi actuelle (`a²`) | 2 423 | 443 (18 %) | 464 |
+| loi en `a` | 1 765 | 94 (5 %) | 94 |
+
+Les gouttes de plus de 20 s sont la cause du manque de la boucle approchée (jalon 2.5) : la loi en `a` le réduirait
+d'un facteur 4 à 5. En contrepartie, 27 % de gouttes en moins : le preset est à re-régler, les hachages et le fichier
+de référence à régénérer.
+
+**Références ajoutées**
+
+- **Condensation** : Beysens et Knobler (1986), *Phys. Rev. Lett.* 57, 1433, « Growth of breath figures ». Rayon
+  d'une goutte isolée en `t^(1/3)`, figure auto-similaire, taux de couverture constant (vérifiés). Exposant 1 avec
+  coalescence et couverture proche de 0,55 : non vérifiés. Ce sont deux grandeurs mesurables sur le preset
+  `condensation`.
+- **Pluie** : Marshall et Palmer (1948), `N(D) = N0 e^(−ΛD)`, `N0 = 8000 m⁻³ mm⁻¹`, `Λ = 4,1 R^(−0,21) mm⁻¹`
+  (vérifié). Diamètre médian en volume `3,67 / Λ` (non vérifié) : 1,45 mm à 10 mm/h, 2,1 mm à 60 mm/h. Nos presets
+  tirent le rayon uniformément : diamètre moyen 2,2 mm (`lightRain`) et 3,2 mm (`storm`), soit environ 1,5 fois
+  trop gros, donc à peu près trois fois moins d'impacts pour la même pluie.
+- **Temps réel** : Stuppacher et Supan (2007), CESCG, « Rendering of Water Drops in Real-Time » (carte de hauteur
+  sur GPU) ; Chen, Chen et Wong (2013), « A heuristic approach to the simulation of water drops and flows on glass
+  panes » ; Kaneda, Kagawa et Yamashita (1993), « Animation of Water Droplets on a Glass Plate ».
