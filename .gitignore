@@ -15,3 +15,5 @@ unreal/**/*.sln
 # exemple minimal : ressources générées (pnpm --filter example-minimal assets)
 examples/minimal/public/*.glb
 examples/minimal/public/*.dsweat
+# contenu de démonstration généré (unreal/build.ps1 -Content)
+unreal/DropSweatHost/Content/DropSweatDemo/

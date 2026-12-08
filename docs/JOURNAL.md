@@ -663,3 +663,69 @@ de référence à régénérer.
     chiffres du JSON ;
   - `DropSweat.Evaluator.Space` : (x, y, z) m → (x, −z, y) cm, positions et rayons ×100 à 1e-4 cm près, normales
     permutées, mêmes impacts.
+
+
+## 2026-12-08 — Jalon 3.4 (statique : liaison, composant, ISM)
+
+- `UDropSweatBinding` (module `DropSweat`) : asset `.dsweat`, maillage (`TSoftObjectPtr`), conversion de repère
+  (`AxisMap`, `SignMap`, `Scale`), résidus et sommet du maillage le plus proche de chaque sommet du proxy.
+- `DropSweatBindingBuilder` (module `DropSweatEditor`) : la conversion est **cherchée**, jamais supposée :
+  - 96 candidats (6 permutations × 8 signes × échelles 100 et 1) ;
+  - pour chacun, distance au sommet le plus proche sur 500 sommets du proxy (grille de hachage) ;
+  - parmi les candidats dont le résidu maximal est ≤ 0,05 cm, le plus petit écart d'UV (bloc `PXUV`) départage les
+    symétries ;
+  - échec explicite si aucun candidat ne colle (maillage différent de celui du bake).
+- `UDropSweatComponent` (`USceneComponent`, `TG_PostUpdateWork`, prérequis sur le tick du maillage cible) :
+  - évalue la trame dans le repère de la liaison et la dessine par deux `UInstancedStaticMeshComponent`
+    transitoires (calottes, gouttes en vol), sans collision ni ombre ;
+  - quatre flottants par instance (fondu, pendant, graine, asymétrie) ;
+  - transformations précédentes fournies (`BatchUpdateInstancesTransforms`) ;
+  - emplacements d'instance stables par goutte (nature, copie, identifiant), pour des vecteurs de mouvement
+    corrects ;
+  - expose `GetCurrentFrame()` et l'événement `OnEvaluated` pour le pont Niagara (jalon 3.7).
+- `DropSweatMeshes` : calotte unité générée à l'angle de contact du fichier (rayon de contact 1, hauteur
+  (1 − cos θ)/sin θ) et sphère unité. Unreal calcule la normale de face par (c − a) × (b − a) : les triangles sont
+  écrits (a, c, b). Le test `DropSweat.Meshes.Winding` le vérifie.
+- `-run=DropSweatBuild` (`unreal/build.ps1 -Content`) :
+  - importe `examples/minimal/public/ledge.glb` (Interchange) et `ledge-storm.dsweat` dans `/Game/DropSweatDemo` ;
+  - construit et enregistre `DSB_LedgeStorm` ;
+  - régénérable, ignoré par git.
+- `ADropSweatShotMode` (module hôte, `unreal/build.ps1 -Shots`, en `-game`, 1280 × 800) : rebord à l'origine, même
+  caméra et mêmes instants que l'exemple Three.js (7,3 s et 15,9 s), captures dans `tools/shots/out/ue34`.
+- Résultats :
+  - **Liaison sur l'import réel** : axes (0, 2, 1), signes (1, 1, 1), échelle 100 ; résidu maximal 0,0000 cm ;
+    écart d'UV 0. Deux candidats sont ex aequo (rebord symétrique en x) et les UV les départagent.
+  - **Captures** : 796 et 836 gouttes, comme Three.js aux mêmes instants. La projection des arêtes du maillage,
+    calculée avec la caméra Three.js (script ponctuel), tombe exactement sur les deux images. Les gouttes sont aux
+    mêmes places : calottes du rebord, goutte pendante du coin avant droit, goutte suspendue sous le rebord, sphère
+    en vol, micro-gouttes du mur.
+  - **Tests** : les 6 tests d'automatisation sont verts. Nouveau : `DropSweat.Binding.FindSpace`, qui retrouve
+    trois conversions connues malgré un ordre mélangé et des sommets dupliqués, et refuse un maillage décalé de
+    2 mm.
+- Écarts et constats :
+  - **Repère d'Interchange.** Il convertit le glTF en (X, Z, Y) (`GLTF::ConvertVec3`). C'est une réflexion : on
+    passe de main droite à main gauche. Ce n'est pas le (x, −z, y) que je supposais pour le repère de secours du
+    composant (utilisé sans liaison), et ce repère de secours est corrigé. Le test `Evaluator.Space` du 3.3 garde
+    (x, −z, y) comme simple conversion de test.
+  - **Champ de vision.** En jeu, Unreal maintient par défaut le champ vertical (`BaseEngine.ini`,
+    `AspectRatio_MaintainYFOV`). Le champ horizontal de la caméra est alors interprété pour un cadre 16:9, d'où une
+    image agrandie de 1,11. La caméra de capture impose donc `MaintainXFOV` et le rapport 1,6. Un intégrateur qui
+    reprend une caméra Three.js doit faire de même.
+  - **Nanite.** Interchange active Nanite sur le maillage importé, mais le matériau de base de ses instances glTF
+    (`/InterchangeAssets/gltf/M_Default`) n'a pas l'usage Nanite : en jeu, c'est le matériau par défaut qui
+    s'affiche. Ce contenu de plugin n'est pas modifié. Nanite est coupé sur le maillage de démonstration, et le
+    matériau hôte du jalon 3.5 remplacera celui-ci.
+  - **Enregistrement.** Réenregistrer un paquet relu depuis le disque échouait, faute de libérer son fichier
+    (verrou Windows). `SAVE_NoError` masquait l'erreur. Le commandlet appelle maintenant `ResetLoadersForSave` et
+    consigne tout échec.
+  - **UV.** Avec un écart d'UV nul, Interchange conserve les UV glTF sans retournement : la ligne 0 de la carte
+    d'humidité correspond bien à v = 0. La confirmation visuelle se fera avec le matériau d'humidité (jalon 3.5).
+  - **Rendu non comparable à Three.js.**
+    - Matériau des gouttes : provisoire (`BasicShapeMaterial` teinté, opaque), d'où les micro-gouttes en points
+      clairs ; les matériaux de gouttes arrivent au jalon 3.5.
+    - Éclairage : soleil à 2,2 lux sans ombre (même convention que Three.js) et biais d'exposition +1 (1,2 / 0,6).
+      L'ambiance vient de la cubemap `DaylightAmbientCubemap` du moteur, bien plus directionnelle que le
+      `RoomEnvironment` de l'exemple : murs sombres et bleutés.
+    - La comparaison porte donc sur les positions, les tailles et le nombre de gouttes, pas sur l'ombrage.
+  - **Non vérifié à ce jalon** : la lecture animée (vecteurs de mouvement, impacts en jeu) ; les captures sont
+    figées.
