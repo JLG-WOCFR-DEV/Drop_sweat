@@ -1,0 +1,17 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "DropSweat",
+  "Description": "Gouttes d'eau bakées (.dsweat) sur maillages statiques et squelettiques : sueur, condensation, pluie. Module DropSweat indépendant ; pont Niagara optionnel.",
+  "Category": "Rendering",
+  "CanContainContent": true,
+  "Modules": [
+    { "Name": "DropSweat", "Type": "Runtime", "LoadingPhase": "Default" },
+    { "Name": "DropSweatNiagara", "Type": "Runtime", "LoadingPhase": "Default" },
+    { "Name": "DropSweatEditor", "Type": "Editor", "LoadingPhase": "Default" }
+  ],
+  "Plugins": [
+    { "Name": "Niagara", "Enabled": true }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.9",
+  "Description": "Projet hôte minimal du plugin DropSweat (gouttes bakées .dsweat).",
+  "Modules": [
+    { "Name": "DropSweatHost", "Type": "Runtime", "LoadingPhase": "Default" }
+  ],
+  "Plugins": [
+    { "Name": "DropSweat", "Enabled": true },
+    { "Name": "Niagara", "Enabled": true }
+  ]
+}

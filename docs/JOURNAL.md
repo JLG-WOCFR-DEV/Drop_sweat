@@ -586,3 +586,26 @@ de référence à régénérer.
   247 321 clés, 665 arcs, aucune piste bouclée, 2 553 gouttes simultanées au plus, 5,82 Mo, **57,9 s**. L'objectif
   « bake ≤ 60 s » du §11 vise une boucle de 20 s en 2048² : une boucle de 60 s le dépassera avec une carte 2048²
   (non mesuré). Le fichier dépasse aussi l'objectif de 4 Mo, qui vise 20 s.
+
+
+## 2026-12-08 — Jalon 3.1 (squelette du plugin UE 5.9)
+
+- Projet hôte `unreal/DropSweatHost` (UE 5.9.0, CL 60738873) : `.uproject`, cibles `Game` et `Editor`
+  (`BuildSettingsVersion.V8`, `EngineIncludeOrderVersion.Unreal5_9`, repris du projet Clairière en lecture seule),
+  module de jeu vide, DX12 SM6, Lumen, ombres virtuelles, TSR, vélocité des déformations de sommets.
+- Plugin `Plugins/DropSweat`, trois modules :
+  - `DropSweat` (Runtime) : `Core`, `CoreUObject`, `Engine` seulement, catégorie de log `LogDropSweat` ;
+  - `DropSweatNiagara` (Runtime) : dépend de `DropSweat` et de `Niagara` ;
+  - `DropSweatEditor` (Editor) : dépend de `DropSweat` et d'`UnrealEd`.
+- Le `.uplugin` déclare le plugin `Niagara` (nécessaire au module pont). Pour un projet qui refuse Niagara, il suffit de
+  retirer le module `DropSweatNiagara` et cette dépendance du `.uplugin` ; le module `DropSweat` ne change pas.
+- `unreal/build.ps1` regroupe les commandes du §8.6 (`-Build`, `-Content`, `-Test`) :
+  - vérification d'isolation avant tout : aucune mention de Niagara hors commentaires dans `Source/DropSweat` ;
+  - `-NoHotReloadFromIDE` ajouté automatiquement si un `UnrealEditor` tourne (jamais fermé).
+- **Critère tenu** : `Build.bat DropSweatHostEditor Win64 Development` réussit (22 actions, 66 s au premier build) ;
+  `DropSweat.Build.cs` n'a aucune dépendance Niagara. Un démarrage de l'éditeur sans rendu charge les trois DLL du
+  plugin (`InternalLoadLibrary` dans le log).
+- Constat : `UnrealEditor-Cmd -ExecCmds=Quit` seul ne quitte pas l'éditeur (resté à vide 8 min, processus arrêté par
+  moi). Les commandes du §8.6 passent par un commandlet ou par `Automation RunTests …; Quit`, qui ne sont pas
+  concernés. Les « LogAutomationTest: Error: Condition failed » du démarrage viennent du moteur (avant tout code du
+  plugin).
