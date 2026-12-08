@@ -1,0 +1,16 @@
+{
+  "name": "studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite --port 5177 --strictPort", "build": "vite build", "preview": "vite preview --port 5177 --strictPort" },
+  "dependencies": {
+    "@drop-sweat/core": "workspace:*",
+    "@drop-sweat/format": "workspace:*",
+    "@drop-sweat/bake": "workspace:*",
+    "@drop-sweat/three": "workspace:*",
+    "three": "0.187.0",
+    "tweakpane": "4.0.5"
+  },
+  "devDependencies": { "@types/three": "0.187.0" }
+}

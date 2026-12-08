@@ -1,0 +1,8 @@
+{
+  "name": "@drop-sweat/bake",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@drop-sweat/core": "workspace:*", "@drop-sweat/format": "workspace:*" }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "drop-sweat",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.20.0",
+  "scripts": {
+    "dev": "pnpm --filter studio dev",
+    "build": "pnpm --filter @drop-sweat/three build && pnpm --filter studio build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "bench": "node --experimental-strip-types tools/bench.ts",
+    "shots": "node tools/shots/shots.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.tsbuildinfo
+tools/shots/out/
+tools/shots/prev/
+test-meshes/
+.vite/
+# Unreal
+unreal/**/Binaries/
+unreal/**/Intermediate/
+unreal/**/Saved/
+unreal/**/DerivedDataCache/
+unreal/**/.vs/
+unreal/**/*.sln

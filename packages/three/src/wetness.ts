@@ -1,0 +1,193 @@
+import { DataTexture, FloatType, RGBAFormat, NearestFilter, ClampToEdgeWrapping, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
+import {
+  Fn, uniform, float, vec2, vec3, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
+  materialColor, materialRoughness, normalView, positionView, faceDirection, hash, smoothstep, length, step,
+} from 'three/tsl';
+
+/**
+ * Source d'humidité (PLAN §5.4) : par texel, deux passages (instant, force).
+ * Texture RGBA : R = t1, G = t2 (instants, en secondes après × timeDecode), B = force1, A = force2.
+ * - live : Float32, timeDecode = 1, loop = 0
+ * - fichier : RGBA8 normalisé, timeDecode = T, loop = T
+ */
+export interface WetSource {
+  texture: Texture;
+  width: number;
+  height: number;
+  /** multiplie R, G pour obtenir des secondes */
+  timeDecode: number;
+  /** durée de boucle (s), 0 = pas de boucle */
+  loop: number;
+}
+
+export function createLiveWetTexture(size: number): { source: WetSource; data: Float32Array; texture: DataTexture } {
+  const data = new Float32Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) { data[i * 4] = -1e6; data[i * 4 + 1] = -1e6; }
+  const tex = new DataTexture(data, size, size, RGBAFormat, FloatType);
+  tex.minFilter = tex.magFilter = NearestFilter;
+  tex.wrapS = tex.wrapT = ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  return { source: { texture: tex, width: size, height: size, timeDecode: 1, loop: 0 }, data, texture: tex };
+}
+
+export interface WetnessOptions {
+  uvChannel?: 0 | 1;
+  /** facteur d'assombrissement de l'albédo mouillé */
+  darken?: number;
+  /** 0 métal, ~0.3 peau, 1 pierre/tissu */
+  porosity?: number;
+  wetRoughness?: number;
+  /** relief des traînées (unités de hauteur arbitraires du bump) */
+  filmHeight?: number;
+  dryTime?: number;
+  /** micro-condensation procédurale */
+  microDensity?: number;
+  /** rayon des micro-gouttes en texels UV ×1000 (converti par texelDensity) */
+  microSize?: number;
+  regrowTime?: number;
+}
+
+/**
+ * Modifie le matériau d'un maillage pour l'assombrir, le lisser et lui donner un relief selon l'humidité.
+ * Renvoie les uniformes à piloter (temps, intensité, séchage…).
+ */
+export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions = {}) {
+  const base = mesh.material as Material;
+  let mat: MeshPhysicalNodeMaterial;
+  if ((base as any).isMeshPhysicalNodeMaterial) mat = base as MeshPhysicalNodeMaterial;
+  else {
+    mat = new MeshPhysicalNodeMaterial();
+    // recopie des propriétés communes (MeshStandardMaterial / MeshPhysicalMaterial / NodeMaterial)
+    const src = base as any;
+    for (const k of ['color', 'map', 'roughness', 'roughnessMap', 'metalness', 'metalnessMap', 'normalMap', 'normalScale', 'aoMap', 'aoMapIntensity', 'emissive', 'emissiveMap', 'emissiveIntensity', 'envMapIntensity', 'side', 'vertexColors', 'clearcoat', 'sheen', 'sheenColor', 'sheenRoughness']) {
+      if (src[k] === undefined) continue;
+      const v = src[k];
+      (mat as any)[k] = v && typeof v.clone === 'function' && !v.isTexture ? v.clone() : v;
+    }
+    mesh.material = mat;
+  }
+
+  const u = {
+    time: uniform(0),
+    intensity: uniform(1),
+    dryness: uniform(0),
+    dryTime: uniform(opts.dryTime ?? 8),
+    loop: uniform(source.loop),
+    timeDecode: uniform(source.timeDecode),
+    size: uniform(vec2(source.width, source.height) as any),
+    darken: uniform(opts.darken ?? 0.6),
+    porosity: uniform(opts.porosity ?? 0.5),
+    wetRoughness: uniform(opts.wetRoughness ?? 0.08),
+    filmHeight: uniform(opts.filmHeight ?? 1),
+    microDensity: uniform(opts.microDensity ?? 0),
+    microSize: uniform(opts.microSize ?? 1),
+    regrowTime: uniform(opts.regrowTime ?? 6),
+  };
+  (u.size as any).value = { x: source.width, y: source.height };
+  const wetTex = texture(source.texture);
+
+  const uvNode = uv(opts.uvChannel ?? 0);
+
+  /** humidité et ancienneté d'un texel */
+  const texelWet = Fn(([ix, iy]: any[]) => {
+    const t = wetTex.load(ivec2(ix, iy));
+    const t1 = t.r.mul(u.timeDecode), t2 = t.g.mul(u.timeDecode);
+    const age1 = u.time.sub(t1).toVar(), age2 = u.time.sub(t2).toVar();
+    // en boucle : âge modulo T (toujours ≥ 0)
+    const looped = u.loop.greaterThan(0);
+    age1.assign(looped.select(age1.sub(u.loop.mul(floor(age1.div(u.loop)))), age1));
+    age2.assign(looped.select(age2.sub(u.loop.mul(floor(age2.div(u.loop)))), age2));
+    const w1 = t.b.mul(saturate(float(1).sub(age1.div(u.dryTime))));
+    const w2 = t.a.mul(saturate(float(1).sub(age2.div(u.dryTime))));
+    const since = min(t.b.greaterThan(0).select(age1, 1e6), t.a.greaterThan(0).select(age2, 1e6));
+    return vec2(max(w1, w2), since);
+  });
+
+  const wetSample = Fn(() => {
+    const p = uvNode.mul(u.size).sub(0.5);
+    const i0 = floor(p), f = fract(p);
+    const maxI = u.size.sub(1);
+    const x0 = clamp(i0.x, 0, maxI.x).toInt(), y0 = clamp(i0.y, 0, maxI.y).toInt();
+    const x1 = clamp(i0.x.add(1), 0, maxI.x).toInt(), y1 = clamp(i0.y.add(1), 0, maxI.y).toInt();
+    const a = texelWet(x0, y0), b = texelWet(x1, y0), c = texelWet(x0, y1), d = texelWet(x1, y1);
+    const w = mix(mix(a.x, b.x, f.x), mix(c.x, d.x, f.x), f.y);
+    const since = min(min(a.y, b.y), min(c.y, d.y));
+    return vec2(w.mul(u.intensity).mul(float(1).sub(u.dryness)), since);
+  });
+
+  const ws = wetSample().toVar('dsWet');
+  const wet = ws.x;
+
+  const baseColor = (mat.colorNode as any) ?? materialColor;
+  const baseRough = (mat.roughnessNode as any) ?? materialRoughness;
+  mat.colorNode = baseColor.mul(mix(float(1), u.darken, wet.mul(u.porosity)));
+  mat.roughnessNode = mix(baseRough, u.wetRoughness, wet);
+  mat.clearcoatNode = wet.mul(0.6);
+  mat.clearcoatRoughnessNode = float(0.05);
+
+  // micro-condensation : cellules hachées en espace UV
+  const micro = Fn(() => {
+    const scale = u.size.x.mul(0.25).div(u.microSize);
+    const q = uvNode.mul(scale);
+    const cell = floor(q);
+    const h = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)));
+    const h2 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(7.0));
+    const center = vec2(h, h2).mul(0.6).add(0.2);
+    const d = length(fract(q).sub(center));
+    const r = hash(cell.x.add(cell.y.mul(13.0)).add(3.3)).mul(0.25).add(0.1);
+    const present = step(h.mul(0.999), u.microDensity).mul(saturate(ws.y.div(u.regrowTime))).mul(u.intensity).mul(float(1).sub(u.dryness));
+    const dome = saturate(float(1).sub(d.div(r).mul(d.div(r))));
+    return dome.mul(present).mul(smoothstep(0, 0.05, dome));
+  });
+
+  const baseNormal = mat.normalNode;
+  const height = wet.mul(u.filmHeight).mul(0.002).add(micro().mul(0.004));
+  const perturbed = Fn(() => {
+    const dH = vec2(height.dFdx(), height.dFdy());
+    const vSigmaX = positionView.dFdx().normalize();
+    const vSigmaY = positionView.dFdy().normalize();
+    const vN = (baseNormal as any) ?? normalView;
+    const R1 = vSigmaY.cross(vN), R2 = vN.cross(vSigmaX);
+    const fDet = vSigmaX.dot(R1).mul(faceDirection);
+    const vGrad = fDet.sign().mul(dH.x.mul(R1).add(dH.y.mul(R2)));
+    return fDet.abs().mul(vN).sub(vGrad).normalize();
+  });
+  mat.normalNode = perturbed();
+  mat.needsUpdate = true;
+  void vec3; void step;
+
+  return {
+    material: mat,
+    uniforms: u,
+    setSource(s: WetSource) {
+      wetTex.value = s.texture;
+      u.timeDecode.value = s.timeDecode;
+      u.loop.value = s.loop;
+      (u.size as any).value = { x: s.width, y: s.height };
+      mat.needsUpdate = true;
+    },
+  };
+}
+
+export function fakeWetTexture(size = 256): WetSource {
+  const { source, data, texture } = createLiveWetTexture(size);
+  // quelques traînées verticales factices (jalon 1.1)
+  for (let k = 0; k < 40; k++) {
+    const x0 = Math.floor(Math.random() * size);
+    const len = Math.floor(size * (0.2 + Math.random() * 0.5));
+    const y0 = Math.floor(Math.random() * (size - len));
+    const born = -Math.random() * 6;
+    for (let y = y0; y < y0 + len; y++) {
+      const x = Math.round(x0 + Math.sin(y * 0.05 + k) * 3);
+      for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx; if (xx < 0 || xx >= size) continue;
+        const o = (y * size + xx) * 4;
+        data[o] = born + (y - y0) * 0.01; data[o + 2] = 1;
+      }
+    }
+  }
+  texture.needsUpdate = true;
+  return source;
+}

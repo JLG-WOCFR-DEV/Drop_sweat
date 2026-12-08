@@ -1,0 +1,5 @@
+[
+  {"name":"11_sphere_close_A","query":"scene=sphere&cam=close&variant=transmission"},
+  {"name":"11_sphere_close_B","query":"scene=sphere&cam=close&variant=backdrop"},
+  {"name":"11_plane_close_B","query":"scene=plane&cam=close&variant=backdrop"}
+]
