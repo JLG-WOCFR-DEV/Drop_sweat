@@ -574,3 +574,15 @@ de référence à régénérer.
     mouillé, déjà présent dans le Studio ;
   - à intensité 0,3, 76 % des instances restent visibles : les rangs sont biaisés vers le bas (jalon 2.5), ce n'est
     pas un défaut du paquet.
+
+
+## 2026-12-08 — Preset `sweat` : boucle de 60 s
+
+- Décision de l'utilisateur : `PRESETS.sweat.loopDuration = 60` (défaut général inchangé : 20 s). En 20 s, la boucle
+  approchée perdait les gouttes de plus de T, plus clairsemée que le live en gros plan (jalon 2.5).
+- Tests et hachages inchangés : les cas de référence fixent leur propre durée (`GOLDEN_PARAMS.loopDuration = 5`), et
+  les rafales (seul usage de `loopDuration` dans le solveur) sont nulles pour ce preset.
+- Bake CLI de la sphère (`pnpm bake sweat sphere`, carte 512²) : 8 périodes, boucle approchée, 26 859 pistes,
+  247 321 clés, 665 arcs, aucune piste bouclée, 2 553 gouttes simultanées au plus, 5,82 Mo, **57,9 s**. L'objectif
+  « bake ≤ 60 s » du §11 vise une boucle de 20 s en 2048² : une boucle de 60 s le dépassera avec une carte 2048²
+  (non mesuré). Le fichier dépasse aussi l'objectif de 4 Mo, qui vise 20 s.

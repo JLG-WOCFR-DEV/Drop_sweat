@@ -8,6 +8,8 @@ export const PRESETS: Record<string, Partial<DropParams>> = {
   sweat: {
     mode: 'sweat', siteDensity: 15000, growthRate: 4e-10, pinRadius: 1.6, contactAngle: 65,
     dryTime: 8, wanderAmp: 0.35, wetAttract: 0.8,
+    // boucle de 60 s : en 20 s, la boucle approchée perd les gouttes de plus de T (jalon 2.5, choix du 2026-12-08)
+    loopDuration: 60,
   },
   condensation: {
     mode: 'sweat', siteDensity: 40000, growthRate: 3e-10, siteDelayMin: 0.2, siteDelayMax: 2,
