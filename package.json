@@ -10,7 +10,8 @@
     "test:watch": "vitest",
     "bench": "node --experimental-strip-types tools/bench.ts",
     "shots": "node tools/shots/shots.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "golden": "node --experimental-strip-types --no-warnings tools/golden/update.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

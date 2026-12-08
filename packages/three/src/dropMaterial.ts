@@ -1,4 +1,4 @@
-import { MeshPhysicalNodeMaterial, Color } from 'three/webgpu';
+import { MeshPhysicalNodeMaterial, Color, Vector3 } from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
 // Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
 // on les désactive ici, les shaders sont vérifiés par les captures.
@@ -19,6 +19,8 @@ export interface DropMaterialOptions {
   tint?: Color | number;
   /** force de la teinte, 0 = eau claire */
   tintStrength?: number;
+  /** force de la fausse caustique (croissant lumineux à l'opposé de la lumière principale) */
+  caustic?: number;
 }
 
 /**
@@ -35,6 +37,10 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
   const uRimDark = uniform(0.7);
   const vRim = varyingProperty('float', 'vDropRim');
   const vScale = varyingProperty('float', 'vDropScale');
+  const vCaustic = varyingProperty('float', 'vDropCaustic');
+  /** direction vers la lumière principale, dans l'espace local du champ de gouttes (à mettre à jour par l'hôte) */
+  const uLightDir = uniform(new Vector3(0.4, 0.8, 0.5));
+  const uCaustic = uniform(opts.caustic ?? 0.8);
 
   const mat = new MeshPhysicalNodeMaterial();
   mat.roughness = 0.03;
@@ -114,6 +120,15 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     vRim.assign(select(isFalling, float(0.5), clamp(float(1).sub(nzP.sub(cosT).div(float(1).sub(cosT).max(1e-4))), 0, 1)));
     const centerView = modelViewMatrix.mul(vec4(pr.xyz, 1));
     vScale.assign(a.div(centerView.z.negate().max(1e-4)));
+    // fausse caustique : la goutte concentre la lumière sur le support du côté opposé à la lumière ;
+    // on l'approche par un croissant près du bord, du côté opposé à la projection de L dans le plan
+    const L = normalize(uLightDir);
+    const Ln = dot(L, N);
+    const Lt = L.sub(N.mul(Ln));
+    const ltLen = Lt.length().max(1e-6);
+    const side = T.mul(ca).add(B.mul(sa));
+    const away = clamp(dot(side, Lt).div(ltLen).negate(), 0, 1);
+    vCaustic.assign(select(isFalling, float(0), away.mul(away).mul(clamp(Ln, 0, 1)).mul(smoothstep(0.02, 0.3, ltLen))));
     const nl = vec3(nr.mul(ca).div(sx), nr.mul(sa), nz.div(sz));
     normalLocal.assign(normalize(T.mul(nl.x).add(B.mul(nl.y)).add(N.mul(nl.z))));
     return pr.xyz.add(T.mul(X)).add(B.mul(Y)).add(N.mul(Z));
@@ -140,6 +155,8 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     mat.transparent = true;
     void pow;
   }
+  // commun aux deux variantes
+  mat.emissiveNode = vec3(1, 0.98, 0.94).mul(uCaustic).mul(vCaustic).mul(smoothstep(0.45, 0.9, vRim));
   void vec2; void max; void positionLocal;
-  return Object.assign(mat, { dropUniforms: { contactAngle: uContact, tint: uTint, tintStrength: uTintStrength, refract: uRefract, rimDark: uRimDark } });
+  return Object.assign(mat, { dropUniforms: { contactAngle: uContact, tint: uTint, tintStrength: uTintStrength, refract: uRefract, rimDark: uRimDark, lightDir: uLightDir, caustic: uCaustic } });
 }

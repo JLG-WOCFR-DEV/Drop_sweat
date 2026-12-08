@@ -28,6 +28,8 @@ scene.background = new THREE.Color(0x15181c);
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.02).texture;
 scene.environmentIntensity = 0.9;
+// rotation de l'environnement (degrés) : sort le plafonnier de la réflexion directe des caméras de référence
+scene.environmentRotation.set((qn('envx', 60) * Math.PI) / 180, (qn('envy', 45) * Math.PI) / 180, 0);
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(0.4, 0.8, 0.5);
 scene.add(sun);
@@ -58,6 +60,8 @@ let wet: ReturnType<typeof applyWetness> | null = null;
 let wetTex: THREE.DataTexture | null = null;
 let ts = buildScene(state.scene, { tilt: state.tilt });
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
+/** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
+const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0 };
 
 function objectGravity(): [number, number, number] {
   const q = new THREE.Quaternion().setFromEuler(ts.rotation).invert();
@@ -88,10 +92,13 @@ function rebuildSim() {
   live = createLiveSim(ts, proxy, params, state.wetRes);
   const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
   wetTex = texture;
-  if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime });
+  if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime, metersPerUV: ts.metersPerUV });
   else wet.setSource(source);
   wet.uniforms.dryTime.value = params.dryTime;
+  wet.uniforms.metersPerUV.value = ts.metersPerUV;
+  wet.uniforms.microDensity.value = qn('micro', MICRO[state.preset] ?? 0);
   field!.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
+  field!.material.dropUniforms.caustic.value = qn('caustic', 0.8);
 }
 
 function setCam(name: string) {
@@ -173,6 +180,9 @@ if (!shot) {
   fA.addBinding(wet!.uniforms.darken, 'value', { min: 0, max: 1, label: 'assombrissement' });
   fA.addBinding(wet!.uniforms.porosity, 'value', { min: 0, max: 1, label: 'porosité' });
   fA.addBinding(wet!.uniforms.filmHeight, 'value', { min: 0, max: 5, label: 'relief film' });
+  fA.addBinding(wet!.uniforms.microDensity, 'value', { min: 0, max: 1, label: 'micro-condensation' });
+  fA.addBinding(wet!.uniforms.regrowTime, 'value', { min: 0.5, max: 30, label: 'repousse (s)' });
+  fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
   const fD = pane.addFolder({ title: 'Diagnostic' });
   fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 7, label: '' });
 }
@@ -195,6 +205,9 @@ renderer.setAnimationLoop(() => {
   if (live && field && wet && wetTex) {
     const sim = live.sim;
     fillFromSim(sim, field, state.intensity);
+    // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant)
+    const ld = field.material.dropUniforms.lightDir.value;
+    ld.copy(sun.position).normalize().applyQuaternion(host!.quaternion.clone().invert());
     wet.uniforms.time.value = sim.tick * DT;
     wet.uniforms.intensity.value = Math.min(1, state.intensity * 1.5);
     const now = performance.now();

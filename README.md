@@ -12,6 +12,7 @@ pnpm dev        # Studio sur http://localhost:5177
 pnpm test       # tests unitaires (vitest)
 pnpm bench      # banc de mesure du solveur
 pnpm shots      # captures automatiques (Chrome + WebGPU) dans tools/shots/out
+pnpm golden     # régénère tools/golden/hashes.json (changement de comportement voulu seulement)
 ```
 
 Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`), `cam` (`front`, `close`, `side`, `under`),

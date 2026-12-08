@@ -5,7 +5,7 @@ import * as TSLTyped from 'three/tsl';
 const TSL: any = TSLTyped;
 const {
   Fn, uniform, float, vec2, vec3, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
-  materialColor, materialRoughness, normalView, positionView, faceDirection, hash, smoothstep, length, step,
+  materialColor, materialRoughness, materialClearcoat, materialClearcoatRoughness, normalView, positionView, faceDirection, hash, smoothstep, length, step,
 } = TSL;
 
 /**
@@ -46,10 +46,13 @@ export interface WetnessOptions {
   /** relief des traînées (unités de hauteur arbitraires du bump) */
   filmHeight?: number;
   dryTime?: number;
-  /** micro-condensation procédurale */
+  /** mètres par unité d'UV (métadonnées de l'atlas) : convertit les tailles physiques en UV */
+  metersPerUV?: number;
+  /** micro-condensation procédurale : part des cellules de 1 mm occupées (0 = désactivée) */
   microDensity?: number;
-  /** rayon des micro-gouttes en texels UV ×1000 (converti par texelDensity) */
-  microSize?: number;
+  /** rayon des micro-gouttes, mm (min, max) */
+  microRadius?: [number, number];
+  /** temps de repousse après le passage d'une goutte, s */
   regrowTime?: number;
 }
 
@@ -85,8 +88,12 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     porosity: uniform(opts.porosity ?? 0.5),
     wetRoughness: uniform(opts.wetRoughness ?? 0.08),
     filmHeight: uniform(opts.filmHeight ?? 1),
+    metersPerUV: uniform(opts.metersPerUV ?? 1),
     microDensity: uniform(opts.microDensity ?? 0),
-    microSize: uniform(opts.microSize ?? 1),
+    microRMin: uniform((opts.microRadius?.[0] ?? 0.1) * 1e-3),
+    microRMax: uniform((opts.microRadius?.[1] ?? 0.4) * 1e-3),
+    /** masque global de la micro-condensation (0..1) */
+    microMask: uniform(1),
     regrowTime: uniform(opts.regrowTime ?? 6),
   };
   (u.size as any).value = { x: source.width, y: source.height };
@@ -117,37 +124,54 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     const x1 = clamp(i0.x.add(1), 0, maxI.x).toInt(), y1 = clamp(i0.y.add(1), 0, maxI.y).toInt();
     const a = texelWet(x0, y0), b = texelWet(x1, y0), c = texelWet(x0, y1), d = texelWet(x1, y1);
     const w = mix(mix(a.x, b.x, f.x), mix(c.x, d.x, f.x), f.y);
+    // relief : poids quintiques (dérivée continue d'un texel à l'autre). Avec les poids linéaires, la pente de la
+    // hauteur est constante par texel et le reflet du relief apparaît en blocs.
+    const g = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10));
+    const wh = mix(mix(a.x, b.x, g.x), mix(c.x, d.x, g.x), g.y);
     const since = min(min(a.y, b.y), min(c.y, d.y));
-    return vec2(w.mul(u.intensity).mul(float(1).sub(u.dryness)), since);
+    const k = u.intensity.mul(float(1).sub(u.dryness));
+    return vec3(w.mul(k), since, wh.mul(k));
   });
 
   const ws = wetSample().toVar('dsWet');
   const wet = ws.x;
+  const wetH = ws.z;
 
   const baseColor = (mat.colorNode as any) ?? materialColor;
   const baseRough = (mat.roughnessNode as any) ?? materialRoughness;
   mat.colorNode = baseColor.mul(mix(float(1), u.darken, wet.mul(u.porosity)));
-  mat.roughnessNode = mix(baseRough, u.wetRoughness, wet);
-  mat.clearcoatNode = wet.mul(0.4);
-  mat.clearcoatRoughnessNode = float(0.05);
+  // le film d'eau ajoute un vernis lisse, sans effacer celui du matériau hôte
+  const baseCoat = (mat.clearcoatNode as any) ?? materialClearcoat;
+  const baseCoatRough = (mat.clearcoatRoughnessNode as any) ?? materialClearcoatRoughness;
+  mat.clearcoatNode = max(baseCoat, wet.mul(0.4));
+  mat.clearcoatRoughnessNode = mix(baseCoatRough, float(0.05), wet);
 
-  // micro-condensation : cellules hachées en espace UV
+  // micro-condensation (PLAN §5.3.4) : une goutte au plus par cellule de 1 mm, cellules hachées en espace UV.
+  // Rayon 0,1 à 0,4 mm ; présence = intensité × masque × saturate(sinceWet / regrowTime) : une goutte qui
+  // passe les efface, elles repoussent ensuite. Renvoie (hauteur en mètres, couverture 0..1).
+  const MICRO_CELL = 1e-3;
   const micro = Fn(() => {
-    const scale = u.size.x.mul(0.25).div(u.microSize);
-    const q = uvNode.mul(scale);
+    const q = uvNode.mul(u.metersPerUV.div(MICRO_CELL)); // en cellules de 1 mm
     const cell = floor(q);
-    const h = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)));
-    const h2 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(7.0));
-    const center = vec2(h, h2).mul(0.6).add(0.2);
-    const d = length(fract(q).sub(center));
-    const r = hash(cell.x.add(cell.y.mul(13.0)).add(3.3)).mul(0.25).add(0.1);
-    const present = step(h.mul(0.999), u.microDensity).mul(saturate(ws.y.div(u.regrowTime))).mul(u.intensity).mul(float(1).sub(u.dryness));
-    const dome = saturate(float(1).sub(d.div(r).mul(d.div(r))));
-    return dome.mul(present).mul(smoothstep(0, 0.05, dome));
+    const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)));
+    const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(7.0));
+    const h2 = hash(cell.x.mul(13.7).add(cell.y.mul(171.3)).add(3.3));
+    const h3 = hash(cell.x.mul(53.9).add(cell.y.mul(29.1)).add(11.0));
+    const rM = mix(u.microRMin, u.microRMax, h2.mul(h2)); // plus de petites que de grosses
+    const rC = rM.div(MICRO_CELL); // rayon en cellules (≤ 0,4)
+    const center = vec2(h0, h1).mul(float(1).sub(rC.mul(2))).add(rC);
+    const d = length(fract(q).sub(center)).div(rC);
+    const present = step(h3, u.microDensity)
+      .mul(saturate(ws.y.div(u.regrowTime))).mul(u.intensity).mul(float(1).sub(u.dryness)).mul(u.microMask);
+    const dome = saturate(float(1).sub(d.mul(d))).mul(present);
+    // calotte d'angle de contact ~60° : hauteur au centre ≈ 0,58 r
+    return vec2(dome.mul(rM).mul(0.58), smoothstep(0, 0.15, dome));
   });
+  const mc = micro().toVar('dsMicro');
+  mat.roughnessNode = mix(mix(baseRough, u.wetRoughness, wet), float(0.03), mc.y);
 
   const baseNormal = mat.normalNode;
-  const height = wet.mul(u.filmHeight).mul(0.002).add(micro().mul(0.004));
+  const height = wetH.mul(u.filmHeight).mul(0.002).add(mc.x);
   const perturbed = Fn(() => {
     const dH = vec2(height.dFdx(), height.dFdy());
     const vSigmaX = positionView.dFdx().normalize();

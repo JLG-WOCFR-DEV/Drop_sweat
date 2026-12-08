@@ -10,7 +10,7 @@ export const PRESETS: Record<string, Partial<DropParams>> = {
     dryTime: 8, wanderAmp: 0.35, wetAttract: 0.8,
   },
   condensation: {
-    mode: 'sweat', siteDensity: 40000, growthRate: 1.5e-10, siteDelayMin: 0.2, siteDelayMax: 2,
+    mode: 'sweat', siteDensity: 40000, growthRate: 3e-10, siteDelayMin: 0.2, siteDelayMax: 2,
     pinRadius: 1.9, contactAngle: 75, dryTime: 25, wanderAmp: 0.5, wetAttract: 1.0, evaporation: 2e-6,
   },
   lightRain: {

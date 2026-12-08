@@ -33,7 +33,7 @@ export function buildScene(name: string, opts: { tilt?: number } = {}): TestScen
       const { geometry, metersPerUV } = withAtlas(g);
       const tilt = ((opts.tilt ?? 75) * Math.PI) / 180; // angle avec l'horizontale
       return { name, geometry, metersPerUV, material: 'paint', rotation: new THREE.Euler(-(Math.PI / 2 - tilt), 0, 0), target: new THREE.Vector3(0, 0, 0),
-        cams: { front: [0, 0.05, 0.42], close: [0.02, 0.02, 0.14], side: [0.35, 0.05, 0.2] } };
+        cams: { front: [0, 0.17, 0.39], close: [0.02, 0.05, 0.13], side: [0.35, 0.05, 0.2] } };
     }
     case 'sphere': {
       const { geometry, metersPerUV } = withAtlas(new THREE.SphereGeometry(0.08, 128, 96));

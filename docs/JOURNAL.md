@@ -117,3 +117,33 @@ tenu pour 1 000 gouttes mobiles** : une goutte mobile coûte ≈ 2 µs par tick 
 capsule, voisinage de fusion à chaque tick), soit ≈ 2 ms pour 1 000 mobiles à elles seules. Le solveur sert au bake
 (étape 2) et à l'aperçu du Studio ; le lecteur de jeu n'exécute pas le solveur. Pistes si nécessaire : Worker dédié,
 lectures d'humidité mises en cache par triangle, WASM.
+
+## 2026-12-08 — Jalon 1.9 (réglage)
+
+- **Fausse caustique** (PLAN §5.2) : croissant émissif près du bord de la goutte, du côté opposé à la projection de
+  la lumière principale dans le plan du support, pondéré par l'éclairement (L·N). `dropUniforms.lightDir` est dans
+  l'espace local du champ de gouttes (le Studio le met à jour à chaque image) ; force 0,8 par défaut. `emissiveNode`
+  vérifié dans les sources r187 (`MeshStandardNodeMaterial.js`, `NodeMaterial.js`). Comparaison 0 / 2 regardée.
+- **Micro-condensation** (PLAN §5.3.4) refaite à l'échelle physique : cellules de 1 mm converties par `metersPerUV`
+  (métadonnée de l'atlas), rayon 0,1 à 0,4 mm (plus de petites que de grosses), hauteur de calotte ≈ 0,58 r, rugosité
+  0,03 sur les gouttelettes ; présence = densité × intensité × masque × saturate(sinceWet / regrowTime). Densité par
+  preset dans le Studio (aspect, pas paramètre du solveur) : sueur 0,12, condensation 0,6, autres 0.
+- **Bogue corrigé** : `applyWetness` remplaçait le vernis du matériau hôte par `wet × 0,4` (la peinture perdait son
+  vernis de 0,6 à sec). Maintenant `max(vernis hôte, wet × 0,4)` et rugosité du vernis mélangée vers 0,05.
+- Relief des traînées : hauteur interpolée avec des poids quintiques (pente continue entre texels) ; couleur et
+  rugosité gardent l'interpolation bilinéaire du plan (toujours 4 lectures).
+- **Constat sur les captures** : les rectangles blancs à bords francs dans les zones mouillées ne sont pas un défaut de
+  shader : ce sont les reflets des panneaux lumineux de `RoomEnvironment` dans le film d'eau (vérifié : ils se déplacent
+  quand on tourne l'environnement). Sur le plan, le plafonnier remplissait le centre de l'image : environnement tourné
+  par défaut de (60°, 45°) (`scene.environmentRotation`, pris en compte par `PMREMNode` en r187 ; paramètres d'URL
+  `envx`, `envy`) et caméra « front » du plan relevée. Un environnement HDR plus doux reste à envisager.
+- **Presets** : `condensation` ne fusionnait rien avant 40 s (croissance 1,5e-10) : brouillard figé sur toute une boucle
+  de 20 s. Croissance 3e-10 : accumulation jusqu'à ~20 s, premières coulures vers 25 s ; capturé à t = 30 s.
+- Captures `tools/shots/out/19_*` (liste `tools/shots/presets19.json`) : 5 presets × 3 scènes + 3 gros plans, regardées
+  (planche `sheet19.png`). Les presets se distinguent : sueur (rigoles fines et perles), condensation (gouttes denses
+  puis coulures), pluie légère (gouttes éparses), orage (rigoles nombreuses), visqueux (rigoles épaisses ramifiées).
+- **Hachages de référence** : `tools/golden/cases.ts` (5 cas, 2 400 ticks, graine 7 ; la condensation y a une
+  croissance de 8e-10 pour exercer fusions et coulures), `tools/golden/hashes.json`, test
+  `packages/core/test/golden.test.ts`, régénération `pnpm golden`. Deux générations successives identiques, et
+  identiques sous vitest.
+- Mesures du banc : voir l'entrée précédente.

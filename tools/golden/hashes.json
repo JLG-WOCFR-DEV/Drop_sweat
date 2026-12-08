@@ -1,0 +1,10 @@
+{
+  "ticks": 2400,
+  "hashes": {
+    "sphere-sweat": "0a3f3afa",
+    "sphere-condensation": "4796a51c",
+    "sphere-viscous": "fce411aa",
+    "wall-lightRain": "3dfa4e41",
+    "wall-storm": "0a686ee2"
+  }
+}
