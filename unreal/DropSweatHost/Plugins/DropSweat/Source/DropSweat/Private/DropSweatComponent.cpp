@@ -2,10 +2,12 @@
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/MeshComponent.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
 #include "DropSweatLog.h"
 #include "DropSweatMeshes.h"
+#include "Engine/SkinnedAsset.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialParameters.h"
@@ -167,6 +169,7 @@ bool UDropSweatComponent::EnsureEvaluator()
 	if (Evaluator && EvaluatedAsset.Get() == Asset) return true;
 	const FDropSweatFile& File = Asset->GetFile();
 	Evaluator = MakeUnique<FDropSweatEvaluator>(File);
+	SkinnedSurface.Reset(); // tient une référence sur la surface de repos
 	RestSurface = MakeUnique<FDropSweatProxySurface>(File);
 	EvaluatedAsset = Asset;
 	Frame.SetCapacity(FMath::Max(1024, FMath::CeilToInt32(File.Meta.MaxConcurrent * 1.25) + File.Arcs.Num()));
@@ -193,10 +196,62 @@ void UDropSweatComponent::Evaluate(float DeltaSeconds, bool bCollectImpacts)
 	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
 	const double T0 = FPlatformTime::Seconds();
 	const bool bImpacts = bCollectImpacts && bHasPrev;
-	Evaluator->Evaluate(LoopTime, Effective, *RestSurface, Frame, bImpacts ? &Prev : nullptr, Space);
+	Evaluator->Evaluate(LoopTime, Effective, CurrentSurface(), Frame, bImpacts ? &Prev : nullptr, Space);
 	StatEvalMs = (FPlatformTime::Seconds() - T0) * 1e3;
 	bHasPrev = true;
 	OnEvaluated.Broadcast(Frame);
+}
+
+const IDropSweatSurface& UDropSweatComponent::CurrentSurface()
+{
+	bSkinnedFrame = false;
+	USkinnedMeshComponent* Skinned = Cast<USkinnedMeshComponent>(GetTargetMeshComponent());
+	if (!Skinned || !Binding || !Binding->IsSkinned() || Binding->ProxyBones.Num() != RestSurface->GetPositions().Num()) return *RestSurface;
+	const USkinnedAsset* Mesh = Skinned->GetSkinnedAsset();
+	// pose propre du composant (un composant qui suit la pose d'un autre, LeaderPoseComponent, n'est pas pris en
+	// charge : il reste au repos)
+	const TArray<FTransform>& Pose = Skinned->GetComponentSpaceTransforms();
+	if (!Mesh) return *RestSurface;
+	const TArray<FMatrix44f>& RefInv = Mesh->GetRefBasesInvMatrix();
+	const int32 NumBones = Binding->SkinBoneCount;
+	if (RefInv.Num() != NumBones || Pose.Num() < NumBones)
+	{
+		static bool bWarned = false;
+		if (!bWarned)
+		{
+			bWarned = true;
+			UE_LOG(LogDropSweat, Warning, TEXT("%s : squelette différent de celui de la liaison (%d os liés, %d os de référence, pose de %d os) : gouttes au repos"),
+				*GetPathName(), NumBones, RefInv.Num(), Pose.Num());
+		}
+		return *RestSurface;
+	}
+	if (!SkinnedSurface || SkinnedBinding.Get() != Binding)
+	{
+		SkinnedSurface = MakeUnique<FDropSweatSkinnedSurface>(*RestSurface, Binding->GetSpace(), Binding->ProxyBones, Binding->ProxyWeights);
+		SkinnedBinding = Binding;
+	}
+	// palette d'Unreal (vecteurs lignes) : d'abord l'inverse de la pose de référence, puis la pose courante
+	Palette.SetNumUninitialized(NumBones);
+	for (int32 B = 0; B < NumBones; ++B) Palette[B] = FMatrix(RefInv[B]) * Pose[B].ToMatrixWithScale();
+	SkinnedSurface->BeginFrame(Palette);
+	bSkinnedFrame = true;
+	return *SkinnedSurface;
+}
+
+double UDropSweatComponent::MeasureSkeletonLag()
+{
+	if (!bSkinnedFrame || !Evaluator || Frame.Num == 0) return 0;
+	const double Effective = FMath::Clamp(double(Intensity) * (1.0 - FMath::Clamp(double(Dryness), 0.0, 1.0)), 0.0, 1.0);
+	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
+	FDropSweatFrame Now;
+	Now.SetCapacity(Frame.Capacity());
+	Evaluator->Evaluate(LoopTime, Effective, CurrentSurface(), Now, nullptr, Space);
+	double Max = 0;
+	for (int32 I = 0; I < FMath::Min(Now.Num, Frame.Num); ++I)
+	{
+		Max = FMath::Max(Max, FVector3d::Dist(ToD(Now.PosRadius[I]), ToD(Frame.PosRadius[I])));
+	}
+	return Now.Num == Frame.Num ? Max : TNumericLimits<double>::Max();
 }
 
 void UDropSweatComponent::EnsureRenderComponents()

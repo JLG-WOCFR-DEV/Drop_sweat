@@ -19,3 +19,5 @@ examples/minimal/public/*.dsweat
 unreal/DropSweatHost/Content/DropSweatDemo/
 # environnement des captures UE (node tools/envmap/dump.mjs)
 tools/envmap/room.hdr
+# personnage squelettique de démonstration (pnpm character)
+tools/character/out/

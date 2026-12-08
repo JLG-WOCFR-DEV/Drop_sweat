@@ -30,6 +30,40 @@ Tout est généré par le commandlet (`unreal/build.ps1 -Content`), rien n'est f
    lui-même les instances dynamiques des emplacements qui exposent `DropSweat_LoopTime`, et pilote leurs paramètres
    (`bDriveHostMaterials`).
 
+## Maillage squelettique
+
+La liaison d'un `USkeletalMesh` stocke, pour chaque sommet du proxy, les quatre os les plus lourds et leurs poids.
+Ils sont lus dans le **tampon de rendu du LOD 0**, c'est-à-dire avec les poids quantifiés que le moteur utilise
+(8 bits par défaut). Les poids flottants de la description du maillage décaleraient les gouttes de la surface
+affichée : 0,3 mm mesuré sur une pose marquée. Ils ne servent qu'en repli.
+
+Le composant fait lui-même le skinning des seuls sommets utilisés par les gouttes visibles. Il part des
+transformations `GetComponentSpaceTransforms()` du composant cible et des inverses de la pose de référence, avec un
+cache par image. Il ne lit aucun tampon de rendu : pas d'option *Allow CPU Access*, et ça marche en build cuisiné.
+Il se met à jour après l'animation de la cible (groupe `TG_PostUpdateWork` et prérequis de tick sur le maillage),
+donc les gouttes n'ont pas une image de retard.
+
+- Écart au skinning du moteur (`DropSweat.Skinning.Engine`) : 1e-4 mm.
+- Limites de la v1 :
+  - morph targets ignorés ;
+  - un composant qui suit la pose d'un autre (`LeaderPoseComponent`) n'est pas pris en charge (gouttes au repos) ;
+  - les sommets à plus de quatre influences sont tronqués aux quatre plus lourdes, renormalisées.
+- Import d'un glTF skinné par Interchange : le pipeline par défaut en fait un maillage statique. Le commandlet force
+  `ForceAllMeshAsType = IFMT_SkeletalMesh` et coupe la création du physics asset, qui échoue en commandlet faute
+  de rendu squelettique.
+
+## Démonstration
+
+`unreal/build.ps1 -Content` génère `/Game/DropSweatDemo` :
+
+- le rebord sous l'orage (`ledge.glb`, `ledge-storm.dsweat`) ;
+- le personnage en sueur : `pnpm character` produit `tools/character/out/character.glb`, capsule à trois os
+  balancée en boucle, et `character-sweat.dsweat`, sueur de 60 s ;
+- la carte `L_DropSweat_Demo`, qui réunit les deux supports avec leur composant.
+
+`unreal/build.ps1 -Shots [-Scene character|map]` capture ces scènes en jeu. Pour le personnage et la carte, le
+journal donne aussi le retard des gouttes au squelette, mesuré après les ticks d'acteurs.
+
 ## Insérer `MF_DropSweat_Wetness` dans un matériau existant
 
 1. Ouvrir le matériau du support et poser un nœud *Material Function Call* sur `MF_DropSweat_Wetness`.

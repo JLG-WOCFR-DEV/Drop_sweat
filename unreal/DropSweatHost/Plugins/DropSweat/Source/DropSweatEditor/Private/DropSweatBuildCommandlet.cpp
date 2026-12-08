@@ -7,10 +7,29 @@
 #include "DropSweatBinding.h"
 #include "DropSweatBindingBuilder.h"
 #include "DropSweatContentBuilder.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/SkeletalMeshActor.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Components/LightComponent.h"
+#include "DropSweatComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/SkyLight.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/TextureCube.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerStart.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "FileHelpers.h"
 #include "IAssetTools.h"
+#include "InterchangeGenericAnimationPipeline.h"
+#include "InterchangeGenericAssetsPipeline.h"
+#include "InterchangeGenericAssetsPipelineSharedSettings.h"
+#include "InterchangeGenericMeshPipeline.h"
+#include "InterchangeManager.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/PackageName.h"
@@ -29,9 +48,22 @@ namespace
 	}
 
 	/** Importe un fichier par les fabriques de l'éditeur (glTF par Interchange, .dsweat par UDropSweatAssetFactory). */
-	TArray<UObject*> Import(const FString& File, const FString& Dest, const FString& Name)
+	TArray<UObject*> Import(const FString& File, const FString& Dest, const FString& Name, bool bSkeletal = false)
 	{
 		UAssetImportTask* Task = NewObject<UAssetImportTask>();
+		if (bSkeletal)
+		{
+			// Le pipeline par défaut importe un glTF skinné en maillage statique ; la création du physics asset
+			// passe par un rendu de maillage squelettique absent en commandlet (assertion SkeletalRenderGPUSkin).
+			UInterchangeGenericAssetsPipeline* Pipeline = NewObject<UInterchangeGenericAssetsPipeline>(Task);
+			Pipeline->CommonMeshesProperties->ForceAllMeshAsType = EInterchangeForceMeshType::IFMT_SkeletalMesh;
+			Pipeline->CommonMeshesProperties->bRecomputeNormals = false;
+			Pipeline->MeshPipeline->bCreatePhysicsAsset = false;
+			Pipeline->AnimationPipeline->bImportAnimations = true;
+			UInterchangePipelineStackOverride* Override = NewObject<UInterchangePipelineStackOverride>(Task);
+			Override->AddPipeline(Pipeline);
+			Task->Options = Override;
+		}
 		Task->Filename = File;
 		Task->DestinationPath = Dest;
 		Task->DestinationName = Name;
@@ -66,6 +98,144 @@ namespace
 		const bool bSaved = UPackage::SavePackage(Package, Asset, *File, Args);
 		if (!bSaved) UE_LOG(LogDropSweatBuild, Error, TEXT("enregistrement de %s dans %s : échec"), *Asset->GetPathName(), *File);
 		return bSaved;
+	}
+
+	/** Liaison (créée ou reprise) d'un asset .dsweat à un maillage, enregistrée avec l'asset. Renvoie le nombre d'erreurs. */
+	int32 BindAndSave(UDropSweatAsset* Asset, UObject* Mesh, const FString& BindingPackage)
+	{
+		const FString Name = FPackageName::GetShortName(BindingPackage);
+		UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, *(BindingPackage + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (!Binding)
+		{
+			Binding = NewObject<UDropSweatBinding>(CreatePackage(*BindingPackage), *Name, RF_Public | RF_Standalone);
+			FAssetRegistryModule::AssetCreated(Binding);
+		}
+		FString Error;
+		FDropSweatSpaceMatch Match;
+		if (!DropSweatBindingBuilder::Build(Asset, Mesh, Binding, Error, &Match))
+		{
+			UE_LOG(LogDropSweatBuild, Error, TEXT("liaison %s : %s"), *Name, *Error);
+			return 1;
+		}
+		UE_LOG(LogDropSweatBuild, Display, TEXT("liaison %s : axes (%d, %d, %d), signes (%g, %g, %g), échelle %g ; résidu max %.4f cm, moyen %.4f cm ; écart d'UV %.3g ; %d candidats ex aequo ; %d os (poids du rendu sur %d sommets, de la description sur %d)"),
+			*Name, Binding->AxisMap.X, Binding->AxisMap.Y, Binding->AxisMap.Z, Binding->SignMap.X, Binding->SignMap.Y, Binding->SignMap.Z, Binding->Scale,
+			Binding->MaxResidualCm, Binding->MeanResidualCm, Match.UVMismatch, Match.Ties, Binding->SkinBoneCount, Match.RenderWeights, Match.DescriptionWeights);
+		return (SaveAsset(Binding) ? 0 : 1) + (SaveAsset(Asset) ? 0 : 1);
+	}
+
+	/** Instance du matériau hôte d'exemple à la couleur de peau du personnage (tools/character : 0xc08a6c en sRGB). */
+	UMaterialInstanceConstant* BuildSkinMaterial(const FString& PackagePath)
+	{
+		UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
+		if (!Host) return nullptr;
+		const FString Name = FPackageName::GetShortName(PackagePath);
+		UMaterialInstanceConstant* MI = LoadObject<UMaterialInstanceConstant>(nullptr, *(PackagePath + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (!MI)
+		{
+			MI = NewObject<UMaterialInstanceConstant>(CreatePackage(*PackagePath), *Name, RF_Public | RF_Standalone);
+			FAssetRegistryModule::AssetCreated(MI);
+		}
+		MI->SetParentEditorOnly(Host);
+		MI->SetVectorParameterValueEditorOnly(FMaterialParameterInfo(TEXT("HostColor")), FLinearColor::FromSRGBColor(FColor(0xc0, 0x8a, 0x6c)));
+		MI->PostEditChange();
+		return SaveAsset(MI) ? MI : nullptr;
+	}
+
+	UDropSweatComponent* AddDrops(AActor* Actor, UDropSweatBinding* Binding, const FVector& LightDir)
+	{
+		UDropSweatComponent* Drops = NewObject<UDropSweatComponent>(Actor, TEXT("DropSweat"), RF_Transactional);
+		Drops->Asset = Binding->Asset;
+		Drops->Binding = Binding;
+		Drops->LightDirection = LightDir;
+		// non enregistré : le composant est enregistré au chargement de la carte (ses maillages d'instances sont transitoires)
+		Drops->SetupAttachment(Actor->GetRootComponent());
+		Actor->AddInstanceComponent(Drops);
+		return Drops;
+	}
+
+	/**
+	 * Carte de démonstration (PLAN §8.5) : le rebord sous l'orage et le personnage en sueur, chacun avec son composant
+	 * DropSweat, éclairés comme les captures (soleil de l'exemple, RoomEnvironment). Renvoie le nombre d'erreurs.
+	 */
+	int32 BuildDemoMap(const FString& MapPath, UDropSweatBinding* LedgeBinding, UDropSweatBinding* CharBinding, UAnimSequence* Anim, UMaterialInterface* Skin)
+	{
+		UStaticMesh* Ledge = LedgeBinding ? Cast<UStaticMesh>(LedgeBinding->Mesh.LoadSynchronous()) : nullptr;
+		USkeletalMesh* Body = CharBinding ? Cast<USkeletalMesh>(CharBinding->Mesh.LoadSynchronous()) : nullptr;
+		if (!Ledge)
+		{
+			UE_LOG(LogDropSweatBuild, Error, TEXT("carte %s : liaison du rebord absente"), *MapPath);
+			return 1;
+		}
+		// paquet neuf en mémoire (jamais chargé depuis le disque : la carte précédente est remplacée à l'enregistrement)
+		UPackage* Package = CreatePackage(*MapPath);
+		Package->MarkAsFullyLoaded();
+		UWorld* World = UWorld::CreateWorld(EWorldType::Editor, false, FName(*FPackageName::GetShortName(MapPath)), Package);
+		World->SetFlags(RF_Public | RF_Standalone);
+		UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
+		const FDropSweatSpace Space = LedgeBinding->GetSpace();
+		const FVector Sun = Space.Point(0.4, 0.8, 0.5).GetSafeNormal();
+
+		AStaticMeshActor* LedgeActor = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+		LedgeActor->SetActorLabel(TEXT("Ledge"));
+		LedgeActor->SetMobility(EComponentMobility::Movable);
+		LedgeActor->GetStaticMeshComponent()->SetStaticMesh(Ledge);
+		if (Host) LedgeActor->GetStaticMeshComponent()->SetMaterial(0, Host);
+		AddDrops(LedgeActor, LedgeBinding, Sun);
+		const FBox LedgeBox = Ledge->GetBoundingBox();
+
+		FVector Focus = LedgeBox.GetCenter();
+		if (Body && Anim)
+		{
+			// à côté du rebord, posé au même niveau, animation en boucle
+			const FVector At(LedgeBox.Max.X + 50.0, 0.0, LedgeBox.Min.Z);
+			ASkeletalMeshActor* CharActor = World->SpawnActor<ASkeletalMeshActor>(At, FRotator::ZeroRotator);
+			CharActor->SetActorLabel(TEXT("Character"));
+			// composant désenregistré : en commandlet, la scène n'a pas de rendu squelettique (assertion de
+			// SkeletalRenderGPUSkin) ; seules les données sont enregistrées, la carte les enregistre au chargement
+			USkeletalMeshComponent* SK = CharActor->GetSkeletalMeshComponent();
+			SK->UnregisterComponent();
+			SK->SetSkeletalMeshAsset(Body);
+			SK->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+			SK->AnimationData.AnimToPlay = Anim;
+			SK->AnimationData.bSavedLooping = true;
+			SK->AnimationData.bSavedPlaying = true;
+			if (Skin) SK->SetMaterial(0, Skin);
+			AddDrops(CharActor, CharBinding, Sun);
+			Focus = (Focus + At + FVector(0, 0, 37)) * 0.5;
+		}
+
+		// sol sous les deux supports (les gouttes qui tombent du personnage y disparaissent au lieu de filer dans le vide)
+		if (UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+		{
+			AStaticMeshActor* Floor = World->SpawnActor<AStaticMeshActor>(FVector(Focus.X, Focus.Y, LedgeBox.Min.Z - 0.1), FRotator::ZeroRotator);
+			Floor->SetActorLabel(TEXT("Floor"));
+			Floor->GetStaticMeshComponent()->SetStaticMesh(Plane);
+			Floor->SetActorScale3D(FVector(6.0, 6.0, 1.0));
+		}
+
+		ADirectionalLight* SunActor = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 300), (-Sun).Rotation());
+		SunActor->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+		SunActor->GetLightComponent()->SetIntensity(2.2f);
+		ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 300), FRotator::ZeroRotator);
+		USkyLightComponent* SkyC = Sky->GetLightComponent();
+		SkyC->SetMobility(EComponentMobility::Movable);
+		SkyC->SourceType = SLS_SpecifiedCubemap;
+		SkyC->Cubemap = LoadObject<UTextureCube>(nullptr, TEXT("/Game/DropSweatDemo/T_RoomEnvironment.T_RoomEnvironment"), nullptr, LOAD_NoWarn);
+		SkyC->bLowerHemisphereIsBlack = false;
+		SkyC->Intensity = 0.9f;
+		const FVector Eye = Focus + FVector(-30.0, 170.0, 40.0);
+		World->SpawnActor<APlayerStart>(Eye, (Focus - Eye).Rotation());
+
+		const FString File = FPackageName::LongPackageNameToFilename(MapPath, FPackageName::GetMapPackageExtension());
+		ResetLoadersForSave(Package, *File);
+		FSavePackageArgs Args;
+		Args.TopLevelFlags = RF_Standalone;
+		const bool bSaved = UPackage::SavePackage(Package, World, *File, Args);
+		if (bSaved) FAssetRegistryModule::AssetCreated(World);
+		UE_LOG(LogDropSweatBuild, Display, TEXT("carte %s : %s (rebord%s)"), *MapPath, bSaved ? TEXT("enregistrée") : TEXT("ÉCHEC"),
+			Body && Anim ? TEXT(", personnage") : TEXT(" seul"));
+		World->DestroyWorld(false);
+		return bSaved ? 0 : 1;
 	}
 }
 
@@ -170,25 +340,49 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		Asset->NumTracks, Asset->NumArcs, Asset->WetTexture ? *FString::Printf(TEXT("%dx%d"), int32(Asset->WetTexture->Source.GetSizeX()), int32(Asset->WetTexture->Source.GetSizeY())) : TEXT("aucune"));
 	if (Asset->WetTexture) Errors += SaveAsset(Asset->WetTexture) ? 0 : 1;
 
-	const FString BindingPackage = Dest / TEXT("DSB_LedgeStorm");
-	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, *(BindingPackage + TEXT(".DSB_LedgeStorm")), nullptr, LOAD_NoWarn | LOAD_Quiet);
-	if (!Binding)
+	Errors += BindAndSave(Asset, Mesh, Dest / TEXT("DSB_LedgeStorm"));
+
+	// ---------------------------------------------------------------- personnage squelettique (jalon 3.6)
+	const FString CharGlb = RepoPath(TEXT("tools/character/out/character.glb"));
+	const FString CharDsweat = RepoPath(TEXT("tools/character/out/character-sweat.dsweat"));
+	UDropSweatBinding* CharBinding = nullptr;
+	UAnimSequence* CharAnim = nullptr;
+	UMaterialInterface* Skin = nullptr;
+	if (!FPaths::FileExists(CharGlb) || !FPaths::FileExists(CharDsweat))
 	{
-		Binding = NewObject<UDropSweatBinding>(CreatePackage(*BindingPackage), TEXT("DSB_LedgeStorm"), RF_Public | RF_Standalone);
-		FAssetRegistryModule::AssetCreated(Binding);
+		UE_LOG(LogDropSweatBuild, Warning, TEXT("personnage absent (%s) : lancer « pnpm character »"), *CharGlb);
 	}
-	FString Error;
-	FDropSweatSpaceMatch Match;
-	if (!DropSweatBindingBuilder::Build(Asset, Mesh, Binding, Error, &Match))
+	else
 	{
-		UE_LOG(LogDropSweatBuild, Error, TEXT("liaison : %s"), *Error);
-		return 1;
+		const FString CharDest = Dest / TEXT("Character");
+		const TArray<UObject*> CharObjects = Import(CharGlb, CharDest, TEXT("SK_Character"), true);
+		USkeletalMesh* Skel = FindFirst<USkeletalMesh>(CharObjects);
+		UAnimSequence* Anim = FindFirst<UAnimSequence>(CharObjects);
+		// réimport : Interchange ne renvoie que le maillage, l'animation déjà présente est mise à jour sur place
+		if (!Anim) Anim = LoadObject<UAnimSequence>(nullptr, *(CharDest / TEXT("SK_Character_Anim.SK_Character_Anim")), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		for (UObject* O : CharObjects) UE_LOG(LogDropSweatBuild, Display, TEXT("  importé : %s (%s)"), *O->GetPathName(), *O->GetClass()->GetName());
+		UDropSweatAsset* CharAsset = FindFirst<UDropSweatAsset>(Import(CharDsweat, CharDest, TEXT("DS_CharacterSweat")));
+		if (!Skel || !Anim || !CharAsset || !CharAsset->IsValidFile())
+		{
+			UE_LOG(LogDropSweatBuild, Error, TEXT("personnage : maillage %s, animation %s, boucle %s"), *GetPathNameSafe(Skel), *GetPathNameSafe(Anim), *GetPathNameSafe(CharAsset));
+			++Errors;
+		}
+		else
+		{
+			UE_LOG(LogDropSweatBuild, Display, TEXT("personnage : %s (%d os), animation %s (%.2f s), boucle %.1f s, %d pistes"), *Skel->GetPathName(),
+				Skel->GetRefSkeleton().GetRawBoneNum(), *Anim->GetPathName(), Anim->GetPlayLength(), CharAsset->LoopDuration, CharAsset->NumTracks);
+			if (CharAsset->WetTexture) Errors += SaveAsset(CharAsset->WetTexture) ? 0 : 1;
+			Errors += BindAndSave(CharAsset, Skel, CharDest / TEXT("DSB_Character"));
+			CharBinding = LoadObject<UDropSweatBinding>(nullptr, *(CharDest / TEXT("DSB_Character.DSB_Character")));
+			CharAnim = Anim;
+			Skin = BuildSkinMaterial(CharDest / TEXT("MI_DropSweat_Skin"));
+			if (!Skin) ++Errors;
+		}
 	}
-	UE_LOG(LogDropSweatBuild, Display, TEXT("liaison : axes (%d, %d, %d), signes (%g, %g, %g), échelle %g ; résidu max %.4f cm, moyen %.4f cm ; écart d'UV %.3g ; %d candidats ex aequo"),
-		Binding->AxisMap.X, Binding->AxisMap.Y, Binding->AxisMap.Z, Binding->SignMap.X, Binding->SignMap.Y, Binding->SignMap.Z, Binding->Scale,
-		Binding->MaxResidualCm, Binding->MeanResidualCm, Match.UVMismatch, Match.Ties);
-	Errors += SaveAsset(Binding) ? 0 : 1;
-	Errors += SaveAsset(Asset) ? 0 : 1;
+
+	// ---------------------------------------------------------------- carte de démonstration
+	Errors += BuildDemoMap(Dest / TEXT("L_DropSweat_Demo"), LoadObject<UDropSweatBinding>(nullptr, *(Dest / TEXT("DSB_LedgeStorm.DSB_LedgeStorm"))),
+		CharBinding, CharAnim, Skin);
 
 	UE_LOG(LogDropSweatBuild, Display, TEXT("DropSweatBuild : %s"), Errors ? TEXT("ÉCHEC d'enregistrement") : TEXT("terminé"));
 	return Errors ? 1 : 0;

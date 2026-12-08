@@ -107,6 +107,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "DropSweat")
 	UMeshComponent* GetTargetMeshComponent() const;
 
+	/** vrai si la dernière évaluation a suivi la pose d'un maillage squelettique */
+	bool IsFollowingSkeleton() const { return bSkinnedFrame; }
+
+	/**
+	 * Écart maximal (cm) entre les gouttes de la trame courante et les mêmes gouttes réévaluées sur la pose actuelle
+	 * du squelette : nul si l'évaluation a bien eu lieu après la mise à jour de la pose de l'image (aucun retard).
+	 */
+	double MeasureSkeletonLag();
+
 	/** dernière mesure : instances, durée de l'évaluation et de la mise à jour des instances (ms) */
 	int32 GetStatInstances() const { return Frame.Num; }
 	double GetStatEvalMs() const { return StatEvalMs; }
@@ -127,6 +136,12 @@ private:
 	FDropSweatFrame Frame;
 	TUniquePtr<FDropSweatEvaluator> Evaluator;
 	TUniquePtr<FDropSweatProxySurface> RestSurface;
+	TUniquePtr<FDropSweatSkinnedSurface> SkinnedSurface;
+	TWeakObjectPtr<const UDropSweatBinding> SkinnedBinding;
+	TArray<FMatrix> Palette;
+	bool bSkinnedFrame = false;
+	/** surface de la pose courante : skinnée si la cible est un maillage squelettique lié, sinon le repos */
+	const IDropSweatSurface& CurrentSurface();
 	TWeakObjectPtr<const UDropSweatAsset> EvaluatedAsset;
 	double PrevLoopSeconds = 0;
 	bool bHasPrev = false;

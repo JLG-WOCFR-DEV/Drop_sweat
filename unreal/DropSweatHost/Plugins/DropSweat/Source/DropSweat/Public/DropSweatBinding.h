@@ -46,6 +46,20 @@ public:
 	UPROPERTY()
 	TArray<int32> ProxyToMeshVertex;
 
+	/** maillage squelettique : jusqu'à 4 os par sommet du proxy (indices du squelette de référence du maillage) */
+	UPROPERTY()
+	TArray<FIntVector4> ProxyBones;
+
+	/** poids associés, normalisés (somme 1) */
+	UPROPERTY()
+	TArray<FVector4f> ProxyWeights;
+
+	/** nombre d'os du squelette de référence au moment de la liaison (0 pour un maillage statique) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Squelette")
+	int32 SkinBoneCount = 0;
+
+	bool IsSkinned() const { return SkinBoneCount > 0 && ProxyBones.Num() == ProxyWeights.Num() && ProxyBones.Num() > 0; }
+
 	FDropSweatSpace GetSpace() const
 	{
 		FDropSweatSpace S;

@@ -1,5 +1,5 @@
 # Commandes du plugin DropSweat (PLAN §8.6).
-#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots]
+#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map]]
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
 # -NoHotReloadFromIDE (sinon « Unable to build while Live Coding is active »).
 param(
@@ -8,6 +8,7 @@ param(
     [switch]$Test,
     [switch]$Shots,
     [string]$Filter = 'DropSweat',
+    [ValidateSet('ledge', 'character', 'map')] [string]$Scene = 'ledge',
     [string]$Engine = 'C:\Program Files\Epic Games\UE_5.9\Engine'
 )
 $ErrorActionPreference = 'Stop'
@@ -58,12 +59,16 @@ if ($Test) {
 }
 if ($Shots) {
     # captures de comparaison avec l'exemple Three.js (tools/shots/out/ex26) : rebord sous l'orage à 7,3 et 15,9 s,
-    # puis en lecture 1 s après 7,3 s (ue-anim.png : traînées TSR)
-    $out = Join-Path (Split-Path -Parent $root) 'tools\shots\out\ue35'
+    # puis en lecture 1 s après 7,3 s (ue-anim.png : traînées TSR). -Scene character (jalon 3.6) : personnage en
+    # sueur à 20 et 45 s, pose figée, puis en lecture (tools/shots/out/ue36 ; retard au squelette dans le journal)
+    $out = Join-Path (Split-Path -Parent $root) $(if ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
     New-Item -ItemType Directory -Force $out | Out-Null
-    $shotArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatShotMode', '-game', '-windowed',
-        '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", '-DropSweatAnim', '-unattended', '-nosplash', '-log=DropSweatShot.log')
+    $logName = "DropSweatShot-$Scene.log"
+    # -Scene map : carte de démonstration générée par -Content, ouverte telle quelle
+    $map = $(if ($Scene -eq 'map') { '/Game/DropSweatDemo/L_DropSweat_Demo' } else { '/Engine/Maps/Entry' })
+    $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-windowed',
+        '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", "-DropSweatScene=$Scene", '-DropSweatAnim', '-unattended', '-nosplash', "-log=$logName")
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $shotArgs -PassThru -Wait
-    Select-String -Path (Join-Path $root 'DropSweatHost\Saved\Logs\DropSweatShot.log') -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
+    Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
     if ($p.ExitCode -ne 0) { throw "captures : code $($p.ExitCode)" }
 }

@@ -806,3 +806,82 @@ de référence à régénérer.
     UE 5.9 par défaut).
   - **Reportés** : la carte `L_DropSweat_Demo` au jalon 3.6 (elle demande le personnage squelettique), les
     recettes Niagara du README au jalon 3.7.
+
+## 2026-12-08 — Jalon 3.6 (squelettique)
+
+- **Personnage de démonstration** (`pnpm character`, `tools/character/make.ts`, sorties dans
+  `tools/character/out`, ignoré par git) :
+  - capsule de 0,74 m (rayon 0,12 m), 48 secteurs ;
+  - UV isotropes (`metersPerUV` exact) ;
+  - trois os (racine, dos, poitrine) avec des poids en smoothstep ;
+  - animation « sway » de 2 s en boucle ;
+  - couleur de peau 0xc08a6c ;
+  - bake de sueur de 60 s : 24 Mo, 32 372 pistes, environ 3 000 gouttes à l'écran.
+  - **Écart de paramètres** : le preset `sweat` tel quel sature `maxDrops` (8 192) sur cette capsule et donne
+    39 Mo. La démonstration prend `maxDrops` 3 000 et `siteDensity` 4 000 ; le preset est inchangé.
+- **Import** : le pipeline Interchange par défaut fait d'un glTF skinné un maillage statique. La création du
+  physics asset échoue en commandlet (assertion `SkeletalRenderGPUSkin.cpp:673`, la scène n'a pas de rendu
+  squelettique). `Import(…, bSkeletal)` passe donc un `UInterchangePipelineStackOverride` contenant un
+  `UInterchangeGenericAssetsPipeline` réglé ainsi :
+  - `ForceAllMeshAsType = IFMT_SkeletalMesh` ;
+  - `bRecomputeNormals = false` ;
+  - `bCreatePhysicsAsset = false`.
+  - Le motif vient de `UnrealCanvasBridgeTools.cpp` ; la prise en compte de `Task->Options` a été vérifiée dans
+    `AssetTools.cpp:3987`.
+  - Au réimport, Interchange ne renvoie que le maillage : l'animation est reprise par son chemin.
+- **Liaison** : la conversion de repère est trouvée comme pour un statique (résidu 0, écart d'UV 0, trois os).
+  Chaque sommet du proxy recopie les quatre os les plus lourds du sommet Unreal le plus proche.
+  - **Écart corrigé en cours de jalon.** Les poids venaient d'abord de la description du maillage (flottants).
+    Le test contre le moteur donnait 0,287 mm, au-delà de la tolérance de 0,1 mm du PLAN : le tampon de rendu
+    quantifie les poids sur 8 bits. Ils sont maintenant lus dans le tampon de rendu du LOD 0, via `BoneMap` de la
+    section, sans renormalisation, comme `GetTypedSkinnedVertexPosition`. L'écart tombe à 9,5e-5 mm. Les poids de
+    la description ne servent qu'en repli ; le journal du commandlet compte les sommets de chaque source.
+- **Skinning interne** (`FDropSweatSkinnedSurface`, module `DropSweat`) :
+  - Palette au sens d'Unreal (vecteurs lignes) : `RefBasesInvMatrix[b] × ComponentSpaceTransforms[b]`.
+  - Les sommets du proxy sont convertis dans le repère Unreal, skinnés, puis ramenés dans le repère du fichier
+    pour l'évaluateur, qui reste inchangé.
+  - Calcul paresseux par sommet, avec un cache invalidé à chaque image.
+  - Aucune lecture des tampons de rendu à l'exécution.
+  - Si le squelette diffère de celui de la liaison, ou si le composant suit un `LeaderPoseComponent`, les gouttes
+    restent au repos (avertissement unique).
+- **Tests** (8 tests d'automatisation verts) :
+  - `DropSweat.Skinning.Surface` : transformation rigide à un os (position à 2e-6 cm, normale à 7e-8, rayon
+    inchangé, 1 469 gouttes) ; palette identité ; mélange de deux os (T/2) ; os absent ; cache.
+  - `DropSweat.Skinning.Engine` : skinning du personnage dans une pose fléchie (sommets déplacés jusqu'à 55 cm)
+    contre `USkinnedMeshComponent::ComputeSkinnedPositions`, mêmes matrices que `GetSkinnedVertexPosition`,
+    sans monde. Résultat : 9,5e-5 mm.
+- **Sans retard** (critère du jalon). Le composant tique en `TG_PostUpdateWork` avec un prérequis sur le tick du
+  maillage. Le mode de capture vérifie le résultat après tous les ticks d'acteurs
+  (`FWorldDelegates::OnWorldPostActorTick`) : il réévalue la trame sur la pose finale de l'image
+  (`MeasureSkeletonLag`).
+  - Scène personnage : **retard 0 cm** sur 277 images, alors que le sommet de la tête bouge jusqu'à 1,6 cm par
+    image à 60 i/s.
+  - Carte : 0 cm sur 92 images.
+- **Carte `L_DropSweat_Demo`** (PLAN §8.5), générée par le commandlet dans `/Game/DropSweatDemo` :
+  - le rebord et le personnage, chacun avec son composant ;
+  - un sol (`/Engine/BasicShapes/Plane`) ;
+  - le soleil de l'exemple, la lumière du ciel `T_RoomEnvironment`, un PlayerStart ;
+  - `MI_DropSweat_Skin` (instance du matériau hôte d'exemple à la couleur de peau).
+  - En commandlet, les composants ne sont pas enregistrés : pas de rendu squelettique (même assertion qu'à
+    l'import), et les ISM sont transitoires de toute façon. La carte les enregistre au chargement.
+  - Le paquet de carte est recréé en mémoire (`MarkAsFullyLoaded`). Le recharger depuis le disque provoquait une
+    collision de `WorldSettings`.
+- **Captures** (`tools/shots/out/ue36`) : `build.ps1 -Shots -Scene character|map`.
+  - `ue-char-a` et `ue-char-b` : pose figée à 0,5 s, aux instants 20 et 45 s.
+  - `ue-char-anim` : en lecture.
+  - `ue-map-anim` : la carte vue du PlayerStart.
+  - Constats :
+    - Les gouttes restent posées sur la surface pliée : perles sur la silhouette, gouttes pendantes sous la
+      capsule.
+    - Les traînées et la carte d'humidité suivent la courbure.
+    - Sur la peau claire, les gouttes, qui transmettent le fond, se voient moins que sur la pierre.
+  - Exposition à 0 EV pour ces scènes, au lieu de +1 EV pour la comparaison avec Three.js. La peau (albédo
+    linéaire 0,53, contre 0,11 pour la pierre) saturait sous l'éclairage réglé pour le rebord.
+  - Pas de capture de référence Three.js pour le personnage à ce jalon.
+- **Coût mesuré** (jeu lancé depuis l'éditeur, build Development, environ 3 000 gouttes) :
+  - évaluation 0,70 ms en moyenne, 1,56 ms au maximum ;
+  - mise à jour des instances 0,43 ms ;
+  - au-dessus du budget de 0,8 ms du PLAN (§11, support squelettique). À traiter au jalon 3.8 : LOD de jeu,
+    moins de gouttes pour un personnage, mesure hors éditeur.
+- Limites de la v1 : morph targets ignorés, `LeaderPoseComponent` non pris en charge, quatre influences au plus
+  (renormalisées).

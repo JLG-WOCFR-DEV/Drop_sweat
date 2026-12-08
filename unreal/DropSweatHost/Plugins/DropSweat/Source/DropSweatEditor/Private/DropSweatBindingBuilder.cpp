@@ -2,8 +2,13 @@
 
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
+#include "BoneWeights.h"
+#include "Rendering/SkeletalMeshLODRenderData.h"
+#include "Rendering/SkeletalMeshRenderData.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "MeshDescription.h"
+#include "SkeletalMeshAttributes.h"
 #include "StaticMeshAttributes.h"
 
 namespace
@@ -177,6 +182,95 @@ bool DropSweatBindingBuilder::SampleMesh(UObject* MeshObject, int32 UVChannel, F
 		}
 		return Out.Positions.Num() > 0;
 	}
+	if (USkeletalMesh* SK = Cast<USkeletalMesh>(MeshObject))
+	{
+		const FMeshDescription* MD = SK->GetMeshDescription(0);
+		if (!MD)
+		{
+			OutError = TEXT("USkeletalMesh sans description de maillage au LOD 0");
+			return false;
+		}
+		FSkeletalMeshConstAttributes Attr(*MD);
+		TVertexAttributesConstRef<FVector3f> Pos = Attr.GetVertexPositions();
+		TVertexInstanceAttributesConstRef<FVector2f> UV = Attr.GetVertexInstanceUVs();
+		FSkinWeightsVertexAttributesConstRef Skin = Attr.GetVertexSkinWeights();
+		const bool bUV = UV.IsValid() && UVChannel < UV.GetNumChannels();
+		Out.NumBones = SK->GetRefSkeleton().GetRawBoneNum();
+		TMap<int32, int32> Compact;
+		for (const FVertexID V : MD->Vertices().GetElementIDs())
+		{
+			Compact.Add(V.GetValue(), Out.Positions.Num());
+			Out.Positions.Add(Pos[V]);
+			Out.VertexIds.Add(V.GetValue());
+			Out.UVs.AddDefaulted();
+			// 4 influences les plus lourdes, renormalisées (Interchange en importe jusqu'à 8 ou plus)
+			TArray<TPair<float, int32>, TInlineAllocator<8>> W;
+			for (const UE::AnimationCore::FBoneWeight BW : Skin.Get(V)) W.Emplace(BW.GetWeight(), int32(BW.GetBoneIndex()));
+			W.Sort([](const TPair<float, int32>& A, const TPair<float, int32>& B) { return A.Key > B.Key; });
+			FIntVector4 Bones(0, 0, 0, 0);
+			FVector4f Weights(0, 0, 0, 0);
+			float Sum = 0;
+			for (int32 K = 0; K < FMath::Min(4, W.Num()); ++K) { Bones[K] = W[K].Value; Weights[K] = W[K].Key; Sum += W[K].Key; }
+			if (Sum > 0) Weights /= Sum;
+			else Weights.X = 1; // sans poids : os 0 (racine)
+			Out.Bones.Add(Bones);
+			Out.Weights.Add(Weights);
+		}
+		// Poids effectivement rendus : le tampon du LOD 0 quantifie les poids (8 bits par défaut, 16 en haute précision) ;
+		// les gouttes doivent suivre cette surface-là, pas celle des poids flottants de la description (écart de 0,3 mm
+		// mesuré sur une pose marquée du personnage de démonstration).
+		const FSkeletalMeshRenderData* Render = SK->GetResourceForRendering();
+		const FSkeletalMeshLODRenderData* LOD = Render && Render->LODRenderData.Num() ? &Render->LODRenderData[0] : nullptr;
+		const FPositionVertexBuffer* RP = LOD ? &LOD->StaticVertexBuffers.PositionVertexBuffer : nullptr;
+		if (LOD && RP->GetNumVertices() > 0 && RP->GetVertexData() && LOD->SkinWeightVertexBuffer.GetNumVertices() == RP->GetNumVertices())
+		{
+			TArray<FVector3f> RenderPositions;
+			TArray<int32> RenderSection;
+			RenderPositions.SetNumUninitialized(RP->GetNumVertices());
+			RenderSection.Init(INDEX_NONE, RP->GetNumVertices());
+			for (uint32 R = 0; R < RP->GetNumVertices(); ++R) RenderPositions[R] = RP->VertexPosition(R);
+			for (int32 S = 0; S < LOD->RenderSections.Num(); ++S)
+			{
+				const FSkelMeshRenderSection& Section = LOD->RenderSections[S];
+				for (uint32 K = 0; K < Section.NumVertices; ++K) RenderSection[Section.BaseVertexIndex + K] = S;
+			}
+			const FGrid RenderGrid(RenderPositions);
+			const FSkinWeightVertexBuffer& SW = LOD->SkinWeightVertexBuffer;
+			const int32 MaxInf = int32(SW.GetMaxBoneInfluences());
+			for (int32 C = 0; C < Out.Positions.Num(); ++C)
+			{
+				double D;
+				const int32 R = RenderGrid.Nearest(FVector3d(Out.Positions[C]), D, 1 << 20);
+				if (R < 0 || D > 1e-3 || RenderSection[R] == INDEX_NONE) { ++Out.RenderWeightMisses; continue; }
+				const TArray<FBoneIndexType>& BoneMap = LOD->RenderSections[RenderSection[R]].BoneMap;
+				TArray<TPair<float, int32>, TInlineAllocator<12>> W;
+				for (int32 K = 0; K < MaxInf; ++K)
+				{
+					const float Wt = float(SW.GetBoneWeight(R, K)) * UE::AnimationCore::InvMaxRawBoneWeightFloat;
+					const int32 Local = int32(SW.GetBoneIndex(R, K));
+					if (Wt > 0 && BoneMap.IsValidIndex(Local)) W.Emplace(Wt, int32(BoneMap[Local]));
+				}
+				if (W.IsEmpty()) { ++Out.RenderWeightMisses; continue; }
+				W.Sort([](const TPair<float, int32>& A, const TPair<float, int32>& B) { return A.Key > B.Key; });
+				FIntVector4 Bones(0, 0, 0, 0);
+				FVector4f Weights(0, 0, 0, 0);
+				// pas de renormalisation (quatre influences au plus) : même somme que le moteur
+				for (int32 K = 0; K < FMath::Min(4, W.Num()); ++K) { Bones[K] = W[K].Value; Weights[K] = W[K].Key; }
+				Out.Bones[C] = Bones;
+				Out.Weights[C] = Weights;
+				++Out.RenderWeightHits;
+			}
+		}
+		if (bUV)
+		{
+			for (const FVertexInstanceID I : MD->VertexInstances().GetElementIDs())
+			{
+				const int32 C = Compact[MD->GetVertexInstanceVertex(I).GetValue()];
+				Out.UVs[C].AddUnique(UV.Get(I, UVChannel));
+			}
+		}
+		return Out.Positions.Num() > 0;
+	}
 	OutError = FString::Printf(TEXT("type de maillage non pris en charge : %s"), MeshObject ? *MeshObject->GetClass()->GetName() : TEXT("nul"));
 	return false;
 }
@@ -205,7 +299,11 @@ bool DropSweatBindingBuilder::Build(UDropSweatAsset* Asset, UObject* Mesh, UDrop
 	}
 	// sommet le plus proche de chaque sommet du proxy (recherche exacte)
 	const FGrid Grid(Sample.Positions);
+	const bool bSkinned = Sample.NumBones > 0 && Sample.Bones.Num() == Sample.Positions.Num();
 	Binding->ProxyToMeshVertex.SetNumUninitialized(File.NumVerts());
+	Binding->ProxyBones.Reset();
+	Binding->ProxyWeights.Reset();
+	Binding->SkinBoneCount = bSkinned ? Sample.NumBones : 0;
 	double Max = 0, Sum = 0;
 	for (int32 I = 0; I < File.NumVerts(); ++I)
 	{
@@ -213,6 +311,12 @@ bool DropSweatBindingBuilder::Build(UDropSweatAsset* Asset, UObject* Mesh, UDrop
 		double D;
 		const int32 J = Grid.Nearest(Match.Space.Point(P.X, P.Y, P.Z), D, 1 << 20);
 		Binding->ProxyToMeshVertex[I] = J >= 0 ? Sample.VertexIds[J] : INDEX_NONE;
+		if (bSkinned)
+		{
+			// os et poids recopiés du sommet le plus proche (PLAN §8.4, comme bindProxyToHost côté Three.js)
+			Binding->ProxyBones.Add(J >= 0 ? Sample.Bones[J] : FIntVector4(0, 0, 0, 0));
+			Binding->ProxyWeights.Add(J >= 0 ? Sample.Weights[J] : FVector4f(1, 0, 0, 0));
+		}
 		Max = FMath::Max(Max, D);
 		Sum += D;
 	}
@@ -222,6 +326,8 @@ bool DropSweatBindingBuilder::Build(UDropSweatAsset* Asset, UObject* Mesh, UDrop
 	Binding->MaxResidualCm = float(Max);
 	Binding->MeanResidualCm = float(Sum / FMath::Max(1, File.NumVerts()));
 	Binding->MarkPackageDirty();
+	Match.RenderWeights = Sample.RenderWeightHits;
+	Match.DescriptionWeights = bSkinned ? Sample.Positions.Num() - Sample.RenderWeightHits : 0;
 	if (OutMatch) *OutMatch = Match;
 	return true;
 }

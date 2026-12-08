@@ -99,6 +99,81 @@ FVector3d FDropSweatSpace::Direction(double X, double Y, double Z) const
 	return FVector3d(Sign.X * In[Axis.X], Sign.Y * In[Axis.Y], Sign.Z * In[Axis.Z]);
 }
 
+// ---------------------------------------------------------------------------------------------- surface skinnée
+
+FDropSweatSkinnedSurface::FDropSweatSkinnedSurface(const FDropSweatProxySurface& InRest, const FDropSweatSpace& Space,
+	TConstArrayView<FIntVector4> InBones, TConstArrayView<FVector4f> InWeights)
+	: Rest(InRest), Axis(Space.Axis), Sign(FVector3d(Space.Sign)), Scale(Space.Scale), Bones(InBones), Weights(InWeights)
+{
+	const TArray<FVector3f>& RP = Rest.GetPositions();
+	const TArray<double>& RN = Rest.GetVertexNormals();
+	const int32 NV = RP.Num();
+	RestP.SetNumUninitialized(NV);
+	RestN.SetNumUninitialized(NV);
+	for (int32 V = 0; V < NV; ++V)
+	{
+		RestP[V] = Space.Point(RP[V].X, RP[V].Y, RP[V].Z);
+		RestN[V] = Space.Direction(RN[V * 3], RN[V * 3 + 1], RN[V * 3 + 2]);
+	}
+	Bones.SetNumZeroed(NV);
+	Weights.SetNumZeroed(NV);
+	Stamp.SetNumZeroed(NV);
+	P.SetNumUninitialized(NV);
+	N.SetNumUninitialized(NV);
+}
+
+void FDropSweatSkinnedSurface::BeginFrame(TConstArrayView<FMatrix> InPalette)
+{
+	Palette = InPalette;
+	++Frame;
+}
+
+void FDropSweatSkinnedSurface::Skin(int32 V) const
+{
+	if (Stamp[V] == Frame) return;
+	Stamp[V] = Frame;
+	FVector3d Pos(0), Nor(0);
+	double Total = 0;
+	for (int32 K = 0; K < 4; ++K)
+	{
+		const double W = Weights[V][K];
+		const int32 B = Bones[V][K];
+		if (W <= 0 || !Palette.IsValidIndex(B)) continue;
+		Pos += W * Palette[B].TransformPosition(RestP[V]);
+		Nor += W * Palette[B].TransformVector(RestN[V]);
+		Total += W;
+	}
+	// sommet sans os valide : reste au repos
+	P[V] = Total > 0 ? Pos / Total : RestP[V];
+	N[V] = (Total > 0 ? Nor : RestN[V]).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, RestN[V]);
+}
+
+void FDropSweatSkinnedSurface::Position(uint32 Tri, double U, double V, double Out[3]) const
+{
+	const TArray<uint32>& I = Rest.GetIndices();
+	const int32 A = I[Tri * 3], B = I[Tri * 3 + 1], C = I[Tri * 3 + 2];
+	Skin(A); Skin(B); Skin(C);
+	const FVector3d X = (1 - U - V) * P[A] + U * P[B] + V * P[C];
+	// repère du maillage → repère du fichier : Sortie[i] = Signe[i] × Entrée[Axe[i]] × Échelle, inversé
+	Out[Axis.X] = X.X * Sign.X / Scale;
+	Out[Axis.Y] = X.Y * Sign.Y / Scale;
+	Out[Axis.Z] = X.Z * Sign.Z / Scale;
+}
+
+void FDropSweatSkinnedSurface::Normal(uint32 Tri, double U, double V, double Out[3]) const
+{
+	const TArray<uint32>& I = Rest.GetIndices();
+	const int32 A = I[Tri * 3], B = I[Tri * 3 + 1], C = I[Tri * 3 + 2];
+	Skin(A); Skin(B); Skin(C);
+	FVector3d X = (1 - U - V) * N[A] + U * N[B] + V * N[C];
+	double L = X.Size();
+	if (L == 0) L = 1;
+	X /= L;
+	Out[Axis.X] = X.X * Sign.X;
+	Out[Axis.Y] = X.Y * Sign.Y;
+	Out[Axis.Z] = X.Z * Sign.Z;
+}
+
 void FDropSweatFrame::SetCapacity(int32 Capacity)
 {
 	PosRadius.SetNumZeroed(Capacity);

@@ -1,20 +1,26 @@
 #include "DropSweatShotMode.h"
 
+#include "Animation/AnimSequence.h"
+#include "Animation/SkeletalMeshActor.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
 #include "DropSweatComponent.h"
 #include "Engine/DirectionalLight.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TextureCube.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerStart.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -29,6 +35,37 @@ namespace
 {
 	constexpr int32 SettleFrames = 90; // TSR et Lumen convergent sur une image fixe
 	constexpr int32 MaxWaitFrames = 600;
+
+	/**
+	 * Caméra des captures : 1280 × 800, champ vertical 35°, exposition manuelle, sans flou de mouvement. Exposition des
+	 * comparaisons avec Three.js : EV100 0 vaut une échelle 1/1,2 ; l'ACES de Three.js multiplie par 1/0,6 :
+	 * log2(1,2 / 0,6) = 1. Personnage et carte (albédo de peau 0,53 contre 0,11 pour la pierre, sans référence
+	 * Three.js) : 0, sinon la peau sature.
+	 */
+	UCameraComponent* SpawnShotCamera(UWorld* World, const FVector& Eye, const FRotator& Rotation, float ExposureBias)
+	{
+		ACameraActor* Cam = World->SpawnActor<ACameraActor>(Eye, Rotation);
+		UCameraComponent* CamC = Cam->GetCameraComponent();
+		// champ horizontal pour l'image de 1280 × 800 : le jeu maintient par défaut le champ vertical d'un cadre 16:9
+		// (BaseEngine.ini, AspectRatio_MaintainYFOV), d'où l'axe imposé et le rapport de l'image
+		CamC->SetConstraintAspectRatio(false);
+		CamC->SetAspectRatio(1280.f / 800.f);
+		CamC->bOverrideAspectRatioAxisConstraint = true;
+		CamC->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
+		CamC->SetFieldOfView(FMath::RadiansToDegrees(2.0 * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(17.5)) * 1280.0 / 800.0)));
+		FPostProcessSettings& PP = CamC->PostProcessSettings;
+		PP.bOverride_AutoExposureMethod = true;
+		PP.AutoExposureMethod = AEM_Manual;
+		PP.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
+		PP.AutoExposureApplyPhysicalCameraExposure = 0;
+		PP.bOverride_AutoExposureBias = true;
+		PP.AutoExposureBias = ExposureBias;
+		PP.bOverride_MotionBlurAmount = true;
+		PP.MotionBlurAmount = 0.f;
+		CamC->PostProcessBlendWeight = 1.f;
+		if (APlayerController* PC = World->GetFirstPlayerController()) PC->SetViewTarget(Cam);
+		return CamC;
+	}
 }
 
 ADropSweatShotMode::ADropSweatShotMode()
@@ -42,27 +79,88 @@ void ADropSweatShotMode::StartPlay()
 	Super::StartPlay();
 	UWorld* World = GetWorld();
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatShot="), OutDir);
-	FString TimesArg = TEXT("7.3,15.9");
+	FString Scene = TEXT("ledge");
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatScene="), Scene);
+	const bool bCharacter = Scene == TEXT("character");
+	FString TimesArg = bCharacter ? TEXT("20,45") : TEXT("7.3,15.9");
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatTimes="), TimesArg);
 	TArray<FString> Parts;
 	TimesArg.ParseIntoArray(Parts, TEXT(","));
 	for (const FString& P : Parts) Times.Add(FCString::Atof(*P));
 	bAnim = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAnim"));
-	Prefix = TEXT("ue");
+	Prefix = bCharacter ? TEXT("ue-char") : TEXT("ue");
 
-	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
-	UStaticMesh* Mesh = Binding ? Cast<UStaticMesh>(Binding->Mesh.LoadSynchronous()) : nullptr;
-	if (!Binding || !Mesh || !Binding->Asset)
+	if (Scene == TEXT("map"))
+	{
+		// carte de démonstration ouverte telle quelle (L_DropSweat_Demo) : composants de la carte, vue du PlayerStart,
+		// capture en lecture après convergence, retard au squelette mesuré sur le personnage
+		bMapScene = true;
+		Prefix = TEXT("ue-map");
+		Times.Reset();
+		int32 Count = 0;
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			TInlineComponentArray<UDropSweatComponent*> Found(*It);
+			for (UDropSweatComponent* D : Found)
+			{
+				++Count;
+				USkeletalMeshComponent* SK = Cast<USkeletalMeshComponent>(D->GetTargetMeshComponent());
+				UE_LOG(LogDropSweatShot, Display, TEXT("carte : %s, %s sur %s (%s)"), *It->GetActorNameOrLabel(), *GetPathNameSafe(D->Asset),
+					*GetNameSafe(D->GetTargetMeshComponent()), SK ? TEXT("squelettique") : TEXT("statique"));
+				if (SK || !Drops) { Drops = D; Body = SK; }
+			}
+		}
+		APlayerStart* Start = nullptr;
+		for (TActorIterator<APlayerStart> It(World); It && !Start; ++It) Start = *It;
+		if (!Drops || !Start)
+		{
+			UE_LOG(LogDropSweatShot, Error, TEXT("carte sans composant DropSweat (%d) ou sans PlayerStart : lancer « unreal/build.ps1 -Content »"), Count);
+			FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
+			return;
+		}
+		SpawnShotCamera(World, Start->GetActorLocation(), Start->GetActorRotation(), 0.f);
+		if (Body) PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ADropSweatShotMode::PostActorTick);
+		bAnimRunning = true;
+		AnimStart = Drops->LoopTime;
+		Frames = 0;
+		bRequested = false;
+		return;
+	}
+
+	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bCharacter
+		? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
+	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
+	UAnimSequence* Anim = bCharacter ? LoadObject<UAnimSequence>(nullptr, TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim")) : nullptr;
+	if (!Binding || !MeshObject || !Binding->Asset || (bCharacter ? (!Anim || !Cast<USkeletalMesh>(MeshObject)) : !Cast<UStaticMesh>(MeshObject)))
 	{
 		UE_LOG(LogDropSweatShot, Error, TEXT("contenu absent : lancer « unreal/build.ps1 -Content »"));
 		FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
 		return;
 	}
 
-	// rebord à l'origine, gouttes figées à l'instant demandé
-	AStaticMeshActor* Ledge = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
-	Ledge->SetMobility(EComponentMobility::Movable);
-	Ledge->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+	// support à l'origine (rebord, ou personnage animé en boucle), gouttes figées à l'instant demandé
+	AActor* Ledge = nullptr;
+	UMeshComponent* HostMesh = nullptr;
+	if (bCharacter)
+	{
+		ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+		Body = Actor->GetSkeletalMeshComponent();
+		Body->SetSkeletalMeshAsset(Cast<USkeletalMesh>(MeshObject));
+		Body->PlayAnimation(Anim, true);
+		// pose figée des captures fixes : écart maximal du balancement, au quart de la période
+		Body->SetPosition(StillPose, false);
+		Body->SetPlayRate(0.f);
+		Ledge = Actor;
+		HostMesh = Body;
+	}
+	else
+	{
+		AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+		Actor->SetMobility(EComponentMobility::Movable);
+		Actor->GetStaticMeshComponent()->SetStaticMesh(Cast<UStaticMesh>(MeshObject));
+		Ledge = Actor;
+		HostMesh = Actor->GetStaticMeshComponent();
+	}
 	Drops = NewObject<UDropSweatComponent>(Ledge, TEXT("DropSweat"));
 	Drops->Asset = Binding->Asset;
 	Drops->Binding = Binding;
@@ -70,7 +168,9 @@ void ADropSweatShotMode::StartPlay()
 	// support : matériau hôte d'exemple (fonction d'humidité), piloté par le composant
 	if (UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost")))
 	{
-		Ledge->GetStaticMeshComponent()->SetMaterial(0, Host);
+		// personnage : instance à la couleur de peau générée par le commandlet
+		UMaterialInterface* Skin = bCharacter ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn) : nullptr;
+		HostMesh->SetMaterial(0, Skin ? Skin : Host);
 	}
 	// lumière de l'exemple : soleil en (0,4 ; 0,8 ; 0,5) vers l'origine, glTF → Unreal (x, z, y)
 	const FDropSweatSpace Space = Binding->GetSpace();
@@ -103,7 +203,7 @@ void ADropSweatShotMode::StartPlay()
 		Prefix += DebugMode > 1.5f ? FString::Printf(TEXT("-debug%d"), int32(DebugMode)) : FString(TEXT("-debug"));
 	}
 	UE_LOG(LogDropSweatShot, Display, TEXT("gouttes : %s ; support : %s"), Drops->DropMaterial ? *Drops->DropMaterial->GetPathName() : TEXT("aucun"),
-		*GetNameSafe(Ledge->GetStaticMeshComponent()->GetMaterial(0)));
+		*GetNameSafe(HostMesh->GetMaterial(0)));
 	ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, (-ToUE(0.4, 0.8, 0.5)).Rotation());
 	Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
 	// Three.js : luminance = intensité × albédo / π × cos, comme une lumière directionnelle Unreal en lux
@@ -122,31 +222,18 @@ void ADropSweatShotMode::StartPlay()
 	UE_LOG(LogDropSweatShot, Display, TEXT("ciel : %s"), *GetPathNameSafe(SkyC->Cubemap));
 	SkyC->RecaptureSky();
 
-	// caméra de l'exemple : (0,12 ; 0,04 ; 0,25) vers (0 ; 0 ; 0,02), champ vertical 35° à 1280 × 800
-	const FVector Eye = ToUE(0.12, 0.04, 0.25), Target = ToUE(0, 0, 0.02);
-	ACameraActor* Cam = World->SpawnActor<ACameraActor>(Eye, (Target - Eye).Rotation());
-	UCameraComponent* CamC = Cam->GetCameraComponent();
-	// champ horizontal pour l'image de 1280 × 800 : le jeu maintient par défaut le champ vertical d'un cadre 16:9
-	// (BaseEngine.ini, AspectRatio_MaintainYFOV), d'où l'axe imposé et le rapport de l'image
-	CamC->SetConstraintAspectRatio(false);
-	CamC->SetAspectRatio(1280.f / 800.f);
-	CamC->bOverrideAspectRatioAxisConstraint = true;
-	CamC->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
-	CamC->SetFieldOfView(FMath::RadiansToDegrees(2.0 * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(17.5)) * 1280.0 / 800.0)));
-	FPostProcessSettings& PP = CamC->PostProcessSettings;
-	PP.bOverride_AutoExposureMethod = true;
-	PP.AutoExposureMethod = AEM_Manual;
-	PP.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
-	PP.AutoExposureApplyPhysicalCameraExposure = 0;
-	PP.bOverride_AutoExposureBias = true;
-	// EV100 0 vaut une échelle 1/1,2 ; l'ACES de Three.js multiplie par 1/0,6 : log2(1,2 / 0,6) = 1
-	PP.AutoExposureBias = 1.f;
-	PP.bOverride_MotionBlurAmount = true;
-	PP.MotionBlurAmount = 0.f;
-	CamC->PostProcessBlendWeight = 1.f;
-	if (APlayerController* PC = World->GetFirstPlayerController()) PC->SetViewTarget(Cam);
-
+	// caméra de l'exemple : (0,12 ; 0,04 ; 0,25) vers (0 ; 0 ; 0,02), champ vertical 35° à 1280 × 800 ; personnage
+	// (capsule de 0,74 m) : vu de trois quarts à 1,3 m
+	const FVector Eye = bCharacter ? ToUE(0.55, 0.55, 1.15) : ToUE(0.12, 0.04, 0.25);
+	const FVector Target = bCharacter ? ToUE(0, 0.37, 0) : ToUE(0, 0, 0.02);
+	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharacter ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
+	if (Body)
+	{
+		// retard au squelette, mesuré après tous les ticks d'acteurs : trame du composant contre une réévaluation sur la
+		// pose finale de l'image
+		PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ADropSweatShotMode::PostActorTick);
+	}
 	Begin(0);
 }
 
@@ -160,6 +247,7 @@ void ADropSweatShotMode::Begin(int32 Index)
 		// lecture : depuis le premier instant, capture 1 s plus tard (gouttes en mouvement, vecteurs de mouvement)
 		Drops->Seek(Times[0]);
 		Drops->bAutoPlay = true;
+		if (Body) Body->SetPlayRate(1.f);
 		bAnimRunning = true;
 		AnimStart = Drops->LoopTime;
 		return;
@@ -171,6 +259,7 @@ void ADropSweatShotMode::Begin(int32 Index)
 	}
 	Drops->Seek(Times[Shot]);
 	Drops->Refresh();
+	if (Body) UE_LOG(LogDropSweatShot, Display, TEXT("pose %.2f s, gouttes sur le squelette : %s"), Body->GetPosition(), Drops->IsFollowingSkeleton() ? TEXT("oui") : TEXT("non"));
 	UE_LOG(LogDropSweatShot, Display, TEXT("τ %.2f s : %d gouttes"), Drops->LoopTime, Drops->GetStatInstances());
 }
 
@@ -190,11 +279,11 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 	++Frames;
 	const FString File = FPaths::Combine(OutDir.IsEmpty() ? FPaths::ProjectSavedDir() / TEXT("Shots") : OutDir,
 		bAnimRunning ? Prefix + TEXT("-anim.png") : FString::Printf(TEXT("%s-%c.png"), *Prefix, TCHAR('a' + Shot)));
-	if (bAnimRunning && !bRequested)
+	if (bAnimRunning && !bMapScene && !bRequested)
 	{
 		if (Drops->LoopTime - AnimStart < 1.f) return; // la lecture continue pendant la capture
 	}
-	if (!bRequested && (bAnimRunning || Frames >= SettleFrames))
+	if (!bRequested && ((bAnimRunning && !bMapScene) || Frames >= SettleFrames))
 	{
 		IFileManager::Get().Delete(*File, false, true, true);
 		FScreenshotRequest::RequestScreenshot(File, false, false);
@@ -207,9 +296,47 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 		if (bAnimRunning)
 		{
 			bAnimRunning = false;
+			if (Body)
+			{
+				// déplacement proportionnel à la durée d'image : ramené à 60 images par seconde
+				const double MeanDt = LagFrames ? DeltaSum / LagFrames : 0.0;
+				UE_LOG(LogDropSweatShot, Display, TEXT("lecture : %d images (%.1f ms en moyenne), gouttes sur le squelette %d ; retard max %.3g cm, pour un déplacement max du sommet de la tête de %.3g cm par image (%.3g cm à 60 i/s) ; évaluation %.3f ms en moyenne (max %.3f), instances %.3f ms"),
+					LagFrames, MeanDt * 1e3, SkinnedFrames, MaxLag, MaxStep, MeanDt > 0 ? MaxStep / (MeanDt * 60.0) : 0.0,
+					LagFrames ? EvalMsSum / LagFrames : 0.0, EvalMsMax, LagFrames ? UpdateMsSum / LagFrames : 0.0);
+			}
 			FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
 			return;
 		}
 		Begin(Shot + 1);
+	}
+}
+
+void ADropSweatShotMode::EndPlay(const EEndPlayReason::Type Reason)
+{
+	FWorldDelegates::OnWorldPostActorTick.Remove(PostTickHandle);
+	Super::EndPlay(Reason);
+}
+
+void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaSeconds)
+{
+	if (InWorld != GetWorld() || !bAnimRunning || !Drops || !Body) return;
+	++LagFrames;
+	SkinnedFrames += Drops->IsFollowingSkeleton() ? 1 : 0;
+	MaxLag = FMath::Max(MaxLag, Drops->MeasureSkeletonLag());
+	EvalMsSum += Drops->GetStatEvalMs();
+	EvalMsMax = FMath::Max(EvalMsMax, Drops->GetStatEvalMs());
+	UpdateMsSum += Drops->GetStatUpdateMs();
+	DeltaSum += DeltaSeconds;
+	// ordre de grandeur d'un retard d'une image : déplacement, d'une image à l'autre, du sommet de la tête (pôle haut de
+	// la capsule au repos), porté par le dernier os
+	const TArray<FTransform>& Pose = Body->GetComponentSpaceTransforms();
+	const TArray<FMatrix44f>& RefInv = Body->GetSkinnedAsset()->GetRefBasesInvMatrix();
+	if (Pose.Num() && Pose.Num() >= RefInv.Num() && RefInv.Num())
+	{
+		const int32 Top = RefInv.Num() - 1;
+		const FVector Head = (FMatrix(RefInv[Top]) * Pose[Top].ToMatrixWithScale()).TransformPosition(Body->GetSkinnedAsset()->GetBounds().GetBox().Max * FVector(0, 0, 1));
+		if (bHasPrevHead) MaxStep = FMath::Max(MaxStep, FVector::Dist(Head, PrevHead));
+		PrevHead = Head;
+		bHasPrevHead = true;
 	}
 }

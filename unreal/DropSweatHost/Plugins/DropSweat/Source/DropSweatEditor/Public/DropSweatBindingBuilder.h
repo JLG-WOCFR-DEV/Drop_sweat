@@ -15,6 +15,15 @@ struct DROPSWEATEDITOR_API FDropSweatMeshSample
 	TArray<TArray<FVector2f, TInlineAllocator<2>>> UVs;
 	/** identifiant du sommet dans la description du maillage */
 	TArray<int32> VertexIds;
+	/** maillage squelettique : 4 os les plus lourds de chaque sommet et leurs poids, lus dans le tampon de rendu du LOD 0
+	 *  (poids quantifiés, ceux du moteur) ou à défaut dans la description (renormalisés) ; vides pour un statique */
+	TArray<FIntVector4> Bones;
+	TArray<FVector4f> Weights;
+	/** os du squelette de référence (0 pour un maillage statique) */
+	int32 NumBones = 0;
+	/** sommets dont les poids viennent du tampon de rendu, et ceux restés sur les poids de la description */
+	int32 RenderWeightHits = 0;
+	int32 RenderWeightMisses = 0;
 };
 
 struct DROPSWEATEDITOR_API FDropSweatSpaceMatch
@@ -27,6 +36,9 @@ struct DROPSWEATEDITOR_API FDropSweatSpaceMatch
 	double UVMismatch = -1;
 	/** candidats de même résidu que la solution retenue (symétries du maillage) */
 	int32 Ties = 0;
+	/** Build, maillage squelettique : sommets du maillage aux poids du tampon de rendu / de la description */
+	int32 RenderWeights = 0;
+	int32 DescriptionWeights = 0;
 };
 
 namespace DropSweatBindingBuilder
@@ -45,7 +57,8 @@ namespace DropSweatBindingBuilder
 	/** UV par sommet du proxy à partir des UV par coin (PXUV). */
 	DROPSWEATEDITOR_API void ProxyVertexUVs(const FDropSweatFile& File, TArray<TArray<FVector2f, TInlineAllocator<2>>>& Out);
 
-	/** Sommets d'un UStaticMesh (description du LOD 0 × échelle de build) ou d'un USkeletalMesh (jalon 3.6). */
+	/** Sommets d'un UStaticMesh (description du LOD 0 × échelle de build) ou d'un USkeletalMesh (description du LOD 0,
+	 *  pose de référence, avec les os et poids de chaque sommet). */
 	DROPSWEATEDITOR_API bool SampleMesh(UObject* Mesh, int32 UVChannel, FDropSweatMeshSample& Out, FString& OutError);
 
 	/**

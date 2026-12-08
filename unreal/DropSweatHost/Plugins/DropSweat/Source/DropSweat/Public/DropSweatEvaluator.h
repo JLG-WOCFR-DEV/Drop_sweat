@@ -36,6 +36,46 @@ private:
 	TArray<double> VertexNormals;
 };
 
+struct FDropSweatSpace;
+
+/**
+ * Surface skinnée (PLAN §8.3, port de SkinnedSampler de DropSweatPlayer.ts) : chaque sommet du proxy suit jusqu'à
+ * quatre os, ceux du sommet du maillage Unreal le plus proche (liaison). Position de repos convertie dans le repère
+ * du maillage, transformée par la palette (pose courante × inverse de la pose de référence), puis ramenée dans le
+ * repère du fichier pour l'évaluateur ; normale transformée sans translation puis normalisée. Cache par sommet et
+ * par image : seuls les sommets des triangles interrogés sont calculés.
+ */
+class DROPSWEAT_API FDropSweatSkinnedSurface : public IDropSweatSurface
+{
+public:
+	/** `Bones` et `Weights` : un élément par sommet du proxy (poids normalisés, os inutilisés à poids nul). */
+	FDropSweatSkinnedSurface(const FDropSweatProxySurface& Rest, const FDropSweatSpace& Space, TConstArrayView<FIntVector4> Bones, TConstArrayView<FVector4f> Weights);
+
+	/** Nouvelle image : palette indexée comme les os du maillage (matrices à vecteur ligne d'Unreal). */
+	void BeginFrame(TConstArrayView<FMatrix> Palette);
+
+	virtual void Position(uint32 Tri, double U, double V, double Out[3]) const override;
+	virtual void Normal(uint32 Tri, double U, double V, double Out[3]) const override;
+
+	/** Position skinnée d'un sommet du proxy, repère du maillage (unités Unreal). */
+	FVector3d SkinnedVertex(int32 Vertex) const { Skin(Vertex); return P[Vertex]; }
+
+private:
+	void Skin(int32 Vertex) const;
+
+	const FDropSweatProxySurface& Rest;
+	FIntVector3 Axis;
+	FVector3d Sign;
+	double Scale = 1;
+	TArray<FVector3d> RestP, RestN;
+	TArray<FIntVector4> Bones;
+	TArray<FVector4f> Weights;
+	TArray<FMatrix> Palette;
+	uint32 Frame = 1;
+	mutable TArray<uint32> Stamp;
+	mutable TArray<FVector3d> P, N;
+};
+
 /** Atterrissage d'un arc (éclaboussures, particules secondaires, son), dans l'espace de la trame. */
 USTRUCT(BlueprintType)
 struct DROPSWEAT_API FDropSweatImpact

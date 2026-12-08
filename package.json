@@ -15,7 +15,8 @@
     "golden": "node --experimental-strip-types --no-warnings tools/golden/update.ts",
     "bake": "node --experimental-strip-types --no-warnings tools/bake/loop.ts",
     "example": "pnpm --filter example-minimal dev",
-    "envmap": "node tools/envmap/dump.mjs"
+    "envmap": "node tools/envmap/dump.mjs",
+    "character": "node --experimental-strip-types --no-warnings tools/character/make.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
