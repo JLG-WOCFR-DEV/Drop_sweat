@@ -7,6 +7,6 @@ public class DropSweatEditor : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "DropSweat" });
-        PrivateDependencyModuleNames.AddRange(new[] { "UnrealEd", "AssetRegistry", "AssetTools", "Json", "MeshDescription", "StaticMeshDescription", "SkeletalMeshDescription", "AnimationCore", "InterchangeEngine", "InterchangeCore", "InterchangePipelines", "MaterialEditor", "RHI", "RenderCore" });
+        PrivateDependencyModuleNames.AddRange(new[] { "UnrealEd", "AssetRegistry", "AssetTools", "Json", "MeshDescription", "StaticMeshDescription", "SkeletalMeshDescription", "AnimationCore", "InterchangeEngine", "InterchangeCore", "InterchangePipelines", "MaterialEditor", "RHI", "RenderCore", "Niagara", "NiagaraCore", "NiagaraEditor", "NiagaraShader" });
     }
 }

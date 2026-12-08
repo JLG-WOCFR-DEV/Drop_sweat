@@ -107,6 +107,19 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "DropSweat")
 	UMeshComponent* GetTargetMeshComponent() const;
 
+	/**
+	 * Transformation (repère du maillage support) de la goutte `Index` telle que la dessine le rendu ISM : calotte
+	 * unité d'angle `CapContactAngle` (°) pour une goutte posée, sphère unité pour une goutte en vol. `ContactAngle`
+	 * est l'angle de contact du fichier (hauteur de la calotte de chaque goutte).
+	 */
+	static FTransform ComputeDropTransform(const FDropSweatFrame& Frame, int32 Index, double ContactAngle, double CapContactAngle);
+
+	/** angle de contact du fichier (°), 90 sans asset */
+	double GetContactAngle() const;
+
+	/** angle de contact (°) de la calotte dessinée par le rendu ISM (CapMesh, sinon celle construite) */
+	double GetDrawnCapContactAngle() const { return CapMesh ? double(CapMeshContactAngle) : GetContactAngle(); }
+
 	/** vrai si la dernière évaluation a suivi la pose d'un maillage squelettique */
 	bool IsFollowingSkeleton() const { return bSkinnedFrame; }
 

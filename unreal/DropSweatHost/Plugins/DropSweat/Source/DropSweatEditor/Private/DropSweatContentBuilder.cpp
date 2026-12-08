@@ -34,6 +34,7 @@
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialFunction.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "MeshDescription.h"
 #include "Misc/App.h"
 #include "Misc/PackageName.h"
@@ -465,6 +466,18 @@ UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMateria
 	Report.Assets.Add(M);
 	if (bCompile && !Compile(M, Report)) return nullptr;
 	return M;
+}
+
+UMaterialInstanceConstant* DropSweatContent::BuildFallingDropInstance(const FString& Path, UMaterialInterface* Drop, FReport& Report)
+{
+	if (!Drop) return nullptr;
+	UMaterialInstanceConstant* MI = FindOrCreate<UMaterialInstanceConstant>(Path, Report);
+	if (!MI) return nullptr;
+	MI->SetParentEditorOnly(Drop);
+	MI->SetScalarParameterValueEditorOnly(FMaterialParameterInfo(TEXT("DropSweat_Falling")), 1.f);
+	MI->PostEditChange();
+	Report.Assets.Add(MI);
+	return MI;
 }
 
 bool DropSweatContent::Save(UObject* Asset, FReport& Report)

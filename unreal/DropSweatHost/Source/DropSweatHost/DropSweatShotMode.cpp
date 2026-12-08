@@ -11,6 +11,13 @@
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
 #include "DropSweatComponent.h"
+#include "DropSweatNiagaraBridge.h"
+#include "NiagaraComponent.h"
+#include "NiagaraDataSetAccessor.h"
+#include "NiagaraEmitterInstance.h"
+#include "NiagaraSystem.h"
+#include "NiagaraSystemInstance.h"
+#include "NiagaraSystemInstanceController.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkyLight.h"
@@ -176,6 +183,14 @@ void ADropSweatShotMode::StartPlay()
 	const FDropSweatSpace Space = Binding->GetSpace();
 	auto ToUE = [&](double X, double Y, double Z) { return Space.Point(X, Y, Z); };
 	Drops->LightDirection = ToUE(0.4, 0.8, 0.5).GetSafeNormal();
+	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatCapLo")))
+	{
+		// rendu ISM avec la calotte du système Niagara d'exemple (demi-sphère 3 × 8 aplatie) au lieu de la calotte
+		// construite à l'angle de contact de l'asset : isole l'effet du maillage dans la comparaison ISM / Niagara
+		Drops->CapMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/DropSweat/Meshes/SM_DropCap_Lo.SM_DropCap_Lo"));
+		Drops->CapMeshContactAngle = 90.f;
+		Prefix += TEXT("-caplo");
+	}
 	Drops->SetupAttachment(Ledge->GetRootComponent());
 	Drops->RegisterComponent();
 	float DebugMode = 0.f;
@@ -204,6 +219,34 @@ void ADropSweatShotMode::StartPlay()
 	}
 	UE_LOG(LogDropSweatShot, Display, TEXT("gouttes : %s ; support : %s"), Drops->DropMaterial ? *Drops->DropMaterial->GetPathName() : TEXT("aucun"),
 		*GetNameSafe(HostMesh->GetMaterial(0)));
+	FString NiagaraMode;
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatNiagara="), NiagaraMode);
+	if (!NiagaraMode.IsEmpty())
+	{
+		// jalon 3.7 : système Niagara d'exemple généré par le commandlet, alimenté par le pont
+		const bool bSplash = NiagaraMode == TEXT("splash");
+		UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, bSplash
+			? TEXT("/DropSweat/Niagara/NS_DropSweat_Splash.NS_DropSweat_Splash") : TEXT("/DropSweat/Niagara/NS_DropSweat_Drops.NS_DropSweat_Drops"));
+		if (!System)
+		{
+			UE_LOG(LogDropSweatShot, Error, TEXT("système Niagara absent : lancer « unreal/build.ps1 -Content »"));
+			FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
+			return;
+		}
+		bNiagaraDrops = !bSplash;
+		if (bNiagaraDrops) Drops->bRenderWithInstancedMesh = false;
+		Niagara = NewObject<UNiagaraComponent>(Ledge, TEXT("Niagara"));
+		Niagara->SetAsset(System);
+		Niagara->SetupAttachment(Ledge->GetRootComponent());
+		Niagara->RegisterComponent();
+		Bridge = NewObject<UDropSweatNiagaraBridge>(Ledge, TEXT("DropSweatNiagara"));
+		Bridge->RegisterComponent(); // BeginPlay (partie en cours) : Bind
+		if (!Bridge->HasBegunPlay()) Bridge->Bind();
+		Prefix += bSplash ? TEXT("-splash") : TEXT("-ns");
+		// les impacts sont rares sur le rebord (environ un par seconde) : lecture plus longue avant la capture animée
+		if (bSplash) AnimSeconds = 6.f;
+		UE_LOG(LogDropSweatShot, Display, TEXT("Niagara : %s, rendu ISM %s"), *System->GetPathName(), Drops->bRenderWithInstancedMesh ? TEXT("actif") : TEXT("coupé"));
+	}
 	ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, (-ToUE(0.4, 0.8, 0.5)).Rotation());
 	Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
 	// Three.js : luminance = intensité × albédo / π × cos, comme une lumière directionnelle Unreal en lux
@@ -228,7 +271,7 @@ void ADropSweatShotMode::StartPlay()
 	const FVector Target = bCharacter ? ToUE(0, 0.37, 0) : ToUE(0, 0, 0.02);
 	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharacter ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
-	if (Body)
+	if (Body || Niagara)
 	{
 		// retard au squelette, mesuré après tous les ticks d'acteurs : trame du composant contre une réévaluation sur la
 		// pose finale de l'image
@@ -254,6 +297,7 @@ void ADropSweatShotMode::Begin(int32 Index)
 	}
 	if (!Times.IsValidIndex(Shot))
 	{
+		LogNiagara();
 		FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
 		return;
 	}
@@ -281,7 +325,7 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 		bAnimRunning ? Prefix + TEXT("-anim.png") : FString::Printf(TEXT("%s-%c.png"), *Prefix, TCHAR('a' + Shot)));
 	if (bAnimRunning && !bMapScene && !bRequested)
 	{
-		if (Drops->LoopTime - AnimStart < 1.f) return; // la lecture continue pendant la capture
+		if (Drops->LoopTime - AnimStart < AnimSeconds) return; // la lecture continue pendant la capture
 	}
 	if (!bRequested && ((bAnimRunning && !bMapScene) || Frames >= SettleFrames))
 	{
@@ -296,6 +340,7 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 		if (bAnimRunning)
 		{
 			bAnimRunning = false;
+			LogNiagara();
 			if (Body)
 			{
 				// déplacement proportionnel à la durée d'image : ramené à 60 images par seconde
@@ -319,7 +364,9 @@ void ADropSweatShotMode::EndPlay(const EEndPlayReason::Type Reason)
 
 void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaSeconds)
 {
-	if (InWorld != GetWorld() || !bAnimRunning || !Drops || !Body) return;
+	if (InWorld != GetWorld() || !Drops) return;
+	if (Niagara) VerifyNiagara();
+	if (!bAnimRunning || !Body) return;
 	++LagFrames;
 	SkinnedFrames += Drops->IsFollowingSkeleton() ? 1 : 0;
 	MaxLag = FMath::Max(MaxLag, Drops->MeasureSkeletonLag());
@@ -338,5 +385,136 @@ void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaS
 		if (bHasPrevHead) MaxStep = FMath::Max(MaxStep, FVector::Dist(Head, PrevHead));
 		PrevHead = Head;
 		bHasPrevHead = true;
+	}
+}
+
+void ADropSweatShotMode::VerifyNiagara()
+{
+	FNiagaraSystemInstanceControllerPtr Controller = Niagara->GetSystemInstanceController();
+	FNiagaraSystemInstance* Instance = Controller.IsValid() ? Controller->GetSystemInstance_Unsafe() : nullptr;
+	if (!Instance || Instance->GetEmitters().IsEmpty()) return;
+	Instance->WaitForConcurrentTickDoNotFinalize(true);
+	const FNiagaraDataSet& Data = Instance->GetEmitters()[0]->GetParticleData();
+	const FNiagaraDataBuffer* Buffer = Data.GetCurrentData();
+	const int32 Count = Buffer ? int32(Buffer->GetNumInstances()) : 0;
+	if (Bridge) NiagaraPushMs = FMath::Max(NiagaraPushMs, Bridge->GetStatPushMs());
+	if (!bNiagaraDrops)
+	{
+		// éclaboussures : particules vivantes, impacts poussés, gouttelettes nées dans l'image
+		SplashMaxParticles = FMath::Max(SplashMaxParticles, Count);
+		SplashImpacts += Bridge ? Bridge->GetStatImpacts() : 0;
+		++NiagaraFrames;
+		VerifySplash(Data, Count, *Instance);
+		return;
+	}
+	const FDropSweatFrame& Frame = Drops->GetCurrentFrame();
+	++NiagaraFrames;
+	NiagaraMaxDrops = FMath::Max(NiagaraMaxDrops, Frame.Num);
+	if (Count != Frame.Num) ++NiagaraCountMismatch;
+	FNiagaraDataSetAccessor<FNiagaraPosition> PosA;
+	FNiagaraDataSetAccessor<FQuat4f> RotA;
+	FNiagaraDataSetAccessor<FVector3f> ScaleA;
+	FNiagaraDataSetAccessor<int32> TagA;
+	PosA.Init(Data, TEXT("Position"));
+	RotA.Init(Data, TEXT("MeshOrientation"));
+	ScaleA.Init(Data, TEXT("Scale"));
+	TagA.Init(Data, TEXT("VisibilityTag"));
+	const auto Pos = PosA.GetReader(Data);
+	const auto Rot = RotA.GetReader(Data);
+	const auto Scale = ScaleA.GetReader(Data);
+	const auto Tag = TagA.GetReader(Data);
+	if (!Pos.IsValid() || !Rot.IsValid() || !Scale.IsValid() || !Tag.IsValid())
+	{
+		UE_LOG(LogDropSweatShot, Error, TEXT("Niagara : attributs Position, MeshOrientation, Scale ou VisibilityTag absents"));
+		return;
+	}
+	const UMeshComponent* Mesh = Drops->GetTargetMeshComponent();
+	const FTransform ToWorld = Mesh ? Mesh->GetComponentTransform() : Drops->GetComponentTransform();
+	const FNiagaraLWCConverter Lwc = Instance->GetLWCConverter(false);
+	const double Contact = Drops->GetContactAngle();
+	if (NiagaraFrames <= 3 || (NiagaraFrames % 100) == 0)
+	{
+		// diagnostic : nombre, particule 0 et goutte la plus proche
+		double Best = TNumericLimits<double>::Max();
+		int32 BestI = -1;
+		const FVector P0 = Count ? Lwc.ConvertSimulationPositionToWorld(Pos.Get(0)) : FVector::ZeroVector;
+		for (int32 I = 0; I < Frame.Num; ++I)
+		{
+			const double D = FVector::Dist(P0, (UDropSweatComponent::ComputeDropTransform(Frame, I, Contact, 90.0) * ToWorld).GetTranslation());
+			if (D < Best) { Best = D; BestI = I; }
+		}
+		UE_LOG(LogDropSweatShot, Display, TEXT("Niagara image %d : %d particules pour %d gouttes (τ %.3f) ; particule 0 à %s, goutte la plus proche %d à %.3g cm"),
+			NiagaraFrames, Count, Frame.Num, Frame.LoopTime, *P0.ToString(), BestI, Best);
+	}
+	for (int32 I = 0; I < FMath::Min(Count, Frame.Num); ++I)
+	{
+		const FTransform X = UDropSweatComponent::ComputeDropTransform(Frame, I, Contact, Bridge ? Bridge->NiagaraCapContactAngle : 90.f) * ToWorld;
+		const FVector P = Lwc.ConvertSimulationPositionToWorld(Pos.Get(I));
+		NiagaraMaxPos = FMath::Max(NiagaraMaxPos, FVector::Dist(P, X.GetTranslation()));
+		NiagaraMaxScale = FMath::Max(NiagaraMaxScale, (FVector(Scale.Get(I)) - X.GetScale3D()).GetAbsMax());
+		NiagaraMaxAngle = FMath::Max(NiagaraMaxAngle, FMath::RadiansToDegrees(FQuat(Rot.Get(I)).AngularDistance(X.GetRotation())));
+		if (Tag.Get(I) != (Frame.Kind[I] ? 1 : 0)) ++NiagaraTagMismatch;
+	}
+}
+
+void ADropSweatShotMode::VerifySplash(const FNiagaraDataSet& Data, int32 Count, FNiagaraSystemInstance& Instance)
+{
+	// une gouttelette née dans l'image n'a pas encore été mise à jour : âge nul, position de l'impact, vitesse du cône
+	FNiagaraDataSetAccessor<FNiagaraPosition> PosA;
+	FNiagaraDataSetAccessor<FVector3f> VelA;
+	FNiagaraDataSetAccessor<float> AgeA;
+	PosA.Init(Data, TEXT("Position"));
+	VelA.Init(Data, TEXT("Velocity"));
+	AgeA.Init(Data, TEXT("Age"));
+	const auto Pos = PosA.GetReader(Data);
+	const auto Vel = VelA.GetReader(Data);
+	const auto Age = AgeA.GetReader(Data);
+	if (!Pos.IsValid() || !Vel.IsValid() || !Age.IsValid())
+	{
+		UE_LOG(LogDropSweatShot, Error, TEXT("éclaboussures : attributs Position, Velocity ou Age absents"));
+		return;
+	}
+	const TArray<FDropSweatImpact>& Impacts = Drops->GetCurrentFrame().Impacts;
+	const UMeshComponent* Mesh = Drops->GetTargetMeshComponent();
+	const FTransform ToWorld = Mesh ? Mesh->GetComponentTransform() : Drops->GetComponentTransform();
+	const FNiagaraLWCConverter Lwc = Instance.GetLWCConverter(false);
+	int32 Born = 0;
+	for (int32 I = 0; I < Count; ++I)
+	{
+		if (Age.Get(I) != 0.f) continue;
+		++Born;
+		const FVector P = Lwc.ConvertSimulationPositionToWorld(Pos.Get(I));
+		double Best = TNumericLimits<double>::Max();
+		FVector Normal = FVector::UpVector;
+		for (const FDropSweatImpact& Im : Impacts)
+		{
+			const double D = FVector::Dist(P, ToWorld.TransformPosition(Im.Position));
+			if (D < Best) { Best = D; Normal = ToWorld.TransformVectorNoScale(Im.Normal).GetSafeNormal(); }
+		}
+		if (Impacts.IsEmpty()) continue;
+		SplashMaxPos = FMath::Max(SplashMaxPos, Best);
+		const FVector V(Vel.Get(I));
+		const double Speed = V.Length();
+		SplashMinSpeed = FMath::Min(SplashMinSpeed, Speed);
+		SplashMaxSpeed = FMath::Max(SplashMaxSpeed, Speed);
+		if (Speed > 0) SplashMaxConeAngle = FMath::Max(SplashMaxConeAngle, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(V.Dot(Normal) / Speed, -1.0, 1.0))));
+	}
+	SplashBorn += Born;
+	if (Born != Impacts.Num() * 6) ++SplashCountMismatch;
+}
+
+void ADropSweatShotMode::LogNiagara() const
+{
+	if (!Niagara) return;
+	if (bNiagaraDrops)
+	{
+		UE_LOG(LogDropSweatShot, Display, TEXT("Niagara seul : %d images vérifiées, jusqu'à %d gouttes ; nombres différents %d fois, étiquettes fausses %d ; écart max position %.3g cm, échelle %.3g, rotation %.3g° ; poussée max %.3f ms"),
+			NiagaraFrames, NiagaraMaxDrops, NiagaraCountMismatch, NiagaraTagMismatch, NiagaraMaxPos, NiagaraMaxScale, NiagaraMaxAngle, NiagaraPushMs);
+	}
+	else
+	{
+		UE_LOG(LogDropSweatShot, Display, TEXT("éclaboussures : %d images, %d impacts poussés, %d gouttelettes nées (6 par impact attendues, images en écart %d), jusqu'à %d vivantes ; écart max à l'impact %.3g cm, angle max au cône %.3g° (≤ 50), vitesse %.3g à %.3g cm/s (40 à 110) ; poussée max %.3f ms"),
+			NiagaraFrames, SplashImpacts, SplashBorn, SplashCountMismatch, SplashMaxParticles, SplashMaxPos, SplashMaxConeAngle,
+			SplashBorn ? SplashMinSpeed : 0.0, SplashMaxSpeed, NiagaraPushMs);
 	}
 }

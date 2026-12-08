@@ -7,6 +7,7 @@
 #include "DropSweatBinding.h"
 #include "DropSweatBindingBuilder.h"
 #include "DropSweatContentBuilder.h"
+#include "DropSweatNiagaraBuilder.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -265,12 +266,18 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		FReport Report;
 		// calottes à 90° (le composant ajuste la hauteur à l'angle de chaque goutte) : 6 × 12 de près, 3 × 8 en jeu
 		BuildCapMesh(R / TEXT("Meshes/SM_DropCap_Hi"), 6, 12, 90.0, Report);
-		BuildCapMesh(R / TEXT("Meshes/SM_DropCap_Lo"), 3, 8, 90.0, Report);
-		BuildSphereMesh(R / TEXT("Meshes/SM_DropSphere"), 8, 12, Report);
+		UStaticMesh* CapLo = BuildCapMesh(R / TEXT("Meshes/SM_DropCap_Lo"), 3, 8, 90.0, Report);
+		UStaticMesh* Sphere = BuildSphereMesh(R / TEXT("Meshes/SM_DropSphere"), 8, 12, Report);
 		UTexture2D* Dry = BuildDryTexture(R / TEXT("Textures/T_DropSweat_Dry"), Report);
-		BuildDropMaterial(R / TEXT("Materials/M_DropSweat_Drop"), bCompile, Report);
+		UMaterial* Drop = BuildDropMaterial(R / TEXT("Materials/M_DropSweat_Drop"), bCompile, Report);
+		UMaterialInterface* Falling = BuildFallingDropInstance(R / TEXT("Materials/MI_DropSweat_DropFalling"), Drop, Report);
 		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, Report);
 		BuildDemoHostMaterial(R / TEXT("Materials/M_DropSweat_DemoHost"), Wetness, bCompile, Report);
+		// systèmes Niagara d'exemple (jalon 3.7) : recette du README construite par l'API de pile de l'éditeur
+		DropSweatNiagaraContent::bListInputs = FParse::Param(*Params, TEXT("NiagaraInputs"));
+		const DropSweatNiagaraContent::FDropMeshes DropMeshes{ CapLo, Sphere, Drop, Falling };
+		DropSweatNiagaraContent::BuildSplashSystem(R / TEXT("Niagara/NS_DropSweat_Splash"), DropMeshes, Report);
+		DropSweatNiagaraContent::BuildDropsSystem(R / TEXT("Niagara/NS_DropSweat_Drops"), DropMeshes, Report);
 		for (UObject* A : Report.Assets) Save(A, Report);
 		for (const FString& N : Report.Notes) UE_LOG(LogDropSweatBuild, Display, TEXT("%s"), *N);
 		for (const FString& E : Report.Errors) UE_LOG(LogDropSweatBuild, Error, TEXT("%s"), *E);

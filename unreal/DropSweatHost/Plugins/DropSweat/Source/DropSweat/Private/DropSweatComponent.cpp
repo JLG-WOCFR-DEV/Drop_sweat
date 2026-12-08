@@ -333,9 +333,9 @@ void UDropSweatComponent::UpdateInstances()
 
 	const double Rate = Evaluator->GetTickRate(), L = Evaluator->GetLoopTicks();
 	const double Tt = double(Frame.LoopTime) * Rate;
-	const double Contact = Asset->GetFile().Meta.ContactAngle;
-	// hauteur de la calotte unité dessinée : celle de CapMesh (CapMeshContactAngle) ou de la calotte construite
-	const double H0 = DropSweatMeshes::CapHeight(CapMesh ? double(CapMeshContactAngle) : Contact);
+	const double Contact = GetContactAngle();
+	// calotte unité dessinée : CapMesh (CapMeshContactAngle) ou la calotte construite
+	const double DrawnContact = GetDrawnCapContactAngle();
 
 	for (FSlots* S : { &CapSlots, &SphereSlots })
 	{
@@ -401,33 +401,9 @@ void UDropSweatComponent::UpdateInstances()
 		const bool bFalling = Frame.Kind[I] != 0;
 		FSlots& S = bFalling ? SphereSlots : CapSlots;
 		const int32 Slot = SlotOf[I];
-		const FVector4f& Pr = Frame.PosRadius[I];
-		const FVector4f& Ns = Frame.NormalStretch[I];
 		const FVector4f& Dp = Frame.DirPend[I];
 		const FVector4f& M = Frame.Misc[I];
-		const double A = FMath::Max(double(Pr.W) * M.X, 1e-7);
-		const double Stretch = FMath::Max(1.0, double(Ns.W));
-		const FVector3d N = ToD(Ns).GetSafeNormal(UE_SMALL_NUMBER, FVector3d(0, 0, 1));
-		FTransform X;
-		if (!bFalling)
-		{
-			// calotte : arrière allongé (centre reculé), largeur variée par la graine, hauteur selon l'angle de
-			// contact de la goutte (θ × (1 + (graine − ½)/4)) et le facteur pendant
-			const FVector3d T = Tangent(N, ToD(Dp));
-			const double Seed = M.Z;
-			const double Hr = DropSweatMeshes::CapHeight(Contact * (1 + (Seed - 0.5) * 0.25)) / H0;
-			X.SetRotation(Basis(T, N));
-			X.SetScale3D(FVector3d(A * (1 + Stretch) * 0.5, A * (1 + (Seed - 0.5) * 0.12), A * Hr * (1 + 1.2 * Dp.W)));
-			X.SetTranslation(ToD(Pr) - T * (A * (Stretch - 1) * 0.5));
-		}
-		else
-		{
-			// en vol : sphère de rayon a, étirée le long de la vitesse (N)
-			const FVector3d T = Tangent(N, FVector3d(1, 0, 0));
-			X.SetRotation(Basis(T, N));
-			X.SetScale3D(FVector3d(A, A, A * Stretch));
-			X.SetTranslation(ToD(Pr));
-		}
+		const FTransform X = ComputeDropTransform(Frame, I, Contact, DrawnContact);
 		S.Current[Slot] = X;
 		if (!Reused[I]) S.Previous[Slot] = X;
 		float* C = &S.Custom[Slot * 4];
@@ -447,6 +423,43 @@ void UDropSweatComponent::UpdateInstances()
 	Flush(CapInstances, CapSlots);
 	Flush(SphereInstances, SphereSlots);
 	StatUpdateMs = (FPlatformTime::Seconds() - T0) * 1e3;
+}
+
+double UDropSweatComponent::GetContactAngle() const
+{
+	return Asset && Asset->IsValidFile() ? double(Asset->GetFile().Meta.ContactAngle) : 90.0;
+}
+
+FTransform UDropSweatComponent::ComputeDropTransform(const FDropSweatFrame& Frame, int32 I, double Contact, double DrawnContact)
+{
+	const FVector4f& Pr = Frame.PosRadius[I];
+	const FVector4f& Ns = Frame.NormalStretch[I];
+	const FVector4f& Dp = Frame.DirPend[I];
+	const FVector4f& M = Frame.Misc[I];
+	const double A = FMath::Max(double(Pr.W) * M.X, 1e-7);
+	const double Stretch = FMath::Max(1.0, double(Ns.W));
+	const FVector3d N = ToD(Ns).GetSafeNormal(UE_SMALL_NUMBER, FVector3d(0, 0, 1));
+	FTransform X;
+	if (Frame.Kind[I] == 0)
+	{
+		// calotte : arrière allongé (centre reculé), largeur variée par la graine, hauteur selon l'angle de
+		// contact de la goutte (θ × (1 + (graine − ½)/4)) et le facteur pendant, rapportée à la calotte dessinée
+		const FVector3d T = Tangent(N, ToD(Dp));
+		const double Seed = M.Z;
+		const double Hr = DropSweatMeshes::CapHeight(Contact * (1 + (Seed - 0.5) * 0.25)) / DropSweatMeshes::CapHeight(DrawnContact);
+		X.SetRotation(Basis(T, N));
+		X.SetScale3D(FVector3d(A * (1 + Stretch) * 0.5, A * (1 + (Seed - 0.5) * 0.12), A * Hr * (1 + 1.2 * Dp.W)));
+		X.SetTranslation(ToD(Pr) - T * (A * (Stretch - 1) * 0.5));
+	}
+	else
+	{
+		// en vol : sphère de rayon a, étirée le long de la vitesse (N)
+		const FVector3d T = Tangent(N, FVector3d(1, 0, 0));
+		X.SetRotation(Basis(T, N));
+		X.SetScale3D(FVector3d(A, A, A * Stretch));
+		X.SetTranslation(ToD(Pr));
+	}
+	return X;
 }
 
 void UDropSweatComponent::Flush(UInstancedStaticMeshComponent* Ism, FSlots& Slots)

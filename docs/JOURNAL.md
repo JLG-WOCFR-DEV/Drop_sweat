@@ -885,3 +885,67 @@ de référence à régénérer.
     moins de gouttes pour un personnage, mesure hors éditeur.
 - Limites de la v1 : morph targets ignorés, `LeaderPoseComponent` non pris en charge, quatre influences au plus
   (renormalisées).
+
+## 2026-12-08 — Jalon 3.7 (pont Niagara)
+
+- **Écart au PLAN** (§1, hors périmètre : « Niagara généré en binaire par l'agent »). Les deux systèmes d'exemple
+  `NS_DropSweat_Drops` et `NS_DropSweat_Splash` sont générés par le commandlet comme les matériaux
+  (`DropSweatNiagaraBuilder.cpp`), par les API d'édition de pile exportées de `NiagaraEditor` :
+  - `AddScriptModuleToStack`, `AddParameterModuleToStack` ;
+  - `GetOrCreateStackFunctionInputOverridePin`, `SetLinkedParameterValueForFunctionInput`,
+    `SetDynamicInputForFunctionInput` ;
+  - aiguillages statiques par la valeur par défaut de la broche du nœud.
+  - L'interdit du PLAN visait l'écriture ou la relecture de `.uasset` comme du texte : rien de tel ici, le moteur
+    écrit les assets. Les systèmes restent régénérables (`build.ps1 -Content`) et facultatifs. Le module `DropSweat`
+    n'inclut toujours aucun en-tête Niagara (contrôle d'isolation de `build.ps1`).
+- **Extension du contrat** `User.*` (le contrat du PLAN est inchangé et toujours écrit) : types natifs de Niagara,
+  lus tels quels par les entrées dynamiques `Select*FromArray`.
+  - `DropPosition` (Array Position), `DropRotation` (Array Quat), `DropScale` (Array Vector), `DropKind` (Array Int32) :
+    pose du maillage unité. Le calcul de l'ISM est sorti tel quel dans
+    `UDropSweatComponent::ComputeDropTransform`, appelé par le rendu ISM et par le pont.
+  - `ImpactPosition`, `ImpactDirection` (normale unité), `LightDir`.
+  - Sans ces types, un système devait reconstruire la pose (base, étirement, hauteur de calotte) dans ses scripts à
+    partir des quatre `Vector4`.
+- **Constantes des modules** : d'abord écrites en constantes d'itération rapide, comme le fait l'éditeur. Elles
+  survivaient pour l'émetteur des éclaboussures mais étaient remises à zéro dans les scripts de particules de
+  l'émetteur des gouttes, même juste après `PrepareRapidIterationParametersForCompilation`. `Kill Particles` restait
+  donc faux : 79 800 particules pour 836 gouttes à l'image 100. La cause n'est pas trouvée. Les valeurs sont
+  maintenant la valeur par défaut de la broche de surcharge (chemin `SetLocalValue` sans itération rapide), compilée
+  en littéral : nombre exact à chaque image.
+- **Éclaboussures** : l'indice d'impact d'une gouttelette est `ExecIndex / 6` (`Divide_Int`). Sans cette division,
+  les gouttelettes 6N … 6N+5 lisaient au-delà du tableau.
+- **Compilation en commandlet** : `IsReadyToRun()` reste faux, car il attend le précalcul des PSO, qui n'avance pas
+  sans boucle de rendu. Critère retenu : tous les scripts VM valides, aucune compilation en attente, aucune erreur
+  (4/4 pour chaque système). `RelayoutGraph` n'est pas exporté : les graphes ne sont pas rangés.
+- **Tests** (10 verts) : `DropSweat.Niagara.Assets` relit les deux systèmes (scripts VM compilés, paramètres du
+  contrat déclarés, poses poussées égales à `ComputeDropTransform` : 1e-3 cm, 1e-5, 0,05°). La simulation n'est pas
+  testable sous `-nullrhi` (`FApp::CanEverRender()` faux) ; elle est vérifiée en mode capture.
+- **Mode capture** (`build.ps1 -Shots -Niagara drops|splash`, sorties `tools/shots/out/ue37`) :
+  - `drops` : rendu ISM coupé, particules relues après les ticks et comparées par indice aux poses ISM. Sur 256
+    images, jusqu'à 836 gouttes : nombre identique à chaque image, 0 étiquette fausse ; écarts de position 5,2e-7 cm,
+    d'échelle 6e-8, de rotation 0,034° (quaternions en flottants simples). Poussée du pont : 0,19 ms au plus.
+  - `splash` : la lecture dure 6 s au lieu de 1 s, car les impacts sont rares sur le rebord (environ un par seconde).
+    5 impacts, 30 gouttelettes nées, toutes à leur image, six par impact ; sur le point d'impact à 3,4e-7 cm ; à
+    24,8° au plus de la normale (cône de 50°, ouverture totale) ; vitesses de 42 à 104 cm/s (plage 40 à 110).
+  - Captures regardées. `ue-ns-a`, `ue-ns-b` et `ue-ns-anim` ont les mêmes gouttes que `ue35`, aux mêmes endroits.
+    Dans `ue-splash-anim`, la bille sombre à droite est une goutte en vol dessinée par l'ISM ; sa réfraction lit le
+    fond noir.
+- **Écart d'image ISM / Niagara** (pixels qui diffèrent de plus de 8 sur 1 024 000) :
+  - ISM contre ISM, deux lancements : 11. ISM contre Niagara : 8 357 à τ 15,9 s. Le TSR n'y est pour rien : 8 311
+    sans anticrénelage.
+  - Cause : la calotte. L'ISM dessine une calotte construite à l'angle de contact de l'asset (6 × 16), Niagara
+    `SM_DropCap_Lo`, une demi-sphère aplatie par l'échelle. Les deux fabriques de sommets transforment les normales
+    par la rotation seule (`LocalVertexFactory.ush` `CalcTangentToWorldNoScale`, `NiagaraMeshVertexFactory.ush`
+    `GetParticleRotationNoScale`) ; ce sont le profil et les UV du dôme aplati qui diffèrent.
+  - Avec `SM_DropCap_Lo` des deux côtés (nouvelle option de capture `-DropSweatCapLo`) : 1 519. Le reste se trouve
+    sur le dessus du rebord, où des gouttes translucides se chevauchent et ne sont pas dessinées dans le même ordre.
+  - Recette : pour un rendu identique, générer une calotte à l'angle de contact de l'asset et régler
+    `NiagaraCapContactAngle`.
+- **Limites** (README du plugin) :
+  - particules d'une image : pas de position précédente, vélocité nulle pour une goutte qui glisse (traînée TSR
+    possible en mode Niagara seul) ;
+  - gouttelettes sans collision ;
+  - pas de `UNiagaraDataInterfaceDropSweat`, car la copie des tableaux reste sous 0,2 ms (§8.3, à revoir au 3.8 avec
+    les mesures).
+- Recettes pas à pas (Mesh Renderer sur `SM_DropCap_Lo`, éclaboussures sur `User.Impact*`) dans
+  `unreal/DropSweatHost/Plugins/DropSweat/README.md`, conformes à la construction du commandlet.

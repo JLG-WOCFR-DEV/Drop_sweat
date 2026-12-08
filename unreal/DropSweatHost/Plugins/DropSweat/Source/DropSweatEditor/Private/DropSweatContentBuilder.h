@@ -5,6 +5,8 @@
 #include "CoreMinimal.h"
 
 class UMaterial;
+class UMaterialInstanceConstant;
+class UMaterialInterface;
 class UMaterialFunction;
 class UStaticMesh;
 class UTexture2D;
@@ -30,6 +32,8 @@ namespace DropSweatContent
 
 	/** Goutte translucide couvrante : fond lu dans la couleur de scène à l'UV de la loupe (émissif) + spéculaire. */
 	UMaterial* BuildDropMaterial(const FString& Path, bool bCompile, FReport& Report);
+	/** Instance du matériau des gouttes pour les gouttes en vol (DropSweat_Falling = 1), pour Niagara. */
+	UMaterialInstanceConstant* BuildFallingDropInstance(const FString& Path, UMaterialInterface* Drop, FReport& Report);
 	UMaterialFunction* BuildWetnessFunction(const FString& Path, UTexture2D* Dry, FReport& Report);
 	UMaterial* BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, bool bCompile, FReport& Report);
 

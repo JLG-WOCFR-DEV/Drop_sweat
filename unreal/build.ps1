@@ -1,5 +1,5 @@
 # Commandes du plugin DropSweat (PLAN §8.6).
-#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map]]
+#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map] [-Niagara drops|splash]]
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
 # -NoHotReloadFromIDE (sinon « Unable to build while Live Coding is active »).
 param(
@@ -9,6 +9,7 @@ param(
     [switch]$Shots,
     [string]$Filter = 'DropSweat',
     [ValidateSet('ledge', 'character', 'map')] [string]$Scene = 'ledge',
+    [ValidateSet('', 'drops', 'splash')] [string]$Niagara = '',
     [string]$Engine = 'C:\Program Files\Epic Games\UE_5.9\Engine'
 )
 $ErrorActionPreference = 'Stop'
@@ -61,13 +62,16 @@ if ($Shots) {
     # captures de comparaison avec l'exemple Three.js (tools/shots/out/ex26) : rebord sous l'orage à 7,3 et 15,9 s,
     # puis en lecture 1 s après 7,3 s (ue-anim.png : traînées TSR). -Scene character (jalon 3.6) : personnage en
     # sueur à 20 et 45 s, pose figée, puis en lecture (tools/shots/out/ue36 ; retard au squelette dans le journal)
-    $out = Join-Path (Split-Path -Parent $root) $(if ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
+    # -Niagara drops|splash (jalon 3.7) : gouttes dessinées par NS_DropSweat_Drops (rendu ISM coupé, particules
+    # comparées aux poses ISM), ou éclaboussures NS_DropSweat_Splash sur les impacts (tools/shots/out/ue37)
+    $out = Join-Path (Split-Path -Parent $root) $(if ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
     New-Item -ItemType Directory -Force $out | Out-Null
-    $logName = "DropSweatShot-$Scene.log"
+    $logName = $(if ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
     # -Scene map : carte de démonstration générée par -Content, ouverte telle quelle
     $map = $(if ($Scene -eq 'map') { '/Game/DropSweatDemo/L_DropSweat_Demo' } else { '/Engine/Maps/Entry' })
     $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-windowed',
         '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", "-DropSweatScene=$Scene", '-DropSweatAnim', '-unattended', '-nosplash', "-log=$logName")
+    if ($Niagara) { $shotArgs += "-DropSweatNiagara=$Niagara" }
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $shotArgs -PassThru -Wait
     Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
     if ($p.ExitCode -ne 0) { throw "captures : code $($p.ExitCode)" }

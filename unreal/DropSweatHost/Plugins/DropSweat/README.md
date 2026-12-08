@@ -15,7 +15,10 @@ Tout est généré par le commandlet (`unreal/build.ps1 -Content`), rien n'est f
 | `Materials/M_DropSweat_Drop` | matériau des gouttes (défaut de `UDropSweatComponent::DropMaterial`) |
 | `Materials/MF_DropSweat_Wetness` | fonction d'humidité à insérer dans le matériau du support |
 | `Materials/M_DropSweat_DemoHost` | exemple de matériau de support utilisant la fonction |
+| `Materials/MI_DropSweat_DropFalling` | instance de `M_DropSweat_Drop` pour les gouttes en vol (`DropSweat_Falling` = 1) |
 | `Textures/T_DropSweat_Dry` | carte d'humidité nulle, défaut du paramètre `DropSweat_WetMap` |
+| `Niagara/NS_DropSweat_Drops` | système d'exemple : gouttes dessinées par Niagara (mode Niagara seul) |
+| `Niagara/NS_DropSweat_Splash` | système d'exemple : éclaboussures sur les impacts (mode hybride) |
 
 ## Mise en place sur un maillage
 
@@ -102,4 +105,130 @@ la surface (`Surface ForwardShading`) et une fausse caustique (`DropSweat_Causti
 
 ## Niagara
 
-Recettes (Mesh Renderer sur `SM_DropCap_Lo`, éclaboussures sur `User.Impact*`) : jalon 3.7.
+Le module `DropSweatNiagara` est facultatif : `DropSweat` n'inclut aucun en-tête Niagara et fonctionne seul (rendu
+ISM). Le pont `UDropSweatNiagaraBridge` s'abonne à l'évaluation d'un `UDropSweatComponent` et pousse chaque trame
+dans les paramètres `User.*` d'un `UNiagaraComponent`. Trois usages, sans changer l'asset :
+
+1. **Niagara seul** : `bRenderWithInstancedMesh = false` sur le composant DropSweat, un Mesh Renderer Niagara dessine
+   les gouttes (exemple : `NS_DropSweat_Drops`).
+2. **Hybride** : rendu ISM conservé, Niagara ne consomme que les impacts d'arcs pour des éclaboussures (exemple :
+   `NS_DropSweat_Splash`).
+3. **Sans Niagara** : le module n'est pas utilisé.
+
+### Branchement
+
+1. Sur l'acteur qui porte le `UDropSweatComponent`, ajouter un `UNiagaraComponent` (système ci-dessous) et un
+   `UDropSweatNiagaraBridge`. Les champs `DropSweat` et `Niagara` du pont désignent les composants ; vides, il prend
+   les premiers de l'acteur.
+2. `Space` : `World` (défaut) pour des émetteurs en espace monde ; `TargetMesh` pour des émetteurs en espace local,
+   le composant Niagara étant alors attaché au maillage support.
+3. `bPushDrops`, `bPushImpacts` : ce que le pont écrit. Il ne touche qu'aux paramètres que le système déclare, avec le
+   bon type ; les autres sont ignorés sans erreur.
+4. `bForceNiagaraTickLast` (défaut vrai) : le système tique en dernier et consomme la trame de l'image courante, sans
+   image de retard.
+
+### Contrat des paramètres `User.*`
+
+| Paramètre | Type | Contenu |
+| --- | --- | --- |
+| `User.DropCount` | `int` | nombre de gouttes de la trame |
+| `User.DropPosition` | `Array<Position>` | position de la goutte (centre de la base de la calotte, ou de la sphère) |
+| `User.DropRotation` | `Array<Quat>` | orientation du maillage unité |
+| `User.DropScale` | `Array<Vector>` | échelle du maillage unité (cm) |
+| `User.DropKind` | `Array<int>` | 0 posée (calotte), 1 en vol (sphère) |
+| `User.ImpactCount` | `int` | impacts d'arcs de l'image |
+| `User.ImpactPosition` | `Array<Position>` | point d'impact |
+| `User.ImpactDirection` | `Array<Vector>` | normale unité au point d'impact |
+| `User.LightDir` | `Vector` | direction de la lumière du composant DropSweat, normalisée |
+| `User.DropPosRadius`, `DropNormalStretch`, `DropDirPend`, `DropMisc` | `Array<Vector4>` | trame brute (`FDropSweatFrame`) |
+| `User.ImpactPosRadius`, `ImpactVelocity`, `ImpactNormal` | `Array<Vector4>` | impacts bruts (rayon en w ; rang en w) |
+| `User.Intensity`, `User.LoopTime`, `User.Dryness` | `float` | réglages du composant |
+
+Les poses des gouttes (`DropPosition`, `DropRotation`, `DropScale`) sont celles du rendu ISM, calculées par
+`UDropSweatComponent::ComputeDropTransform` : un système n'a qu'à les recopier. Les tableaux bruts servent à qui
+veut reconstruire la forme lui-même. Positions en cm, dans le repère choisi par `Space`.
+
+### Recette 1 : gouttes dessinées par Niagara (Mesh Renderer sur `SM_DropCap_Lo`)
+
+C'est la construction de `NS_DropSweat_Drops` (`DropSweatNiagaraBuilder.cpp`). Chaque image, l'émetteur fait naître
+une particule par goutte, la pose à l'indice de la goutte, puis la tue à l'image suivante.
+
+1. Nouveau système, un émetteur vide. Réglages de l'émetteur : **Sim Target** `CPUSim`, **Local Space** décoché
+   (avec `Space = World`), **Interpolated Spawning** à `No Interpolation` (une particule née dans l'image n'est pas
+   mise à jour dans cette image, sa pose reste celle de la trame).
+2. Paramètres utilisateur : `DropCount` (int), `DropPosition` (Array Position), `DropRotation` (Array Quat),
+   `DropScale` (Array Vector, classe *Array Float3*), `DropKind` (Array Int32), `LightDir` (Vector).
+3. **Emitter Update** : `Emitter State` (défaut), puis `Spawn Per Frame` avec `Spawn Count` lié à `User.DropCount`.
+4. **Particle Spawn** : un module *Set Parameters* sur `Particles.Position`, `Particles.MeshOrientation`,
+   `Particles.Scale`, `Particles.VisibilityTag`. Chaque entrée reçoit l'entrée dynamique `Select*FromArray`
+   correspondante (`SelectPositionFromArray`, `SelectQuaternionFromArray`, `SelectVectorFromArray`,
+   `SelectIntFromArray`) réglée ainsi :
+   - `Array Sampling Mode` = `Direct Set` ;
+   - le tableau lié au paramètre utilisateur ;
+   - `Direct Array Index` = entrée dynamique `Return Exec Index` (indice de la particule dans sa vague de naissance,
+     donc indice de la goutte).
+5. **Particle Update** : `Kill Particles` avec `Kill Particles` = vrai. Les particules vivent une image ; pas de
+   `Particle State`, sans quoi elles s'accumulent.
+6. Deux **Mesh Renderers** :
+   - calottes : maillage `SM_DropCap_Lo`, matériau `M_DropSweat_Drop`, **Renderer Visibility** 0 ;
+   - gouttes en vol : `SM_DropSphere`, `MI_DropSweat_DropFalling`, **Renderer Visibility** 1.
+
+   Dans chacun : *Cast Shadows* décoché, **Material Parameter Bindings** `DropSweat_LightDir` ← `User.LightDir`. Le
+   matériau doit avoir l'usage *Niagara Mesh Particles* (c'est le cas des matériaux du plugin).
+7. Sur le composant DropSweat : `bRenderWithInstancedMesh = false`. Sur le pont : `NiagaraCapContactAngle` = angle de
+   contact de la calotte du Mesh Renderer (90 pour `SM_DropCap_Lo`, `SM_DropCap_Hi`).
+
+Vérification (`build.ps1 -Shots -Niagara drops`) : à chaque image, particules et poses ISM sont comparées par indice.
+Sur 256 images (jusqu'à 836 gouttes) : nombre identique à chaque image, étiquettes justes, écart de position 5e-7 cm,
+d'échelle 6e-8, de rotation 0,03° (quaternions en flottants simples) ; poussée 0,2 ms au plus.
+
+Différences de rendu avec l'ISM :
+
+- **Calotte** : le rendu ISM dessine une calotte construite à l'angle de contact de l'asset (6 × 16), alors que la
+  recette dessine `SM_DropCap_Lo`, demi-sphère aplatie par l'échelle : profil et normales diffèrent, le bord est moins
+  sombre. Pour un rendu identique, générer une calotte à l'angle de contact de l'asset
+  (`DropSweatContent::BuildCapMesh`) et régler `NiagaraCapContactAngle` sur cet angle. Mesure : avec la même
+  calotte des deux côtés (`-DropSweatCapLo` en mode capture), l'écart d'image ISM / Niagara tombe de 8 357 à 1 519
+  pixels sur 1 024 000 (deux captures ISM successives : 11).
+- **Ordre de dessin** : là où des gouttes translucides se chevauchent (dessus du rebord), l'ordre diffère de celui
+  des instances ISM.
+- **Vecteurs de mouvement** : une particule recréée à chaque image n'a pas de position précédente ; la goutte qui
+  glisse sort une vélocité nulle (traînée TSR possible sur une goutte rapide). Le rendu ISM n'a pas cette limite.
+
+### Recette 2 : éclaboussures sur `User.Impact*` (mode hybride)
+
+C'est la construction de `NS_DropSweat_Splash` : six gouttelettes par impact, lancées dans un cône autour de la
+normale, soumises à la gravité, mortes en 0,25 à 0,5 s.
+
+1. Nouveau système, un émetteur vide, mêmes réglages qu'à la recette 1 (CPU, espace monde, pas d'interpolation).
+2. Paramètres utilisateur : `ImpactCount` (int), `ImpactPosition` (Array Position), `ImpactDirection` (Array Vector),
+   `LightDir` (Vector).
+3. **Emitter Update** : `Emitter State`, puis `Spawn Per Frame` avec `Spawn Count` = entrée dynamique `Multiply_Int`
+   (`A` lié à `User.ImpactCount`, `B` = 6).
+4. **Particle Spawn** :
+   - *Set Parameters* : `Particles.Position` = `SelectPositionFromArray` (`Direct Set`, `Position Array` lié à
+     `User.ImpactPosition`, `Direct Array Index` = `Divide_Int` (`A` = `Return Exec Index`, `B` = 6)) : la
+     gouttelette k appartient à l'impact k / 6 ;
+   - `Particles.Lifetime` = `UniformRangedFloat` (0,25 à 0,5) ; `Particles.Scale` = (0,05, 0,05, 0,05) (sphère
+     unité : gouttelettes de 0,5 mm) ;
+   - `Add Velocity in Cone` : `Cone Axis` = `SelectVectorFromArray` (mêmes réglages, tableau `User.ImpactDirection`),
+     `Cone Angle` = 50 (le module le traite comme l'ouverture totale : 24,8° au plus de la normale mesurés sur 30
+     gouttelettes), `Velocity Strength` = `UniformRangedFloat`
+     (40 à 110 cm/s).
+5. **Particle Update** : `Particle State`, `Gravity Force`, `Solve Forces and Velocity`.
+6. Un Mesh Renderer : `SM_DropSphere`, `MI_DropSweat_DropFalling`, liaison `DropSweat_LightDir` ← `User.LightDir`.
+7. Pont : `bPushDrops` peut rester vrai (le système ne déclare pas les paramètres de gouttes, rien n'est écrit) ;
+   rendu ISM conservé.
+
+Vérification (`build.ps1 -Shots -Niagara splash`, lecture de 6 s) : 5 impacts, 30 gouttelettes nées (six par impact
+à chaque image), sur le point d'impact à 3e-7 cm, à 24,8° au plus de la normale, vitesses de 42 à 104 cm/s. Limites :
+pas de collision des gouttelettes (elles traversent le support), pas de trace d'humidité à leur arrivée.
+
+### Contenu généré
+
+Les deux systèmes sont produits par le commandlet comme les matériaux (`DropSweatNiagaraBuilder.cpp`), par les API
+d'édition de pile de `NiagaraEditor` (`AddScriptModuleToStack`, `SetLinkedParameterValueForFunctionInput`,
+`SetDynamicInputForFunctionInput`, broches de surcharge), puis compilés et vérifiés : 4/4 scripts VM valides, sans
+erreur ni avertissement. `-run=DropSweatBuild -NiagaraInputs` liste les entrées de chaque module et les valeurs
+écrites. Le test `DropSweat.Niagara.Assets` relit les deux systèmes : scripts compilés, paramètres du contrat
+déclarés, poses poussées identiques à `ComputeDropTransform`.
