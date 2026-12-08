@@ -1,0 +1,85 @@
+// Boucle bakée importée d'un fichier .dsweat (PLAN §8.2). Le fichier est conservé tel quel, sans le bloc WETM :
+// la carte d'humidité est portée par WetTexture. Le contenu est décodé au chargement (GetFile).
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "DropSweatFile.h"
+#include "DropSweatAsset.generated.h"
+
+class UTexture2D;
+class UAssetImportData;
+
+UCLASS(BlueprintType)
+class DROPSWEAT_API UDropSweatAsset : public UDataAsset
+{
+	GENERATED_BODY()
+
+public:
+	/** Carte d'humidité (RGBA8 : instants R, G ; forces B, A), filtrage au plus proche, sans mip ni sRGB. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "DropSweat")
+	TObjectPtr<UTexture2D> WetTexture;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	float LoopDuration = 0.f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	FString LoopKind;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 NumTracks = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 NumKeys = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 NumArcs = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 MaxConcurrent = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 ProxyVertices = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 ProxyTriangles = 0;
+
+	/** humidité moyenne sur la boucle (niveau de détail 2) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	float WetMean = 0.f;
+
+	/** mètres par unité d'UV de la carte */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	float MetersPerUV = 0.f;
+
+	/** durée de séchage (s), paramètre du bake */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	float DryTime = 0.f;
+
+#if WITH_EDITORONLY_DATA
+	UPROPERTY(VisibleAnywhere, Instanced, Category = "ImportSettings")
+	TObjectPtr<UAssetImportData> AssetImportData;
+#endif
+
+	/** Remplace le contenu par un fichier .dsweat (de préférence sans WETM). Faux et message si invalide. */
+	bool SetFileData(TArray<uint8>&& Bytes, FString& OutError);
+
+	/** Contenu décodé (vide si le fichier est invalide). */
+	const FDropSweatFile& GetFile() const { return Decoded; }
+	bool IsValidFile() const { return bDecoded; }
+	TConstArrayView<uint8> GetFileData() const { return FileData; }
+
+	virtual void Serialize(FArchive& Ar) override;
+	virtual void PostLoad() override;
+	virtual void PostInitProperties() override;
+#if WITH_EDITOR
+	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+#endif
+
+private:
+	bool DecodeFileData(FString& OutError);
+
+	TArray<uint8> FileData;
+	FDropSweatFile Decoded;
+	bool bDecoded = false;
+};

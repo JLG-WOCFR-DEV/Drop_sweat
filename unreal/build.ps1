@@ -40,6 +40,14 @@ if ($Content) {
     if ($LASTEXITCODE -ne 0) { throw "DropSweatBuild : code $LASTEXITCODE" }
 }
 if ($Test) {
-    & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $project "-ExecCmds=Automation RunTests $Filter; Quit" -unattended -nullrhi -nosplash -log
-    if ($LASTEXITCODE -ne 0) { throw "Automation : code $LASTEXITCODE" }
+    & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $project "-ExecCmds=Automation RunTests $Filter; Quit" -unattended -nullrhi -nosplash -log | Out-Null
+    $code = $LASTEXITCODE
+    # résumé tiré du log du projet (la sortie standard de l'éditeur ne contient pas les résultats)
+    $log = Join-Path $root 'DropSweatHost\Saved\Logs\DropSweatHost.log'
+    $done = Select-String -Path $log -Pattern 'Test Completed\. Result=\{(\w+)\}.*Path=\{([^}]+)\}'
+    $done | ForEach-Object { Write-Host ("{0,-8} {1}" -f $_.Matches[0].Groups[1].Value, $_.Matches[0].Groups[2].Value) }
+    Select-String -Path $log -Pattern 'LogAutomationController: Error' | ForEach-Object { Write-Host $_.Line }
+    $failed = @($done | Where-Object { $_.Matches[0].Groups[1].Value -ne 'Success' }).Count
+    if (-not $done) { throw 'Automation : aucun test exécuté' }
+    if ($code -ne 0 -or $failed) { throw "Automation : $failed échec(s), code $code" }
 }

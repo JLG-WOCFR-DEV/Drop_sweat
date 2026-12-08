@@ -609,3 +609,34 @@ de référence à régénérer.
   moi). Les commandes du §8.6 passent par un commandlet ou par `Automation RunTests …; Quit`, qui ne sont pas
   concernés. Les « LogAutomationTest: Error: Condition failed » du démarrage viennent du moteur (avant tout code du
   plugin).
+
+
+## 2026-12-08 — Jalon 3.2 (import)
+
+- `FDropSweatFile` (module `DropSweat`, sans dépendance au rendu) : décodeur C++ du format v1, ligne à ligne sur
+  `decodeDsweat` / `validateDsweat` :
+  - lecture petit-boutiste sans contrainte d'alignement ;
+  - blocs inconnus sautés, bloc en double, version > 1, troncature et octets en trop refusés ;
+  - mêmes contrôles de cohérence que `validateDsweat` ;
+  - `ParseMeta` lit les champs de META utiles au lecteur (module moteur `Json`, ajouté en dépendance privée : pas
+    du code tiers) ;
+  - `StripBlock` recopie le fichier sans un bloc.
+- `UDropSweatAsset : UDataAsset` :
+  - conserve le fichier tel quel **sans le bloc `WETM`** (tableau d'octets sérialisé d'un bloc), décodé au
+    chargement ;
+  - expose les compteurs en lecture seule (durée, pistes, clés, arcs, proxy, `wetMean`, `metersPerUV`, `dryTime`),
+    la texture `WetTexture` et `AssetImportData` (chemin source pour une réimportation future).
+- `UDropSweatAssetFactory` (`.dsweat`) : décode, crée l'asset et, s'il y a une carte, la texture `<nom>_Wet` dans son
+  propre paquet :
+  - RGBA8 du fichier recopié en `TSF_BGRA8` ;
+  - `TC_VectorDisplacementmap`, sans sRGB, sans mip, `TF_Nearest`, bords bloqués ;
+  - la ligne 0 du fichier (v = 0) devient la ligne 0 de la texture, puisque glTF et Unreal placent tous deux
+    l'origine des UV en haut à gauche (à confirmer visuellement au jalon 3.4) ;
+  - `bNeverStream` n'existe pas en 5.9 (vérifié) : non utilisé.
+- Tests d'automatisation (`unreal/build.ps1 -Test`, qui affiche maintenant le résultat de chaque test tiré du log) :
+  - `DropSweat.Format.ReadGolden` sur `tools/golden/sphere-sweat.dsweat` : compteurs décodés = `META.counts`,
+    sommets et triangles = `META.mesh`, boîte englobante = positions, carte 64², `loopSeconds` = celui de
+    `sphere-sweat.eval.json` ; troncature, signature et version 2 refusées ; sans `WETM`, même contenu et même JSON ;
+  - `DropSweat.Import.Factory` : la fabrique crée l'asset (mêmes compteurs, `WETM` retiré) et la texture
+    (64², BGRA8, réglages ci-dessus) ; les 4 096 texels sont identiques au fichier, avec R et B échangés.
+  - **Les deux sont verts** (éditeur sans rendu, environ 90 s démarrage compris).
