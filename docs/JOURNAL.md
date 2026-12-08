@@ -640,3 +640,26 @@ de référence à régénérer.
   - `DropSweat.Import.Factory` : la fabrique crée l'asset (mêmes compteurs, `WETM` retiré) et la texture
     (64², BGRA8, réglages ci-dessus) ; les 4 096 texels sont identiques au fichier, avec R et B échangés.
   - **Les deux sont verts** (éditeur sans rendu, environ 90 s démarrage compris).
+
+
+## 2026-12-08 — Jalon 3.3 (évaluateur C++)
+
+- `FDropSweatEvaluator` (module `DropSweat`) : portage ligne à ligne de `TrackEvaluator`, avec le même ordre
+  d'opérations en `double`. Les directions mémorisées restent en `float`, comme le `Float32Array` de la référence.
+  Repris tels quels : curseur amorti et dichotomie, copies multiples, fondus `CUT` et `FADE_IN`, direction de repli,
+  graine `shapeSeed` (`splitmix32` en arithmétique 32 bits non signée) et `%` de JavaScript (`FMath::Fmod`).
+- `IDropSweatSurface` (position, normale) et `FDropSweatProxySurface` (normales de sommets pondérées par l'aire,
+  comme `ProxySampler`). La surface squelettique du jalon 3.6 implémentera la même interface.
+- `FDropSweatFrame` (`USTRUCT`) :
+  - contenu : `PosRadius`, `NormalStretch`, `DirPend`, `Misc` (`TArray<FVector4f>`, disposition des attributs
+    Three.js), plus identifiant, nature, temps de piste, `LoopTime` et `Impacts` (`FDropSweatImpact`, lisible en
+    Blueprint) ;
+  - la trame est écrite dans l'espace demandé (`FDropSweatSpace` : permutation signée des axes, puis échelle) ;
+    l'identité donne le repère du fichier, la liaison du jalon 3.4 fournira le passage en cm, Z en haut.
+- Tests (verts) :
+  - `DropSweat.Evaluator.Parity` : protocole du fichier de référence (20 instants, `prevTau` chaîné, intensité 1) ;
+    nombre d'instances exact aux 20 instants, 1 525 instances consignées et 141 impacts comparés ; **écart maximal
+    5e-7** (temps relatif 2e-16, positions 4e-8 m), contre une tolérance de 1e-4. L'écart restant est l'arrondi à 7
+    chiffres du JSON ;
+  - `DropSweat.Evaluator.Space` : (x, y, z) m → (x, −z, y) cm, positions et rayons ×100 à 1e-4 cm près, normales
+    permutées, mêmes impacts.
