@@ -53,15 +53,16 @@ export function grid(size: number, n: number, alternate = false): RawMesh {
 
 /** Sphère UV (avec couture et pôles dupliqués, comme SphereGeometry). */
 export function uvSphere(radius: number, ws: number, hs: number): RawMesh {
-  const P: number[] = [], I: number[] = [];
+  const P: number[] = [], I: number[] = [], U: number[] = [];
   for (let y = 0; y <= hs; y++) for (let x = 0; x <= ws; x++) {
     const u = x / ws, v = y / hs;
     P.push(-radius * Math.cos(u * 2 * Math.PI) * Math.sin(v * Math.PI), radius * Math.cos(v * Math.PI), radius * Math.sin(u * 2 * Math.PI) * Math.sin(v * Math.PI));
+    U.push(u, 1 - v);
   }
   for (let y = 0; y < hs; y++) for (let x = 0; x < ws; x++) {
     const a = y * (ws + 1) + x + 1, b = y * (ws + 1) + x, c = (y + 1) * (ws + 1) + x, d = (y + 1) * (ws + 1) + x + 1;
     if (y !== 0) I.push(a, b, d);
     if (y !== hs - 1) I.push(b, c, d);
   }
-  return { positions: Float32Array.from(P), indices: Uint32Array.from(I) };
+  return { positions: Float32Array.from(P), indices: Uint32Array.from(I), uvs: Float32Array.from(U) };
 }

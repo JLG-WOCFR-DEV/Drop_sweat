@@ -1,0 +1,10 @@
+[
+ { "name": "23_atlas_corner_sweat", "query": "scene=sphere&preset=sweat&t=30&campos=0.06,0.06,0.06" },
+ { "name": "23_atlas_corner_dbg", "query": "scene=sphere&preset=sweat&t=30&campos=0.06,0.06,0.06&wetdebug=1" },
+ { "name": "23_atlas_edge_cond", "query": "scene=sphere&preset=condensation&t=30&campos=0.075,0.02,0.075" },
+ { "name": "23_uv_seam_stone", "query": "scene=uvsphere&preset=sweat&t=30&cam=seam&mat=stone" },
+ { "name": "23_uv_pole_stone", "query": "scene=uvsphere&preset=sweat&t=30&cam=pole&mat=stone" },
+ { "name": "23_uv_front_stone", "query": "scene=uvsphere&preset=sweat&t=30&mat=stone" },
+ { "name": "23_uv_baked_seam_dbg", "query": "scene=uvsphere&preset=sweat&cam=seam&t=30&bake=1&showbaked=1&bakeres=2048&wetdebug=1", "timeout": 300000 },
+ { "name": "23_uv_baked_seam_stone", "query": "scene=uvsphere&preset=sweat&mat=stone&cam=seam&t=30&bake=1&showbaked=1&bakeres=2048", "timeout": 300000 }
+]

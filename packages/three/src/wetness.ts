@@ -1,4 +1,4 @@
-import { DataTexture, FloatType, RGBAFormat, NearestFilter, ClampToEdgeWrapping, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
+import { DataTexture, FloatType, UnsignedByteType, RGBAFormat, NearestFilter, ClampToEdgeWrapping, NoColorSpace, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
 // Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
 // on les désactive ici, les shaders sont vérifiés par les captures.
@@ -95,6 +95,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     /** masque global de la micro-condensation (0..1) */
     microMask: uniform(1),
     regrowTime: uniform(opts.regrowTime ?? 6),
+    /** diagnostic : 1 = affiche (humidité, hauteur du film, couverture micro) en RVB à la place du rendu */
+    debugView: uniform(0),
   };
   (u.size as any).value = { x: source.width, y: source.height };
   const wetTex = texture(source.texture);
@@ -183,6 +185,9 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     return fDet.abs().mul(vN).sub(vGrad).normalize();
   });
   mat.normalNode = perturbed();
+  const dbg = u.debugView.greaterThan(0.5);
+  mat.colorNode = dbg.select(vec3(0), mat.colorNode as any);
+  mat.emissiveNode = dbg.select(vec3(wet, wetH, mc.y), (mat.emissiveNode as any) ?? vec3(0));
   mat.needsUpdate = true;
   void vec3; void step;
 
@@ -228,4 +233,18 @@ export function wetSourceFromFloat(data: Float32Array, width: number, height: nu
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return { source: { texture: tex, width, height, timeDecode: 1, loop: 0 }, texture: tex };
+}
+
+/**
+ * Source « fichier » : bloc WETM d'un `.dsweat` (RGBA8, lignes de bas en haut, instants normalisés par la durée de
+ * boucle, FORMAT.md). `loopSeconds` = META.loopDuration.
+ */
+export function wetSourceFromImage(data: Uint8Array, width: number, height: number, loopSeconds: number): { source: WetSource; texture: DataTexture } {
+  const tex = new DataTexture(data, width, height, RGBAFormat, UnsignedByteType);
+  tex.colorSpace = NoColorSpace;
+  tex.minFilter = tex.magFilter = NearestFilter;
+  tex.wrapS = tex.wrapT = ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return { source: { texture: tex, width, height, timeDecode: loopSeconds, loop: loopSeconds }, texture: tex };
 }

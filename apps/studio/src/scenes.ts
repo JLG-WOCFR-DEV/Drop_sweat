@@ -1,8 +1,9 @@
 import * as THREE from 'three/webgpu';
+import { positionLocal, mx_noise_float, materialColor, float } from 'three/tsl';
 import { boxAtlas } from '@drop-sweat/core';
 
-export type SceneName = 'plane' | 'sphere' | 'torus' | 'ledge' | 'can';
-export const SCENES: SceneName[] = ['plane', 'sphere', 'torus', 'ledge', 'can'];
+export type SceneName = 'plane' | 'sphere' | 'uvsphere' | 'torus' | 'ledge' | 'can';
+export const SCENES: SceneName[] = ['plane', 'sphere', 'uvsphere', 'torus', 'ledge', 'can'];
 
 export interface TestScene {
   name: string;
@@ -22,7 +23,9 @@ function withAtlas(g: THREE.BufferGeometry, res = 1024) {
   const pos = ni.getAttribute('position').array as Float32Array;
   const at = boxAtlas(pos, res);
   ni.setAttribute('uv', new THREE.BufferAttribute(at.uvs, 2));
-  ni.computeVertexNormals();
+  // normales lisses de la géométrie d'origine : recalculées sur la géométrie non indexée, elles seraient plates par
+  // face et chaque facette réfléchirait la lumière en bloc (rectangles nets sur la sphère, jalons 1.9 à 2.3)
+  if (!ni.getAttribute('normal')) ni.computeVertexNormals();
   return { geometry: ni, metersPerUV: at.metersPerUV };
 }
 
@@ -39,6 +42,13 @@ export function buildScene(name: string, opts: { tilt?: number } = {}): TestScen
       const { geometry, metersPerUV } = withAtlas(new THREE.SphereGeometry(0.08, 128, 96));
       return { name, geometry, metersPerUV, material: 'skin', rotation: new THREE.Euler(), target: new THREE.Vector3(0, 0, 0),
         cams: { front: [0, 0.03, 0.3], close: [0.02, 0.0, 0.14], side: [0.25, -0.05, 0.12], under: [0.12, -0.18, 0.12] } };
+    }
+    case 'uvsphere': {
+      // UV natifs de SphereGeometry : couture sur le méridien u = 0 (côté −X) et pôles dégénérés. Densité de texels
+      // non uniforme (u couvre 2πr, v couvre πr) : metersPerUV est donné pour u.
+      const g = new THREE.SphereGeometry(0.08, 128, 96).toNonIndexed();
+      return { name, geometry: g, metersPerUV: 2 * Math.PI * 0.08, material: 'skin', rotation: new THREE.Euler(), target: new THREE.Vector3(0, 0, 0),
+        cams: { front: [0, 0.03, 0.3], seam: [-0.12, 0.02, 0.0], seamClose: [-0.1, 0.0, 0.01], pole: [0.01, 0.13, 0.03], under: [0.03, -0.13, 0.02] } };
     }
     case 'torus': {
       const g = new THREE.TorusGeometry(0.07, 0.025, 48, 128);
@@ -146,46 +156,11 @@ export function supportMaterial(kind: TestScene['material']): THREE.MeshPhysical
     case 'stone': m.color.set(0x8c8a84); m.roughness = 0.85; break;
     case 'metal': m.color.set(0xb8c0c8); m.roughness = 0.3; m.metalness = 1; break;
   }
-  return m;
-}
-
-/** Petite texture de grain (albédo) pour donner du détail aux supports. */
-export function grainTexture(kind: TestScene['material'], size = 512): THREE.DataTexture {
-  const data = new Uint8Array(size * size * 4);
-  let s = 12345 + kind.length * 77;
-  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
-  const base = new Float32Array(size * size);
-  for (let i = 0; i < base.length; i++) base[i] = rnd();
-  // flou en boîte (2 passes) pour un grain plus doux
-  const blur = (src: Float32Array, r: number) => {
-    const out = new Float32Array(src.length);
-    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-      let acc = 0, n = 0;
-      for (let d = -r; d <= r; d++) { acc += src[y * size + ((x + d + size) % size)]; n++; }
-      out[y * size + x] = acc / n;
-    }
-    const out2 = new Float32Array(src.length);
-    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-      let acc = 0, n = 0;
-      for (let d = -r; d <= r; d++) { acc += out[((y + d + size) % size) * size + x]; n++; }
-      out2[y * size + x] = acc / n;
-    }
-    return out2;
-  };
-  const coarse = blur(base, 6), fine = blur(base, 1);
+  // Grain d'albédo en bruit 3D de l'espace objet (mètres) : continu à travers les coutures d'UV, contrairement à
+  // une texture plaquée sur l'atlas (qui faisait apparaître chaque carte comme un bloc).
   const amp = kind === 'stone' ? 0.9 : kind === 'skin' ? 0.35 : kind === 'paint' ? 0.25 : 0.2;
-  for (let i = 0; i < base.length; i++) {
-    const v = 1 + amp * ((coarse[i] - 0.5) * 3 + (fine[i] - 0.5) * 1.2);
-    const c = Math.max(0, Math.min(255, Math.round(200 * v)));
-    data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = c; data[i * 4 + 3] = 255;
-  }
-  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(6, 6);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.generateMipmaps = true;
-  t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.magFilter = THREE.LinearFilter;
-  t.needsUpdate = true;
-  return t;
+  const p = positionLocal;
+  const g = mx_noise_float(p.mul(450)).mul(0.9).add(mx_noise_float(p.mul(2200).add(17.3)).mul(0.35));
+  m.colorNode = materialColor.mul(float(1).add(g.mul(amp)));
+  return m;
 }

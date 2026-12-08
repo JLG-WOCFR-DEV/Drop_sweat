@@ -6,6 +6,9 @@ import { hash32 } from '@drop-sweat/core';
  * un dépôt (sphère) écrit les texels proches. Deux passages par texel (instant, force).
  * Le même code sert l'aperçu live (Float32, secondes) et le bake.
  */
+/** profil d'un dépôt, en rayons de traînée */
+const EDGE_IN = 0.55, EDGE_OUT = 1.15;
+
 export class WetMapRasterizer {
   readonly width: number;
   readonly height: number;
@@ -104,8 +107,12 @@ export class WetMapRasterizer {
     this.dirty = true;
   }
 
-  /** Mouille les texels à moins de r de (x, y, z) à l'instant `time` (s). */
-  deposit(x: number, y: number, z: number, r: number, time: number, strength = 1): void {
+  /**
+   * Mouille les texels autour de (x, y, z) à l'instant `time` (s) : force pleine jusqu'à EDGE_IN·r, puis décroissance
+   * lisse jusqu'à 0 en EDGE_OUT·r. Un bord franc, une fois filtré bilinéairement, dessine les texels en escalier.
+   */
+  deposit(x: number, y: number, z: number, r0: number, time: number, strength = 1): void {
+    const r = r0 * EDGE_OUT, inner = EDGE_IN / EDGE_OUT;
     const c = this.cell, mask = this.tableSize - 1, d = this.data, P = this.texPos, K = this.cellKey;
     const x0 = Math.floor((x - r) / c), x1 = Math.floor((x + r) / c);
     const y0 = Math.floor((y - r) / c), y1 = Math.floor((y + r) / c);
@@ -120,8 +127,10 @@ export class WetMapRasterizer {
         const ex = P[i * 3] - x, ey = P[i * 3 + 1] - y, ez = P[i * 3 + 2] - z;
         const dd = ex * ex + ey * ey + ez * ez;
         if (dd > r2) continue;
-        // bord adouci : force décroissante vers le bord de la traînée
-        const f = strength * (1 - 0.6 * (dd / r2));
+        const xr = Math.sqrt(dd / r2);
+        let f = strength;
+        if (xr > inner) { const t = (xr - inner) / (1 - inner); f *= 1 - t * t * (3 - 2 * t); }
+        if (f <= 0) continue;
         const o = this.texIndex[i] * 4;
         if (d[o + 2] <= 0 || time - d[o] > this.minSeparation) {
           d[o + 1] = d[o]; d[o + 3] = d[o + 2]; d[o] = time; d[o + 2] = f;

@@ -234,3 +234,45 @@ lectures d'humidité mises en cache par triangle, WASM.
   `tsc` propre.
 - Captures `22_bake_*` (sphère sueur, plan pluie légère, panneau ouvert après bake) regardées : rapport lisible,
   rendu live inchangé.
+
+## 2026-12-08 — Jalon 2.3 (carte d'humidité)
+
+- **Correction d'un constat du jalon 1.9** : les rectangles blancs à bords francs sur les zones mouillées n'étaient pas
+  des reflets de `RoomEnvironment`. Ils ne bougent pas quand on tourne l'environnement (`envy=160`) : ce sont les
+  facettes de la sphère. `withAtlas` (Studio) recalculait les normales après `toNonIndexed()`, d'où des normales
+  plates par face. Chaque quadrilatère latitude/longitude renvoyait le soleil en bloc dans le vernis du film d'eau, et
+  les mêmes facettes faisaient varier l'éclairage diffus du support. Les normales lisses de la géométrie d'origine sont
+  conservées. Plus aucun rectangle sur les captures.
+- Grain d'albédo des supports de test : bruit 3D en espace objet (`mx_noise_float`, r187) au lieu d'une texture
+  plaquée sur l'atlas, qui découpait chaque carte d'UV en bloc. Sans cette correction, aucune couture de la carte
+  d'humidité n'était jugeable.
+- Diagnostic : `?wetdebug=1` affiche (humidité, hauteur du film, couverture micro) en RVB. Constat : l'humidité est
+  continue à travers les frontières de cartes. Il reste des escaliers de texels en gros plan, car une traînée fait
+  3 à 5 texels de large en 1024² (0,35 mm par texel sur la sphère de 8 cm).
+- Rasteriseur : profil de dépôt plein jusqu'à 0,55 r puis décroissance lisse (smoothstep) jusqu'à 1,15 r, au lieu d'un
+  bord franc à 0,4. Le filtrage bilinéaire dessinait ce bord en escalier.
+- Scène `uvsphere` : `SphereGeometry` avec ses UV natifs (couture sur le méridien côté −X, pôles dégénérés), caméras
+  `seam`, `seamClose`, `pole`. Paramètres de contrôle `?mat=` (matériau imposé) et `?campos=x,y,z`.
+- Test `packages/bake/test/wetmap.test.ts` sur la sphère UV en 2048², avec l'échantillonnage exact du shader (UV du
+  maillage interpolés dans le triangle le plus proche, bilinéaire sur les centres de texels) :
+  - traînée à cheval sur la couture, comparée de part et d'autre (¼ à 4 texels) sur tout son profil : écart maximal
+    0,0001, centre ≥ 0,95 ;
+  - dépôt au pôle, 24 directions à 0,5 et 1 mm : toutes ≥ 0,95, écart < 0,05.
+  Les UV analytiques ne conviennent pas près du pôle : le triangle polaire a son sommet en u = x/ws, et un point
+  peut tomber dans un trou de l'atlas que le shader n'échantillonne jamais.
+- Carte bakée affichable dans le Studio (case « carte bakée », `?showbaked=1`) via `wetSourceFromImage` (RGBA8,
+  instants × T, âge modulo T). Captures de la carte bakée 2048² sur la couture, en diagnostic et en rendu : continue,
+  pas de couture visible.
+- Coût du rasteriseur (sphère UV, 24 320 triangles) : construction 99 ms en 1024², 355 ms en 2048², 1,4 s en 4096² ;
+  dilatation ≤ 2 ms.
+- **Taille** : carte RGBA8 2048² = 16,8 Mo brute ; deflate 4,9 Mo (50 % de texels mouillés, instants peu
+  compressibles). Le bake du Studio passe par défaut en 1024² (4,2 Mo brute), avec un choix 1024/2048/4096. Le format
+  v1 reste brut : l'import Unreal convertira la carte en texture compressée, et un serveur web compresse le transfert.
+  Un bloc compressé (`WETZ`) est envisageable à l'étape 4.
+- Deux passages en boucle : instants ramenés modulo T à l'encodage. Deux dépôts de part et d'autre de la fin de
+  période, à moins de 0,5 s, occupent deux passages au lieu d'un ; sans conséquence visible (il faut un troisième
+  passage dans la même seconde pour perdre l'ancien).
+- Captures `tools/shots/seam23.json` (8 vues : atlas, sphère UV, couture, pôle, carte bakée) et 4 scènes (tore,
+  canette, corniche, plan) regardées : normales lisses partout, pas de couture.
+- 31 tests verts, `tsc` propre. Hachages de référence inchangés : les UV ajoutés aux maillages de test ne touchent pas
+  la simulation.

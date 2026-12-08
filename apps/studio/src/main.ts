@@ -2,9 +2,10 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Pane } from 'tweakpane';
-import { DropField, applyWetness, wetSourceFromFloat } from '@drop-sweat/three';
+import { DropField, applyWetness, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
+import { decodeDsweat, parseMeta } from '@drop-sweat/format';
 import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, type DropParams } from '@drop-sweat/core';
-import { buildScene, supportMaterial, grainTexture, SCENES } from './scenes.ts';
+import { buildScene, supportMaterial, SCENES } from './scenes.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, type LiveSim } from './simBridge.ts';
 
 const Q = new URLSearchParams(location.search);
@@ -49,6 +50,10 @@ const state = {
   speed: qn('speed', 1),
   intensity: qn('intensity', 1),
   wetRes: qn('wetres', 1024),
+  /** résolution de la carte du bake (pleine résolution, PLAN §6.3) */
+  bakeRes: qn('bakeres', 1024),
+  /** affiche la carte d'humidité du dernier bake (boucle) au lieu de la carte live */
+  showBaked: Q.has('showbaked'),
   stats: '',
   bake: 'aucun bake',
 };
@@ -59,6 +64,9 @@ let field: DropField | null = null;
 let live: LiveSim | null = null;
 let wet: ReturnType<typeof applyWetness> | null = null;
 let wetTex: THREE.DataTexture | null = null;
+let baked: Uint8Array | null = null;
+let bakedWet: WetSource | null = null;
+let liveWet: WetSource | null = null;
 let ts = buildScene(state.scene, { tilt: state.tilt });
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
 /** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
@@ -73,8 +81,10 @@ function objectGravity(): [number, number, number] {
 function rebuildScene() {
   if (host) { scene.remove(host); host.geometry.dispose(); field?.dispose(); }
   ts = buildScene(state.scene, { tilt: state.tilt });
+  // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
+  const forced = Q.get('mat');
+  if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
   const mat = supportMaterial(ts.material);
-  mat.map = grainTexture(ts.material);
   host = new THREE.Mesh(ts.geometry, mat);
   host.rotation.copy(ts.rotation);
   scene.add(host);
@@ -93,17 +103,21 @@ function rebuildSim() {
   live = createLiveSim(ts, proxy, params, state.wetRes);
   const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
   wetTex = texture;
+  liveWet = source;
   if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime, metersPerUV: ts.metersPerUV });
-  else wet.setSource(source);
+  applyWetSource();
   wet.uniforms.dryTime.value = params.dryTime;
   wet.uniforms.metersPerUV.value = ts.metersPerUV;
   wet.uniforms.microDensity.value = qn('micro', MICRO[state.preset] ?? 0);
+  wet.uniforms.debugView.value = qn('wetdebug', 0);
   field!.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
   field!.material.dropUniforms.caustic.value = qn('caustic', 0.8);
 }
 
 function setCam(name: string) {
-  const c = ts.cams[name] ?? ts.cams.front;
+  // ?campos=x,y,z : position libre (captures de contrôle)
+  const free = Q.get('campos')?.split(',').map(Number);
+  const c = free && free.length === 3 && free.every(Number.isFinite) ? free : (ts.cams[name] ?? ts.cams.front);
   camera.position.set(c[0], c[1], c[2]);
   controls.target.copy(ts.target);
   controls.update();
@@ -127,7 +141,7 @@ if (!shot) {
   pane = new Pane({ title: 'Drop_sweat Studio' }) as any;
   const fScene = pane.addFolder({ title: 'Scène' });
   fScene.addBinding(state, 'scene', { options: Object.fromEntries(SCENES.map((s) => [s, s])) }).on('change', () => rebuildScene());
-  fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under' } }).on('change', () => setCam(state.cam));
+  fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under', seam: 'seam', pole: 'pole' } }).on('change', () => setCam(state.cam));
   fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison plan' }).on('change', () => { if (state.scene === 'plane') rebuildScene(); });
   fScene.addBinding(sun.position, 'x', { min: -1, max: 1, label: 'soleil x' });
   fScene.addBinding(sun.position, 'z', { min: -1, max: 1, label: 'soleil z' });
@@ -186,6 +200,8 @@ if (!shot) {
   fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
   const fB = pane.addFolder({ title: 'Bake' });
   fB.addButton({ title: 'Baker la boucle' }).on('click', () => startBake());
+  fB.addBinding(state, 'bakeRes', { options: { '1024²': 1024, '2048²': 2048, '4096²': 4096 }, label: 'carte' });
+  fB.addBinding(state, 'showBaked', { label: 'carte bakée' }).on('change', () => applyWetSource());
   fB.addButton({ title: 'Télécharger .dsweat' }).on('click', () => downloadBake());
   fB.addBinding(state, 'bake', { readonly: true, multiline: true, rows: 7, label: '' });
   const fD = pane.addFolder({ title: 'Diagnostic' });
@@ -193,7 +209,12 @@ if (!shot) {
 }
 
 // ---------------------------------------------------------------- bake
-let baked: Uint8Array | null = null;
+/** carte d'humidité affichée : live, ou celle du dernier bake si demandé */
+function applyWetSource() {
+  if (!wet) return;
+  const s = state.showBaked && bakedWet ? bakedWet : liveWet;
+  if (s) wet.setSource(s);
+}
 let baking = false;
 let bakeDone = !Q.has('bake');
 function startBake() {
@@ -204,7 +225,7 @@ function startBake() {
     positions: Float32Array.from(g.getAttribute('position').array as Float32Array),
     indices: g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : null,
     uvs: g.getAttribute('uv') ? Float32Array.from(g.getAttribute('uv').array as Float32Array) : null,
-    params: { ...params, gravity: objectGravity() }, wetRes: state.wetRes, metersPerUV: ts.metersPerUV,
+    params: { ...params, gravity: objectGravity() }, wetRes: state.bakeRes, metersPerUV: ts.metersPerUV,
   };
   const w = new Worker(new URL('./bakeWorker.ts', import.meta.url), { type: 'module' });
   const t0 = performance.now();
@@ -216,6 +237,13 @@ function startBake() {
     if (m.kind === 'error') { state.bake = `échec : ${m.msg}`; console.error(m.msg); return; }
     const r = m.report;
     baked = m.bytes;
+    const f = decodeDsweat(m.bytes);
+    if (f.wetMap) {
+      const meta = parseMeta(f);
+      bakedWet?.texture.dispose();
+      bakedWet = wetSourceFromImage(f.wetMap.data, f.wetMap.width, f.wetMap.height, meta.loopDuration).source;
+      applyWetSource();
+    }
     const kind = r.kind === 'exact' ? `exacte${r.cycle > 1 ? `, ${r.cycle} périodes` : ''}` : 'approchée';
     state.bake = `boucle ${kind} ${(r.loopTicks / 120).toFixed(1)} s
 ` +
