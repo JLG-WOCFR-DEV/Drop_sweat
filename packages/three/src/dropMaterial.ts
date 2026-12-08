@@ -1,9 +1,13 @@
 import { MeshPhysicalNodeMaterial, Color } from 'three/webgpu';
-import {
+import * as TSLTyped from 'three/tsl';
+// Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
+// on les désactive ici, les shaders sont vérifiés par les captures.
+const TSL: any = TSLTyped;
+const {
   Fn, attribute, uniform, float, vec2, vec3, sin, cos, select, min, max, normalize, cross, dot, abs, mix,
   normalLocal, normalView, screenUV, viewportSharedTexture, PI, clamp, pow, positionLocal,
   varyingProperty, modelViewMatrix, cameraProjectionMatrix, vec4, smoothstep,
-} from 'three/tsl';
+} = TSL;
 
 export type DropMaterialVariant = 'transmission' | 'backdrop';
 

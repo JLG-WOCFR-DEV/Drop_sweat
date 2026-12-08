@@ -64,7 +64,7 @@ export class DropField extends Mesh {
     m[o] = fade; m[o + 1] = falling; m[o + 2] = seed; m[o + 3] = asym;
   }
 
-  dispose(): void {
+  override dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
   }

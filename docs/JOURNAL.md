@@ -25,3 +25,19 @@ Mesures, écarts au plan et décisions prises en route. Le plus récent en bas.
   (couleur, rugosité, normale) et les module par l'humidité (4 `load` + bilinéaire manuel, relief par dérivées écran).
 - Scènes de test : UV recalculées par `boxAtlas` (projection 6 axes par îlots connexes, empaquetage en étagères) pour une
   densité de texels uniforme et sans chevauchement. Ce dépliage servira aussi aux maillages sans UV propres (étape 4.3).
+
+## 2026-12-08 — Jalon 1.2 (maillage)
+
+- `detmath` (sin, cos, tan, exp, cbrt, atan, atan2) : uniquement + − × ÷ et `sqrt`, réduction d'argument de Cody-Waite
+  et séries de Taylor. Écart maximal < 1e-9 face à `Math.*` sur 10 000 valeurs (test). Arrondis faits par
+  `Math.floor(x + 0.5)` (et non `Math.round`) pour être identiques en C++.
+- `Rng` xoshiro128** + splitmix32 ; `hash32` ; bruit de valeur 3D ; bruit 1D périodique.
+- `buildProxy` : soudure par grille de pas ε avec recherche dans les 27 cases voisines (deux points à moins de ε
+  de part et d'autre d'une frontière de case sont bien fusionnés), triangles dégénérés retirés, repères par triangle,
+  adjacence par demi-arête (voisin à la normale la plus proche si l'arête est non manifold), coques connexes.
+- Écart au plan : au lieu d'un angle dièdre (qui demanderait `acos`), chaque demi-arête porte le cosinus entre normales
+  (`edgeCos`) et un drapeau convexe (`edgeConvex`). Le solveur compare à `dCos(edgeAngle)`.
+- BVH plat, médiane de l'axe le plus long, feuilles ≤ 4. Tests : 1 000 rayons et 300 points les plus proches identiques
+  à la recherche exhaustive à 1e-12 près.
+- Les typages TSL de `@types/three` 0.187 rejettent des expressions valides : dans `dropMaterial.ts` et `wetness.ts`,
+  l'espace `three/tsl` est typé `any`. Le reste du dépôt passe `tsc --noEmit` en mode strict.

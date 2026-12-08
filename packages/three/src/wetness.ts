@@ -1,8 +1,12 @@
 import { DataTexture, FloatType, RGBAFormat, NearestFilter, ClampToEdgeWrapping, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
-import {
+import * as TSLTyped from 'three/tsl';
+// Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
+// on les désactive ici, les shaders sont vérifiés par les captures.
+const TSL: any = TSLTyped;
+const {
   Fn, uniform, float, vec2, vec3, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
   materialColor, materialRoughness, normalView, positionView, faceDirection, hash, smoothstep, length, step,
-} from 'three/tsl';
+} = TSL;
 
 /**
  * Source d'humidité (PLAN §5.4) : par texel, deux passages (instant, force).
