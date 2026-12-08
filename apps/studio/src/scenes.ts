@@ -54,22 +54,61 @@ export function buildScene(name: string, opts: { tilt?: number } = {}): TestScen
     }
     case 'ledge':
     default: {
-      // profil (x = avancée hors du mur, y = hauteur) extrudé sur z
-      const s = new THREE.Shape();
+      // profil rectiligne (x = avancée hors du mur, y = hauteur) extrudé sur z, maillé sur une grille de 5 mm
       const P: [number, number][] = [[0, 0], [0.13, 0], [0.13, 0.04], [0.03, 0.04], [0.03, 0.14], [0.10, 0.14], [0.10, 0.16], [0.03, 0.16], [0.03, 0.26], [0, 0.26]];
-      s.moveTo(P[0][0], P[0][1]);
-      for (let i = 1; i < P.length; i++) s.lineTo(P[i][0], P[i][1]);
-      s.closePath();
-      const g = new THREE.ExtrudeGeometry(s, { depth: 0.16, bevelEnabled: false, steps: 1, curveSegments: 1 });
+      const g = latticeExtrude(P, 0.16, 0.005);
       g.translate(-0.06, -0.13, -0.08);
       g.rotateY(-Math.PI / 2); // avancée vers +z (vers la caméra)
-      // subdivision pour que les gouttes marchent sur des triangles de taille raisonnable
-      const sub = subdivideToEdge(g, 0.006);
-      const { geometry, metersPerUV } = withAtlas(sub);
+      const { geometry, metersPerUV } = withAtlas(g);
       return { name: 'ledge', geometry, metersPerUV, material: 'stone', rotation: new THREE.Euler(), target: new THREE.Vector3(0, 0, 0.02),
         cams: { front: [0.18, 0.05, 0.34], close: [0.05, 0.0, 0.16], side: [0.36, 0.0, 0.05], under: [0.12, -0.06, 0.22] } };
     }
   }
+}
+
+/**
+ * Extrusion d'un profil rectiligne (sens trigonométrique) sur z ∈ [0, depth], maillée sur un treillis
+ * de pas h : tous les sommets tombent sur le treillis, donc les faces se raccordent sans jonction en T.
+ */
+export function latticeExtrude(P: [number, number][], depth: number, h: number): THREE.BufferGeometry {
+  const out: number[] = [];
+  const tri = (a: number[], b: number[], c: number[], nx: number, ny: number, nz: number) => {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    if (cx * nx + cy * ny + cz * nz < 0) out.push(...a, ...c, ...b); else out.push(...a, ...b, ...c);
+  };
+  const quad = (a: number[], b: number[], c: number[], d: number[], n: number[]) => { tri(a, b, c, n[0], n[1], n[2]); tri(a, c, d, n[0], n[1], n[2]); };
+  const nz = Math.round(depth / h);
+  // flancs
+  for (let i = 0; i < P.length; i++) {
+    const A = P[i], B = P[(i + 1) % P.length];
+    const len = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    const ns = Math.max(1, Math.round(len / h));
+    const n = [(B[1] - A[1]) / len, -(B[0] - A[0]) / len, 0];
+    for (let s = 0; s < ns; s++) for (let k = 0; k < nz; k++) {
+      const p = (t: number, z: number) => [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, z];
+      quad(p(s / ns, k * h), p((s + 1) / ns, k * h), p((s + 1) / ns, (k + 1) * h), p(s / ns, (k + 1) * h), n);
+    }
+  }
+  // faces avant et arrière : cases du treillis dont le centre est dans le profil
+  const inside = (x: number, y: number) => {
+    let c = false;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      if ((P[i][1] > y) !== (P[j][1] > y) && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+    }
+    return c;
+  };
+  let xMax = 0, yMax = 0;
+  for (const [x, y] of P) { xMax = Math.max(xMax, x); yMax = Math.max(yMax, y); }
+  for (let i = 0; i * h < xMax - 1e-9; i++) for (let j = 0; j * h < yMax - 1e-9; j++) {
+    if (!inside((i + 0.5) * h, (j + 0.5) * h)) continue;
+    const x0 = i * h, x1 = (i + 1) * h, y0 = j * h, y1 = (j + 1) * h;
+    quad([x0, y0, depth], [x1, y0, depth], [x1, y1, depth], [x0, y1, depth], [0, 0, 1]);
+    quad([x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0], [0, 0, -1]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(out), 3));
+  return g;
 }
 
 /** Subdivise chaque triangle (milieu des arêtes) jusqu'à ce que toutes les arêtes soient < maxEdge. */

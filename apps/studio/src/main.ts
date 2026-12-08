@@ -1,8 +1,11 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { DropField, applyWetness, fakeWetTexture } from '@drop-sweat/three';
-import { buildScene, supportMaterial, grainTexture } from './scenes.ts';
+import { Pane } from 'tweakpane';
+import { DropField, applyWetness, wetSourceFromFloat } from '@drop-sweat/three';
+import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, type DropParams } from '@drop-sweat/core';
+import { buildScene, supportMaterial, grainTexture, SCENES } from './scenes.ts';
+import { proxyFromGeometry, createLiveSim, fillFromSim, type LiveSim } from './simBridge.ts';
 
 const Q = new URLSearchParams(location.search);
 const qs = (k: string, d: string) => Q.get(k) ?? d;
@@ -10,13 +13,13 @@ const qn = (k: string, d: number) => (Q.has(k) ? Number(Q.get(k)) : d);
 const shot = Q.has('shot');
 if (shot) document.body.classList.add('shot');
 
+// ---------------------------------------------------------------- rendu
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const hud = document.getElementById('hud')!;
 const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, forceWebGL: Q.get('webgl') === '1' });
 renderer.setPixelRatio(shot ? 1 : Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
 await renderer.init();
 const backend = (renderer.backend as any).isWebGPUBackend ? 'webgpu' : 'webgl2';
 
@@ -28,84 +31,193 @@ scene.environmentIntensity = 0.9;
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(0.4, 0.8, 0.5);
 scene.add(sun);
-
 const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.002, 20);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = !shot;
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
-// ---- support
-const ts = buildScene(qs('scene', 'sphere'), { tilt: qn('tilt', 75) });
-const mat = supportMaterial(ts.material);
-mat.map = grainTexture(ts.material);
-const host = new THREE.Mesh(ts.geometry, mat);
-host.rotation.copy(ts.rotation);
-scene.add(host);
-const wet = applyWetness(host, fakeWetTexture(256), { porosity: ts.material === 'metal' ? 0.05 : 0.6, dryTime: 8 });
+// ---------------------------------------------------------------- état
+const state = {
+  scene: qs('scene', 'sphere'),
+  cam: qs('cam', 'front'),
+  tilt: qn('tilt', 75),
+  preset: qs('preset', 'sweat'),
+  seed: qn('seed', 1),
+  playing: !shot,
+  speed: qn('speed', 1),
+  intensity: qn('intensity', 1),
+  wetRes: qn('wetres', 1024),
+  stats: '',
+};
+let params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), seed: state.seed };
 
-// ---- gouttes factices (jalon 1.1)
-const drops = new DropField({ variant: (qs('variant', 'transmission') as any), contactAngle: qn('angle', 70) });
-host.add(drops);
-let seed = qn('seed', 1) >>> 0 || 1;
-const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-function fakeDrops(n: number) {
-  const pos = ts.geometry.getAttribute('position').array as Float32Array;
-  const nTri = pos.length / 9;
-  const cdf = new Float64Array(nTri);
-  let acc = 0;
-  for (let t = 0; t < nTri; t++) {
-    const o = t * 9;
-    const ux = pos[o + 3] - pos[o], uy = pos[o + 4] - pos[o + 1], uz = pos[o + 5] - pos[o + 2];
-    const vx = pos[o + 6] - pos[o], vy = pos[o + 7] - pos[o + 1], vz = pos[o + 8] - pos[o + 2];
-    acc += 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
-    cdf[t] = acc;
-  }
-  for (let i = 0; i < n; i++) {
-    const r = rnd() * acc;
-    let lo = 0, hi = nTri - 1;
-    while (lo < hi) { const m = (lo + hi) >> 1; if (cdf[m] < r) lo = m + 1; else hi = m; }
-    const o = lo * 9;
-    let a = rnd(), b = rnd(); if (a + b > 1) { a = 1 - a; b = 1 - b; }
-    const c = 1 - a - b;
-    const px = pos[o] * c + pos[o + 3] * a + pos[o + 6] * b;
-    const py = pos[o + 1] * c + pos[o + 4] * a + pos[o + 7] * b;
-    const pz = pos[o + 2] * c + pos[o + 5] * a + pos[o + 8] * b;
-    const ux = pos[o + 3] - pos[o], uy = pos[o + 4] - pos[o + 1], uz = pos[o + 5] - pos[o + 2];
-    const vx = pos[o + 6] - pos[o], vy = pos[o + 7] - pos[o + 1], vz = pos[o + 8] - pos[o + 2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    const nl = Math.hypot(nx, ny, nz); nx /= nl; ny /= nl; nz /= nl;
-    // rayon : beaucoup de petites, quelques grosses
-    const radius = 0.0003 + Math.pow(rnd(), 3) * 0.0028;
-    const moving = rnd() < 0.15;
-    // direction descendante projetée
-    let dx = -nx * -ny, dy = -1 - ny * -ny, dz = -nz * -ny;
-    const dl = Math.hypot(dx, dy, dz) || 1; dx /= dl; dy /= dl; dz /= dl;
-    const pend = ny < -0.5 && radius > 0.0015 ? Math.min(1, (-ny - 0.5) * 2) : 0;
-    drops.set(i, px, py, pz, radius, nx, ny, nz, moving ? 1.6 + rnd() : 1, dx, dy, dz, pend, 1, 0, rnd(), moving ? 0.35 : 0);
-  }
-  drops.commit(n);
+let host: THREE.Mesh | null = null;
+let field: DropField | null = null;
+let live: LiveSim | null = null;
+let wet: ReturnType<typeof applyWetness> | null = null;
+let wetTex: THREE.DataTexture | null = null;
+let ts = buildScene(state.scene, { tilt: state.tilt });
+const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
+
+function objectGravity(): [number, number, number] {
+  const q = new THREE.Quaternion().setFromEuler(ts.rotation).invert();
+  const g = new THREE.Vector3(0, -9.81, 0).applyQuaternion(q);
+  return [g.x, g.y, g.z];
 }
-fakeDrops(qn('n', 1500));
 
-// ---- caméra
+function rebuildScene() {
+  if (host) { scene.remove(host); host.geometry.dispose(); field?.dispose(); }
+  ts = buildScene(state.scene, { tilt: state.tilt });
+  const mat = supportMaterial(ts.material);
+  mat.map = grainTexture(ts.material);
+  host = new THREE.Mesh(ts.geometry, mat);
+  host.rotation.copy(ts.rotation);
+  scene.add(host);
+  field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000 });
+  host.add(field);
+  wet = null;
+  rebuildSim();
+  setCam(state.cam);
+}
+
+function rebuildSim() {
+  if (!host) return;
+  const proxy = live?.proxy && live.proxy.nTris > 0 && (host as any).__proxy === live.proxy ? live.proxy : proxyFromGeometry(ts.geometry);
+  (host as any).__proxy = proxy;
+  params.gravity = objectGravity();
+  live = createLiveSim(ts, proxy, params, state.wetRes);
+  const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
+  wetTex = texture;
+  if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime });
+  else wet.setSource(source);
+  wet.uniforms.dryTime.value = params.dryTime;
+  field!.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
+}
+
 function setCam(name: string) {
   const c = ts.cams[name] ?? ts.cams.front;
   camera.position.set(c[0], c[1], c[2]);
   controls.target.copy(ts.target);
   controls.update();
 }
-setCam(qs('cam', 'front'));
-addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
-const clock = new THREE.Timer();
-let frames = 0;
+function stepSim(n: number) {
+  if (!live) return;
+  for (let k = 0; k < n; k++) live.sim.step();
+}
+
+rebuildScene();
+
+// avance initiale (captures reproductibles)
+const t0 = performance.now();
+stepSim(Math.round(qn('t', 0) / DT));
+const warmMs = performance.now() - t0;
+
+// ---------------------------------------------------------------- interface
+let pane: any = null;
+if (!shot) {
+  pane = new Pane({ title: 'Drop_sweat Studio' }) as any;
+  const fScene = pane.addFolder({ title: 'Scène' });
+  fScene.addBinding(state, 'scene', { options: Object.fromEntries(SCENES.map((s) => [s, s])) }).on('change', () => rebuildScene());
+  fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under' } }).on('change', () => setCam(state.cam));
+  fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison plan' }).on('change', () => { if (state.scene === 'plane') rebuildScene(); });
+  fScene.addBinding(sun.position, 'x', { min: -1, max: 1, label: 'soleil x' });
+  fScene.addBinding(sun.position, 'z', { min: -1, max: 1, label: 'soleil z' });
+
+  const fSim = pane.addFolder({ title: 'Simulation' });
+  fSim.addBinding(state, 'preset', { options: Object.fromEntries(PRESET_NAMES.map((s) => [s, s])) }).on('change', () => {
+    params = { ...DEFAULT_PARAMS, ...PRESETS[state.preset], seed: state.seed };
+    rebuildSim(); pane!.refresh();
+  });
+  fSim.addBinding(state, 'seed', { min: 1, max: 999, step: 1 }).on('change', () => { params.seed = state.seed; rebuildSim(); });
+  fSim.addBinding(state, 'playing', { label: 'lecture' });
+  fSim.addBinding(state, 'speed', { min: 0.25, max: 4, label: 'vitesse' });
+  fSim.addBinding(state, 'intensity', { min: 0, max: 1, label: 'intensité' });
+  fSim.addButton({ title: 'Redémarrer' }).on('click', () => rebuildSim());
+  fSim.addButton({ title: 'Pas à pas (1 tick)' }).on('click', () => stepSim(1));
+  fSim.addButton({ title: '+5 s' }).on('click', () => stepSim(600));
+
+  const live_ = (k: keyof DropParams, o: any = {}, rebuild = false) => (f: any) => f.addBinding(params, k, o).on('change', () => {
+    if (!live) return;
+    if (rebuild) rebuildSim(); else { live.sim.p = { ...params, gravity: live.sim.p.gravity }; live.sim.applyParams(); live.sim.setGravity(...objectGravity()); }
+    if (k === 'dryTime' && wet) wet.uniforms.dryTime.value = params.dryTime;
+    if (k === 'contactAngle' && field) field.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
+  });
+  const fE = pane.addFolder({ title: 'Émission', expanded: false });
+  live_('mode', { options: { sueur: 'sweat', pluie: 'rain', les_deux: 'both' } }, true)(fE);
+  live_('siteDensity', { min: 1000, max: 80000, step: 500 }, true)(fE);
+  live_('growthRate', { min: 1e-11, max: 5e-9 })(fE);
+  live_('rainRate', { min: 0, max: 120 }, true)(fE);
+  const fG = pane.addFolder({ title: 'Glisse', expanded: false });
+  live_('pinRadius', { min: 0.5, max: 4 })(fG);
+  live_('wetPinScale', { min: 0.05, max: 1 })(fG);
+  live_('mobility', { min: 0.01, max: 0.6 })(fG);
+  live_('wanderAmp', { min: 0, max: 1.5 })(fG);
+  live_('wanderFreq', { min: 10, max: 400 })(fG);
+  live_('wetAttract', { min: 0, max: 3 })(fG);
+  const fT = pane.addFolder({ title: 'Traînées', expanded: false });
+  live_('filmThickness', { min: 0, max: 5e-5 })(fT);
+  live_('trailWidth', { min: 0.2, max: 1.2 })(fT);
+  live_('dryTime', { min: 0.5, max: 60 })(fT);
+  live_('beadFraction', { min: 0, max: 1 })(fT);
+  live_('evaporation', { min: 0, max: 5e-5 })(fT);
+  const fS = pane.addFolder({ title: 'Surplombs', expanded: false });
+  live_('hangRadius', { min: 1, max: 5 })(fS);
+  live_('detachFraction', { min: 0.1, max: 1 })(fS);
+  live_('edgeAngle', { min: 10, max: 120 })(fS);
+  live_('edgeEscapeSpeed', { min: 0, max: 1 })(fS);
+  const fA = pane.addFolder({ title: 'Aspect', expanded: false });
+  live_('contactAngle', { min: 20, max: 110 })(fA);
+  fA.addBinding(field!.material.dropUniforms.refract, 'value', { min: 0, max: 3, label: 'réfraction' });
+  fA.addBinding(field!.material.dropUniforms.rimDark, 'value', { min: 0, max: 1, label: 'bord sombre' });
+  fA.addBinding(wet!.uniforms.darken, 'value', { min: 0, max: 1, label: 'assombrissement' });
+  fA.addBinding(wet!.uniforms.porosity, 'value', { min: 0, max: 1, label: 'porosité' });
+  fA.addBinding(wet!.uniforms.filmHeight, 'value', { min: 0, max: 5, label: 'relief film' });
+  const fD = pane.addFolder({ title: 'Diagnostic' });
+  fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 7, label: '' });
+}
+
+// ---------------------------------------------------------------- boucle
+const timer = new THREE.Timer();
+let acc = 0, frames = 0, lastUpload = 0, tickMs = 0;
 renderer.setAnimationLoop(() => {
-  clock.update();
-  wet.uniforms.time.value = qn('t', 0) || clock.getElapsed();
+  timer.update();
+  const dt = Math.min(0.1, timer.getDelta());
+  if (live && state.playing) {
+    acc += dt * state.speed;
+    let n = Math.floor(acc / DT);
+    acc -= n * DT;
+    if (n > 8) { n = 8; acc = 0; }
+    const ts0 = performance.now();
+    stepSim(n);
+    if (n) tickMs = tickMs * 0.9 + ((performance.now() - ts0) / n) * 0.1;
+  }
+  if (live && field && wet && wetTex) {
+    const sim = live.sim;
+    fillFromSim(sim, field, state.intensity);
+    wet.uniforms.time.value = sim.tick * DT;
+    wet.uniforms.intensity.value = Math.min(1, state.intensity * 1.5);
+    const now = performance.now();
+    if (live.raster.dirty && (now - lastUpload > 50 || shot)) {
+      live.raster.applyDilation();
+      wetTex.needsUpdate = true; live.raster.dirty = false; lastUpload = now;
+    }
+    const s = sim.stats;
+    state.stats = `t ${(sim.tick * DT).toFixed(1)} s   gouttes ${sim.alive}   arcs ${sim.arcCount}\n` +
+      `émises ${s.emitted}  fusions ${s.merged}  perles ${s.beads}\n` +
+      `détachées ${s.detached}  arêtes ${s.edgeEscapes}  atterries ${s.landed}\n` +
+      `sauts coque ${s.shellJumps}  croisements max ${s.maxCrossings}\n` +
+      `tick ${tickMs.toFixed(3)} ms   sites ${sim.siteCount}\n` +
+      `proxy ${live.proxy.nTris} tri  bords ${live.proxy.boundaryEdges}  coques ${live.proxy.shells}\n` +
+      `humidité : ${sim.wet.size} cellules`;
+    if (!shot) hud.textContent = `${backend}  ${field.instanceCount} instances`;
+  }
   controls.update();
   renderer.render(scene, camera);
-  if (!shot) hud.textContent = `${backend}  gouttes ${drops.instanceCount}`;
   if (++frames === 3) {
-    (window as any).__info = { backend, drops: drops.instanceCount };
+    const sim = live!.sim;
+    (window as any).__info = { backend, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
     (window as any).__ready = true;
   }
+  pane?.refresh();
 });

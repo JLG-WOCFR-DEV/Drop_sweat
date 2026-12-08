@@ -41,3 +41,29 @@ Mesures, écarts au plan et décisions prises en route. Le plus récent en bas.
   à la recherche exhaustive à 1e-12 près.
 - Les typages TSL de `@types/three` 0.187 rejettent des expressions valides : dans `dropMaterial.ts` et `wetness.ts`,
   l'espace `three/tsl` est typé `any`. Le reste du dépôt passe `tsc --noEmit` en mode strict.
+
+## 2026-12-08 — Jalons 1.3 à 1.7 (solveur)
+
+- `DropSim` (`packages/core/src/sim/sim.ts`) : ordre du tick du plan (émission, croissance/évaporation, forces +
+  accrochage + déplacement + détachement, arcs, fusion, nettoyage). Tableaux typés, cases libres en pile.
+- Marche sur la surface en barycentriques ; passage d'arête par rotation autour de l'arête (composante le long de
+  l'arête conservée, composante sortante reportée sur la direction entrante du voisin, déterminée géométriquement :
+  fonctionne aussi si l'orientation des triangles est incohérente). Bord libre : saut de coque, sinon la goutte longe
+  le bord (sommet opposé ignoré tant qu'on reste dans le triangle) et retient la direction de sortie pour le détachement.
+- Écart au plan (attirance vers le mouillé) : avec des sondes à ±1,5 a, une goutte voisine ne « voit » jamais une
+  traînée de largeur 2 × 0,6 a. Les sondes sont à ±a et ±3 a, 1,5 a devant la goutte, sommées de chaque côté.
+  Le test « rigole » passe (la seconde goutte, lâchée à 6 mm, rejoint la traînée en < 10 cm).
+- Perles : la perle garde la goutte mère comme `parent` et ne fusionne pas avec elle tant qu'elles se touchent.
+- Écart au plan (bruit, BVH) : `Math.round` remplacé par `floor(x + 0.5)`, `x ** 2` par `x * x` partout dans le
+  cœur (résultats identiques en C++). Le cœur n'utilise que la syntaxe effaçable (`erasableSyntaxOnly`) : il tourne
+  directement sous `node --experimental-strip-types`.
+- Studio : solveur en direct, rasteriseur de traînées (`packages/bake/src/WetMapRasterizer.ts`, 1024² par défaut,
+  texels triés par cellule 3D de 2 mm, dilatation de 4 texels précalculée), Tweakpane, statistiques.
+- Scène `ledge` refaite : la subdivision triangle par triangle créait des jonctions en T (bords libres parasites).
+  Le profil est maintenant extrudé sur un treillis de 5 mm (`latticeExtrude`) : toutes les faces se raccordent.
+- Captures `tools/shots/out/13_*` : rigoles ramifiées sur le plan, traînées sinueuses sur la sphère, gouttes pendantes
+  accumulées sous le rebord. Constats : traînées trop contrastées (bord adouci ajouté au rasteriseur, porosité par
+  matériau : peinture 0,12, peau 0,35, pierre 0,9, métal 0,04), carte 512² trop floue en gros plan (1024² par défaut).
+- Coût mesuré au démarrage des captures (moyenne sur l'avance initiale, fil principal du navigateur) :
+  sphère 1 900 gouttes ≈ 1,3 ms/tick ; plan 2 500 ≈ 1,6 ms ; rebord 4 000 ≈ 3,3 ms. **Au-dessus du budget de 1,5 ms
+  pour 4 000 gouttes** : optimisation prévue au jalon 1.9 avec le banc.

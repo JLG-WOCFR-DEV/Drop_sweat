@@ -1,0 +1,142 @@
+import type { Proxy } from '@drop-sweat/core';
+import { hash32 } from '@drop-sweat/core';
+
+/**
+ * Carte de traînées (PLAN §6.3) : chaque texel du maillage connaît sa position de repos ;
+ * un dépôt (sphère) écrit les texels proches. Deux passages par texel (instant, force).
+ * Le même code sert l'aperçu live (Float32, secondes) et le bake.
+ */
+export class WetMapRasterizer {
+  readonly width: number;
+  readonly height: number;
+  /** RGBA float : R = t1, G = t2 (s), B = f1, A = f2 */
+  readonly data: Float32Array;
+  /** texels couverts : indice et position de repos */
+  readonly texIndex: Int32Array;
+  readonly texPos: Float32Array;
+  private cell: number;
+  private tableSize: number;
+  private cellStart: Int32Array;
+  private cellCount: Int32Array;
+  private cellKey: Int32Array; // 3 par entrée
+  private order: Int32Array;
+  /** couples (destination, source) pour la dilatation */
+  private dilate: Int32Array;
+  dirty = false;
+  /** séparation minimale entre deux passages distincts (s) */
+  minSeparation = 0.5;
+
+  constructor(px: Proxy, width: number, height: number, cellSize = 0.002) {
+    this.width = width; this.height = height; this.cell = cellSize;
+    this.data = new Float32Array(width * height * 4);
+    this.clear();
+    if (!px.cornerUV) throw new Error('WetMapRasterizer : le proxy n\'a pas d\'UV');
+    const uv = px.cornerUV;
+    const idx: number[] = [];
+    const pos: number[] = [];
+    const covered = new Int32Array(width * height).fill(-1);
+    for (let t = 0; t < px.nTris; t++) {
+      const ax = uv[t * 6] * width, ay = uv[t * 6 + 1] * height;
+      const bx = uv[t * 6 + 2] * width, by = uv[t * 6 + 3] * height;
+      const cx = uv[t * 6 + 4] * width, cy = uv[t * 6 + 5] * height;
+      const det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+      if (Math.abs(det) < 1e-12) continue;
+      const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(width - 1, Math.ceil(Math.max(ax, bx, cx)));
+      const y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(height - 1, Math.ceil(Math.max(ay, by, cy)));
+      const a3 = px.tri[t * 3] * 3, b3 = px.tri[t * 3 + 1] * 3, c3 = px.tri[t * 3 + 2] * 3;
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const px_ = x + 0.5, py_ = y + 0.5;
+        const u = ((px_ - ax) * (cy - ay) - (cx - ax) * (py_ - ay)) / det;
+        const v = ((bx - ax) * (py_ - ay) - (px_ - ax) * (by - ay)) / det;
+        const e = -1e-4;
+        if (u < e || v < e || u + v > 1 - e) continue;
+        const ti = y * width + x;
+        if (covered[ti] >= 0) continue;
+        covered[ti] = idx.length;
+        const w = 1 - u - v;
+        idx.push(ti);
+        pos.push(w * px.pos[a3] + u * px.pos[b3] + v * px.pos[c3], w * px.pos[a3 + 1] + u * px.pos[b3 + 1] + v * px.pos[c3 + 1], w * px.pos[a3 + 2] + u * px.pos[b3 + 2] + v * px.pos[c3 + 2]);
+      }
+    }
+    this.texIndex = Int32Array.from(idx);
+    this.texPos = Float32Array.from(pos);
+    // regroupement par cellule 3D (tri par clé de hachage)
+    const n = idx.length;
+    let ts = 1; while (ts < n * 2) ts <<= 1;
+    this.tableSize = ts;
+    const keys = new Int32Array(n * 3), h = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      const kx = Math.floor(pos[i * 3] / cellSize), ky = Math.floor(pos[i * 3 + 1] / cellSize), kz = Math.floor(pos[i * 3 + 2] / cellSize);
+      keys[i * 3] = kx; keys[i * 3 + 1] = ky; keys[i * 3 + 2] = kz;
+      h[i] = hash32(kx, ky, kz) & (ts - 1);
+    }
+    const count = new Int32Array(ts);
+    for (let i = 0; i < n; i++) count[h[i]]++;
+    const start = new Int32Array(ts);
+    for (let b = 1; b < ts; b++) start[b] = start[b - 1] + count[b - 1];
+    const fill = start.slice();
+    const order = new Int32Array(n);
+    for (let i = 0; i < n; i++) order[fill[h[i]]++] = i;
+    this.cellStart = start; this.cellCount = count; this.cellKey = keys; this.order = order;
+    // dilatation : texels non couverts à ≤ 4 texels d'un texel couvert
+    const dil: number[] = [];
+    const R = 4;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      if (covered[y * width + x] >= 0) continue;
+      let best = -1, bd = Infinity;
+      for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= width || yy >= height) continue;
+        if (covered[yy * width + xx] < 0) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; best = yy * width + xx; }
+      }
+      if (best >= 0) dil.push(y * width + x, best);
+    }
+    this.dilate = Int32Array.from(dil);
+  }
+
+  get coveredTexels(): number { return this.texIndex.length; }
+
+  clear(): void {
+    const d = this.data;
+    for (let i = 0; i < this.width * this.height; i++) { d[i * 4] = -1e6; d[i * 4 + 1] = -1e6; d[i * 4 + 2] = 0; d[i * 4 + 3] = 0; }
+    this.dirty = true;
+  }
+
+  /** Mouille les texels à moins de r de (x, y, z) à l'instant `time` (s). */
+  deposit(x: number, y: number, z: number, r: number, time: number, strength = 1): void {
+    const c = this.cell, mask = this.tableSize - 1, d = this.data, P = this.texPos, K = this.cellKey;
+    const x0 = Math.floor((x - r) / c), x1 = Math.floor((x + r) / c);
+    const y0 = Math.floor((y - r) / c), y1 = Math.floor((y + r) / c);
+    const z0 = Math.floor((z - r) / c), z1 = Math.floor((z + r) / c);
+    const r2 = r * r;
+    for (let ix = x0; ix <= x1; ix++) for (let iy = y0; iy <= y1; iy++) for (let iz = z0; iz <= z1; iz++) {
+      const b = hash32(ix, iy, iz) & mask;
+      const s = this.cellStart[b], e = s + this.cellCount[b];
+      for (let k = s; k < e; k++) {
+        const i = this.order[k];
+        if (K[i * 3] !== ix || K[i * 3 + 1] !== iy || K[i * 3 + 2] !== iz) continue;
+        const ex = P[i * 3] - x, ey = P[i * 3 + 1] - y, ez = P[i * 3 + 2] - z;
+        const dd = ex * ex + ey * ey + ez * ez;
+        if (dd > r2) continue;
+        // bord adouci : force décroissante vers le bord de la traînée
+        const f = strength * (1 - 0.6 * (dd / r2));
+        const o = this.texIndex[i] * 4;
+        if (d[o + 2] <= 0 || time - d[o] > this.minSeparation) {
+          d[o + 1] = d[o]; d[o + 3] = d[o + 2]; d[o] = time; d[o + 2] = f;
+        } else { d[o] = time; if (f > d[o + 2]) d[o + 2] = f; }
+      }
+    }
+    this.dirty = true;
+  }
+
+  /** Recopie les texels couverts dans la marge (évite les coutures au filtrage). */
+  applyDilation(): void {
+    const d = this.data, L = this.dilate;
+    for (let k = 0; k < L.length; k += 2) {
+      const o = L[k] * 4, s = L[k + 1] * 4;
+      d[o] = d[s]; d[o + 1] = d[s + 1]; d[o + 2] = d[s + 2]; d[o + 3] = d[s + 3];
+    }
+  }
+}

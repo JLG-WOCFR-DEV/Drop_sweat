@@ -1,0 +1,937 @@
+import type { Proxy } from '../mesh/proxy.ts';
+import { Rng, hash32 } from '../rng.ts';
+import { dCos, dSin, dTan, dCbrt, dExp } from '../detmath.ts';
+import { valueNoise3, periodicNoise1 } from '../noise.ts';
+import { WetGrid } from './wetgrid.ts';
+import { type DropParams, withDefaults } from './params.ts';
+
+export const DEAD = 0, PINNED = 1, RUNNING = 2, HANGING = 3;
+export const TICK_RATE = 120;
+export const DT = 1 / TICK_RATE;
+
+/** Causes de disparition d'une goutte (pour l'enregistreur). */
+export const DIE_MERGED = 1, DIE_EVAPORATED = 2, DIE_DETACHED = 3, DIE_CAPACITY = 4;
+
+/**
+ * Observateur facultatif : le bake s'y branche pour enregistrer pistes, clés et arcs.
+ * Le solveur n'en dépend pas pour son comportement.
+ */
+export interface SimListener {
+  onBirth?(i: number): void;
+  onDeath?(i: number, cause: number, into: number): void;
+  onMerge?(survivor: number, victim: number): void;
+  onArcStart?(a: number, fromDrop: number): void;
+  onArcEnd?(a: number, landedDrop: number): void;
+  onDeposit?(x: number, y: number, z: number, r: number, tick: number): void;
+}
+
+export interface VolumeLedger { emitted: number; deposited: number; evaporated: number; exited: number; }
+
+/**
+ * Solveur de gouttes contraintes à la surface (PLAN §4.3–§4.5). Déterministe : pas de temps fixe,
+ * ordre d'itération canonique, maths de `detmath`, générateurs `Rng` par flux.
+ */
+export class DropSim {
+  readonly px: Proxy;
+  p: DropParams;
+  tick = 0;
+
+  // ---- état des gouttes (tableaux parallèles)
+  readonly cap: number;
+  readonly tri: Int32Array;
+  readonly u: Float64Array;
+  readonly v: Float64Array;
+  readonly vel: Float64Array; // 3 par goutte, tangent, repère objet (repos)
+  readonly vol: Float64Array;
+  readonly state: Uint8Array;
+  readonly id: Uint32Array;
+  readonly rank: Float64Array;
+  readonly site: Int32Array;
+  readonly travel: Float64Array;
+  readonly nextBead: Float64Array;
+  readonly lost: Float64Array;
+  readonly depAcc: Float64Array;
+  readonly parent: Int32Array; // goutte mère (perle) : pas de fusion tant qu'elles se touchent
+  readonly birth: Int32Array;
+  readonly edgeOut: Float64Array; // direction de sortie d'un bord libre (3), nulle sinon
+  readonly pend: Float64Array; // 0..1 pour le rendu
+  private free: Int32Array;
+  private freeTop = 0;
+  /** nombre de cases utilisées (high-water mark) */
+  used = 0;
+  alive = 0;
+  private nextId = 1;
+
+  // ---- arcs (gouttes en chute libre)
+  readonly arcCap: number;
+  readonly arcAlive: Uint8Array;
+  readonly arcP0: Float64Array;
+  readonly arcV0: Float64Array;
+  readonly arcPrev: Float64Array;
+  readonly arcVol: Float64Array;
+  readonly arcRank: Float64Array;
+  readonly arcTick0: Int32Array;
+  readonly arcTri: Int32Array; // triangle d'origine (ignoré au premier pas)
+  readonly arcId: Uint32Array;
+  arcUsed = 0;
+  arcCount = 0;
+
+  // ---- sites d'émission (sueur)
+  siteCount = 0;
+  siteTri = new Int32Array(0);
+  siteU = new Float64Array(0);
+  siteV = new Float64Array(0);
+  siteFactor = new Float64Array(0);
+  siteDrop = new Int32Array(0);
+  siteWait = new Int32Array(0);
+  siteMask = new Float64Array(0);
+
+  // ---- pluie
+  rainAlias: { prob: Float64Array; alias: Int32Array; tris: Int32Array; total: number } | null = null;
+  exposure: Float64Array | null = null;
+  rainAccum = 0;
+
+  readonly wet: WetGrid;
+  readonly ledger: VolumeLedger = { emitted: 0, deposited: 0, evaporated: 0, exited: 0 };
+  readonly stats = { emitted: 0, merged: 0, detached: 0, landed: 0, beads: 0, edgeEscapes: 0, shellJumps: 0, maxCrossings: 0 };
+  listener: SimListener | null = null;
+
+  // ---- constantes dérivées
+  private cTheta = 1;
+  private kv = 1;
+  private cosEdge = 0;
+  private g = [0, -9.81, 0];
+  private gLen = 9.81;
+  /** normales de pose (si setPose) */
+  private poseN: Float64Array | null = null;
+  readonly vertexNormal: Float64Array;
+
+  // ---- générateurs (un flux par usage)
+  readonly rngEmit: Rng;
+  readonly rngDyn: Rng;
+
+  constructor(px: Proxy, params: Partial<DropParams> = {}, opts: { recordWet?: boolean } = {}) {
+    this.px = px;
+    this.p = withDefaults(params);
+    const cap = (this.cap = this.p.maxDrops);
+    this.tri = new Int32Array(cap); this.u = new Float64Array(cap); this.v = new Float64Array(cap);
+    this.vel = new Float64Array(cap * 3); this.vol = new Float64Array(cap); this.state = new Uint8Array(cap);
+    this.id = new Uint32Array(cap); this.rank = new Float64Array(cap); this.site = new Int32Array(cap).fill(-1);
+    this.travel = new Float64Array(cap); this.nextBead = new Float64Array(cap); this.lost = new Float64Array(cap);
+    this.depAcc = new Float64Array(cap); this.parent = new Int32Array(cap).fill(-1); this.birth = new Int32Array(cap);
+    this.edgeOut = new Float64Array(cap * 3); this.pend = new Float64Array(cap);
+    this.free = new Int32Array(cap);
+    const ac = (this.arcCap = Math.max(256, cap >> 2));
+    this.arcAlive = new Uint8Array(ac); this.arcP0 = new Float64Array(ac * 3); this.arcV0 = new Float64Array(ac * 3);
+    this.arcPrev = new Float64Array(ac * 3); this.arcVol = new Float64Array(ac); this.arcRank = new Float64Array(ac);
+    this.arcTick0 = new Int32Array(ac); this.arcTri = new Int32Array(ac); this.arcId = new Uint32Array(ac);
+    this.rngEmit = new Rng(this.p.seed, 1);
+    this.rngDyn = new Rng(this.p.seed, 2);
+    this.wet = new WetGrid(this.p.wetCell * 1e-3, DT, this.p.dryTime, !!opts.recordWet);
+    this.vertexNormal = computeVertexNormals(px);
+    this.applyParams();
+    this.buildSites();
+    this.buildRain();
+  }
+
+  /** Recalcule les constantes dérivées (après modification de `p` sans toucher aux sites). */
+  applyParams(): void {
+    const th = (this.p.contactAngle * Math.PI) / 180;
+    const tau = dTan(th / 2);
+    this.cTheta = (Math.PI * tau * (3 + tau * tau)) / 6;
+    this.kv = 1 - dExp(-DT / Math.max(1e-6, this.p.velTau));
+    this.cosEdge = dCos((this.p.edgeAngle * Math.PI) / 180);
+    this.setGravity(this.p.gravity[0], this.p.gravity[1], this.p.gravity[2]);
+    this.wet.dryTime = this.p.dryTime;
+    void dSin;
+  }
+
+  setGravity(x: number, y: number, z: number): void {
+    this.g[0] = x; this.g[1] = y; this.g[2] = z;
+    this.gLen = Math.sqrt(x * x + y * y + z * z);
+  }
+
+  /** Pose animée : positions déformées du proxy (3 par sommet) ou null pour revenir au repos. */
+  setPose(deformed: ArrayLike<number> | null): void {
+    if (!deformed) { this.poseN = null; return; }
+    const px = this.px, nT = px.nTris;
+    const N = this.poseN ?? (this.poseN = new Float64Array(nT * 3));
+    for (let t = 0; t < nT; t++) {
+      const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
+      const ux = deformed[b] - deformed[a], uy = deformed[b + 1] - deformed[a + 1], uz = deformed[b + 2] - deformed[a + 2];
+      const vx = deformed[c] - deformed[a], vy = deformed[c + 1] - deformed[a + 1], vz = deformed[c + 2] - deformed[a + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      // gravité exprimée dans le repère déformé puis ramenée au repère de repos :
+      // on stocke la gravité effective g' = a·e1 + b·e2 + c·n (calculée dans gravityAt)
+      const ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+      const e1x = ux / ul, e1y = uy / ul, e1z = uz / ul;
+      const e2x = ny * e1z - nz * e1y, e2y = nz * e1x - nx * e1z, e2z = nx * e1y - ny * e1x;
+      const gx = this.g[0], gy = this.g[1], gz = this.g[2];
+      const ga = gx * e1x + gy * e1y + gz * e1z, gb = gx * e2x + gy * e2y + gz * e2z, gc = gx * nx + gy * ny + gz * nz;
+      const o = t * 3;
+      N[o] = ga * px.e1[o] + gb * px.e2[o] + gc * px.n[o];
+      N[o + 1] = ga * px.e1[o + 1] + gb * px.e2[o + 1] + gc * px.n[o + 1];
+      N[o + 2] = ga * px.e1[o + 2] + gb * px.e2[o + 2] + gc * px.n[o + 2];
+    }
+  }
+
+  /** Gravité effective dans le repère de repos du triangle t. */
+  private gravityAt(t: number, out: number[]): void {
+    if (this.poseN) { out[0] = this.poseN[t * 3]; out[1] = this.poseN[t * 3 + 1]; out[2] = this.poseN[t * 3 + 2]; return; }
+    out[0] = this.g[0]; out[1] = this.g[1]; out[2] = this.g[2];
+  }
+
+  // =====================================================================
+  // Sites d'émission (PLAN §4.2.5) : disque de Poisson par lancer de fléchettes
+  // =====================================================================
+  buildSites(): void {
+    const p = this.p, px = this.px;
+    const want = p.mode === 'rain' ? 0 : Math.floor(px.totalArea * p.siteDensity + 0.5);
+    if (want <= 0 || px.nTris === 0) { this.siteCount = 0; return; }
+    const rng = new Rng(p.seed, 10);
+    const r = 0.7 / Math.sqrt(p.siteDensity);
+    // table cumulée aire × masque moyen
+    const cdf = new Float64Array(px.nTris);
+    let acc = 0;
+    for (let t = 0; t < px.nTris; t++) {
+      const m = (px.mask[px.tri[t * 3]] + px.mask[px.tri[t * 3 + 1]] + px.mask[px.tri[t * 3 + 2]]) / 3;
+      acc += px.area[t] * m; cdf[t] = acc;
+    }
+    if (acc <= 0) { this.siteCount = 0; return; }
+    const tris: number[] = [], us: number[] = [], vs: number[] = [], xs: number[] = [];
+    const grid = new Map<number, number[]>();
+    const cellKey = (x: number, y: number, z: number) => hash32(x, y, z);
+    const darts = want * 4;
+    const pt = [0, 0, 0];
+    for (let d = 0; d < darts && tris.length < want; d++) {
+      const target = rng.float() * acc;
+      let lo = 0, hi = px.nTris - 1;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (cdf[m] < target) lo = m + 1; else hi = m; }
+      let a = rng.float(), b = rng.float();
+      if (a + b > 1) { a = 1 - a; b = 1 - b; }
+      const t = lo;
+      baryPos(px, t, a, b, pt);
+      const cx = Math.floor(pt[0] / r), cy = Math.floor(pt[1] / r), cz = Math.floor(pt[2] / r);
+      let ok = true;
+      for (let dx = -1; dx <= 1 && ok; dx++) for (let dy = -1; dy <= 1 && ok; dy++) for (let dz = -1; dz <= 1 && ok; dz++) {
+        const l = grid.get(cellKey(cx + dx, cy + dy, cz + dz));
+        if (!l) continue;
+        for (const s of l) {
+          const ex = xs[s * 3] - pt[0], ey = xs[s * 3 + 1] - pt[1], ez = xs[s * 3 + 2] - pt[2];
+          if (ex * ex + ey * ey + ez * ez < r * r) { ok = false; break; }
+        }
+      }
+      if (!ok) continue;
+      const s = tris.length;
+      tris.push(t); us.push(a); vs.push(b); xs.push(pt[0], pt[1], pt[2]);
+      const k = cellKey(cx, cy, cz);
+      let l = grid.get(k); if (!l) grid.set(k, (l = [])); l.push(s);
+    }
+    const n = (this.siteCount = tris.length);
+    this.siteTri = Int32Array.from(tris); this.siteU = Float64Array.from(us); this.siteV = Float64Array.from(vs);
+    this.siteFactor = new Float64Array(n); this.siteDrop = new Int32Array(n).fill(-1); this.siteWait = new Int32Array(n);
+    this.siteMask = new Float64Array(n);
+    for (let s = 0; s < n; s++) {
+      this.siteFactor[s] = rng.range(0.3, 1.7);
+      // départ décalé : les sites ne démarrent pas tous ensemble
+      this.siteWait[s] = Math.floor(rng.float() * p.siteDelayMax * TICK_RATE);
+      const t = tris[s], w = 1 - us[s] - vs[s];
+      this.siteMask[s] = w * px.mask[px.tri[t * 3]] + us[s] * px.mask[px.tri[t * 3 + 1]] + vs[s] * px.mask[px.tri[t * 3 + 2]];
+    }
+  }
+
+  /** Pluie (PLAN §4.5) : table d'alias pondérée par aire × orientation × exposition. */
+  buildRain(): void {
+    const p = this.p, px = this.px;
+    if (p.mode === 'sweat') { this.rainAlias = null; return; }
+    const rd = p.rainDir, rl = Math.sqrt(rd[0] * rd[0] + rd[1] * rd[1] + rd[2] * rd[2]) || 1;
+    const dx = rd[0] / rl, dy = rd[1] / rl, dz = rd[2] / rl;
+    if (!this.exposure) this.exposure = computeExposure(px, dx, dy, dz);
+    const w: number[] = [], tris: number[] = [];
+    let total = 0;
+    for (let t = 0; t < px.nTris; t++) {
+      const facing = -(px.n[t * 3] * dx + px.n[t * 3 + 1] * dy + px.n[t * 3 + 2] * dz);
+      if (facing <= 0) continue;
+      const m = (px.mask[px.tri[t * 3]] + px.mask[px.tri[t * 3 + 1]] + px.mask[px.tri[t * 3 + 2]]) / 3;
+      const ww = px.area[t] * facing * this.exposure[t] * m;
+      if (ww <= 0) continue;
+      w.push(ww); tris.push(t); total += ww;
+    }
+    if (total <= 0) { this.rainAlias = null; return; }
+    this.rainAlias = { ...buildAlias(w), tris: Int32Array.from(tris), total };
+  }
+
+  // =====================================================================
+  // Gestion des cases
+  // =====================================================================
+  private alloc(): number {
+    if (this.freeTop > 0) return this.free[--this.freeTop];
+    if (this.used < this.cap) return this.used++;
+    return -1;
+  }
+  spawn(tri: number, u: number, v: number, vol: number, rank: number, state = PINNED): number {
+    const i = this.alloc();
+    if (i < 0) return -1;
+    this.tri[i] = tri; this.u[i] = u; this.v[i] = v;
+    this.vel[i * 3] = this.vel[i * 3 + 1] = this.vel[i * 3 + 2] = 0;
+    this.vol[i] = vol; this.state[i] = state; this.id[i] = this.nextId++; this.rank[i] = rank;
+    this.site[i] = -1; this.travel[i] = 0; this.lost[i] = 0; this.depAcc[i] = 0; this.parent[i] = -1;
+    this.nextBead[i] = this.drawBeadSpacing();
+    this.birth[i] = this.tick; this.pend[i] = 0;
+    this.edgeOut[i * 3] = this.edgeOut[i * 3 + 1] = this.edgeOut[i * 3 + 2] = 0;
+    this.alive++;
+    this.listener?.onBirth?.(i);
+    return i;
+  }
+  private kill(i: number, cause: number, into = -1): void {
+    if (this.state[i] === DEAD) return;
+    this.listener?.onDeath?.(i, cause, into);
+    this.state[i] = DEAD;
+    const s = this.site[i];
+    if (s >= 0 && this.siteDrop[s] === i) this.releaseSite(s);
+    this.site[i] = -1;
+    this.free[this.freeTop++] = i;
+    this.alive--;
+  }
+  private releaseSite(s: number): void {
+    this.siteDrop[s] = -1;
+    this.siteWait[s] = Math.floor(this.rngEmit.range(this.p.siteDelayMin, this.p.siteDelayMax) * TICK_RATE);
+  }
+  private drawBeadSpacing(): number {
+    return this.rngDyn.range(this.p.beadSpacingMin, this.p.beadSpacingMax) * 1e-3;
+  }
+
+  /** Rayon de contact d'un volume. */
+  radiusOf(vol: number): number { return dCbrt(vol / this.cTheta); }
+  volumeOf(radius: number): number { return this.cTheta * radius * radius * radius; }
+
+  /** Position de repos de la goutte i. */
+  position(i: number, out: number[] | Float64Array): void { baryPos(this.px, this.tri[i], this.u[i], this.v[i], out); }
+
+  // =====================================================================
+  // Un tick (PLAN §4.4)
+  // =====================================================================
+  step(): void {
+    this.emit();
+    this.grow();
+    this.move();
+    this.updateArcs();
+    this.merge();
+    this.cleanup();
+    this.tick++;
+  }
+
+  // ---- 1. émission
+  private emit(): void {
+    const p = this.p;
+    // sueur : un site libre fait naître une goutte quand son attente est écoulée
+    for (let s = 0; s < this.siteCount; s++) {
+      if (this.siteDrop[s] >= 0) continue;
+      if (this.siteWait[s] > 0) { this.siteWait[s]--; continue; }
+      const v0 = this.volumeOf(0.05e-3);
+      const i = this.spawn(this.siteTri[s], this.siteU[s], this.siteV[s], v0, s / this.siteCount);
+      if (i < 0) break;
+      this.site[i] = s; this.siteDrop[s] = i;
+      this.ledger.emitted += v0; this.stats.emitted++;
+    }
+    // pluie : débit physique
+    const ra = this.rainAlias;
+    if (ra && p.rainRate > 0) {
+      const rMin = p.rainRadiusMin * 1e-3, rMax = p.rainRadiusMax * 1e-3;
+      const rm = (rMin + rMax) / 2;
+      const meanVol = (4 / 3) * Math.PI * rm * rm * rm;
+      // ra.total = aire projetée exposée (m²)
+      this.rainAccum += ((p.rainRate / 3.6e6) * ra.total * DT) / meanVol;
+      while (this.rainAccum >= 1) {
+        this.rainAccum -= 1;
+        const k = sampleAlias(ra, this.rngEmit);
+        const t = ra.tris[k];
+        let a = this.rngEmit.float(), b = this.rngEmit.float();
+        if (a + b > 1) { a = 1 - a; b = 1 - b; }
+        const rr = this.rngEmit.range(rMin, rMax);
+        const vol = (4 / 3) * Math.PI * rr * rr * rr;
+        const rank = this.rngEmit.float();
+        const i = this.spawn(t, a, b, vol, rank);
+        if (i < 0) break;
+        this.ledger.emitted += vol; this.stats.emitted++;
+      }
+    }
+  }
+
+  // ---- 2. croissance et évaporation
+  private grow(): void {
+    const p = this.p;
+    for (let i = 0; i < this.used; i++) {
+      if (this.state[i] === DEAD) continue;
+      const s = this.site[i];
+      if (s >= 0) {
+        const add = p.growthRate * this.siteFactor[s] * this.siteMask[s] * DT;
+        this.vol[i] += add; this.ledger.emitted += add;
+      }
+      const a = this.radiusOf(this.vol[i]);
+      let ev = p.evaporation * a * a * DT;
+      if (ev > this.vol[i]) ev = this.vol[i];
+      this.vol[i] -= ev; this.ledger.evaporated += ev;
+    }
+  }
+
+  // ---- 3 à 6. forces, accrochage, déplacement, détachement
+  private readonly tmpG = [0, 0, 0];
+  private readonly tmpP = [0, 0, 0];
+  private move(): void {
+    const p = this.p, px = this.px, wet = this.wet;
+    const pinR2 = sq(p.pinRadius * 1e-3);
+    const hangR2 = sq(p.hangRadius * 1e-3);
+    const gust = 1 + p.gustAmp * periodicNoise1(this.tick * DT * p.gustFreq, p.gustFreq * p.loopDuration, p.seed);
+    const wx = p.wind[0] * gust, wy = p.wind[1] * gust, wz = p.wind[2] * gust;
+    const g = this.tmpG, P = this.tmpP;
+    for (let i = 0; i < this.used; i++) {
+      if (this.state[i] === DEAD) continue;
+      const t = this.tri[i], o = t * 3;
+      const nx = px.n[o], ny = px.n[o + 1], nz = px.n[o + 2];
+      this.gravityAt(t, g);
+      const gl = Math.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) || this.gLen || 9.81;
+      const fx = g[0] + wx, fy = g[1] + wy, fz = g[2] + wz;
+      const fn = fx * nx + fy * ny + fz * nz;
+      let tx = fx - fn * nx, ty = fy - fn * ny, tz = fz - fn * nz;
+      const tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
+      const slope = tl / gl;
+      let cosB = (g[0] * nx + g[1] * ny + g[2] * nz) / gl;
+      // bord libre : la goutte peut tomber par la tranche
+      const eo = i * 3;
+      if (this.edgeOut[eo] !== 0 || this.edgeOut[eo + 1] !== 0 || this.edgeOut[eo + 2] !== 0) {
+        const ge = (g[0] * this.edgeOut[eo] + g[1] * this.edgeOut[eo + 1] + g[2] * this.edgeOut[eo + 2]) / gl;
+        if (ge > cosB) cosB = ge;
+      }
+      if (cosB < 0) cosB = 0;
+      this.position(i, P);
+      const a = this.radiusOf(this.vol[i]);
+      const w = wet.sample(P[0], P[1], P[2], this.tick);
+      const Dc = pinR2 * (1 + (p.wetPinScale - 1) * w);
+      const D = a * a * slope;
+      this.pend[i] = cosB * Math.min(1, (a * a * cosB) / hangR2);
+
+      // --- détachement sous un surplomb ou par un bord
+      if (a * a * cosB > hangR2) {
+        this.detach(i, P, a, p.detachFraction);
+        if (this.state[i] === DEAD) continue;
+      }
+
+      // --- accrochage (hystérésis)
+      let st = this.state[i];
+      if (st !== RUNNING && D > Dc) {
+        st = RUNNING;
+        const s = this.site[i];
+        if (s >= 0) { this.releaseSite(s); this.site[i] = -1; }
+        wet.deposit(P[0], P[1], P[2], a * p.trailWidth, this.tick);
+        this.listener?.onDeposit?.(P[0], P[1], P[2], a * p.trailWidth, this.tick);
+      } else if (st === RUNNING && D < p.stopFactor * Dc) {
+        st = cosB > 0.5 ? HANGING : PINNED;
+      }
+      this.state[i] = st;
+      if (st === RUNNING && this.site[i] >= 0) { this.releaseSite(this.site[i]); this.site[i] = -1; }
+      if (st !== RUNNING) {
+        this.vel[i * 3] = this.vel[i * 3 + 1] = this.vel[i * 3 + 2] = 0;
+        continue;
+      }
+
+      // --- direction : pente + déviation organique + attirance vers le mouillé
+      let bx: number, by: number, bz: number;
+      if (tl > 1e-12) { bx = tx / tl; by = ty / tl; bz = tz / tl; }
+      else {
+        const vl = Math.sqrt(sq(this.vel[i * 3]) + sq(this.vel[i * 3 + 1]) + sq(this.vel[i * 3 + 2]));
+        if (vl < 1e-12) { this.state[i] = PINNED; continue; }
+        bx = this.vel[i * 3] / vl; by = this.vel[i * 3 + 1] / vl; bz = this.vel[i * 3 + 2] / vl;
+      }
+      const lx = ny * bz - nz * by, ly = nz * bx - nx * bz, lz = nx * by - ny * bx;
+      const wander = p.wanderAmp * valueNoise3(P[0] * p.wanderFreq, P[1] * p.wanderFreq, P[2] * p.wanderFreq, p.seed);
+      let attract = 0;
+      if (p.wetAttract !== 0) {
+        // sondes de part et d'autre, juste devant la goutte : au bord de la goutte (a) et au-delà (3 a)
+        const fxp = P[0] + 1.5 * a * bx, fyp = P[1] + 1.5 * a * by, fzp = P[2] + 1.5 * a * bz;
+        const tk = this.tick;
+        const wl = wet.sample(fxp + 3 * a * lx, fyp + 3 * a * ly, fzp + 3 * a * lz, tk) + wet.sample(fxp + a * lx, fyp + a * ly, fzp + a * lz, tk);
+        const wr = wet.sample(fxp - 3 * a * lx, fyp - 3 * a * ly, fzp - 3 * a * lz, tk) + wet.sample(fxp - a * lx, fyp - a * ly, fzp - a * lz, tk);
+        let d = wl - wr; if (d > 1) d = 1; if (d < -1) d = -1;
+        attract = p.wetAttract * d;
+      }
+      const k = wander + attract;
+      let dx = bx + lx * k, dy = by + ly * k, dz = bz + lz * k;
+      const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      dx /= dl; dy /= dl; dz /= dl;
+      let U = (p.mobility * (D - Dc)) / pinR2;
+      if (U < 0) U = 0;
+      if (U > p.maxSpeed) U = p.maxSpeed;
+      const vo = i * 3;
+      this.vel[vo] += (U * dx - this.vel[vo]) * this.kv;
+      this.vel[vo + 1] += (U * dy - this.vel[vo + 1]) * this.kv;
+      this.vel[vo + 2] += (U * dz - this.vel[vo + 2]) * this.kv;
+      // reste tangent au triangle courant
+      const vn = this.vel[vo] * nx + this.vel[vo + 1] * ny + this.vel[vo + 2] * nz;
+      this.vel[vo] -= vn * nx; this.vel[vo + 1] -= vn * ny; this.vel[vo + 2] -= vn * nz;
+      const speed = Math.sqrt(sq(this.vel[vo]) + sq(this.vel[vo + 1]) + sq(this.vel[vo + 2]));
+
+      // --- déplacement sur la surface
+      const moved = this.walk(i, this.vel[vo] * DT, this.vel[vo + 1] * DT, this.vel[vo + 2] * DT, a);
+      if (this.state[i] === DEAD) continue;
+
+      // --- perte de volume (film) et dépôt d'humidité
+      let loss = p.filmThickness * (2 * a * p.trailWidth) * moved * (1 - p.wetLossReduce * w);
+      if (loss > this.vol[i]) loss = this.vol[i];
+      this.vol[i] -= loss; this.lost[i] += loss; this.ledger.deposited += loss;
+      this.travel[i] += moved;
+      this.depAcc[i] += moved;
+      if (this.depAcc[i] >= this.wet.cell * 0.5) {
+        this.depAcc[i] = 0;
+        this.position(i, P);
+        wet.deposit(P[0], P[1], P[2], a * p.trailWidth, this.tick);
+        this.listener?.onDeposit?.(P[0], P[1], P[2], a * p.trailWidth, this.tick);
+      }
+      // --- perles de traînée
+      if (this.travel[i] >= this.nextBead[i] && speed > p.beadMinSpeed) {
+        const bv = p.beadFraction * this.lost[i];
+        this.travel[i] = 0; this.lost[i] = 0; this.nextBead[i] = this.drawBeadSpacing();
+        if (bv > p.volMin * 2) {
+          const b = this.spawn(this.tri[i], this.u[i], this.v[i], bv, this.rank[i], PINNED);
+          if (b >= 0) { this.parent[b] = i; this.ledger.deposited -= bv; this.stats.beads++; }
+        }
+      }
+    }
+  }
+
+  /**
+   * Marche sur la surface (PLAN §4.5) : déplacement 3D tangent (dx, dy, dz) depuis la goutte i.
+   * Renvoie la distance parcourue. Peut tuer la goutte (arête vive → arc).
+   */
+  private readonly wA = [0, 0, 0];
+  private readonly wD = [0, 0, 0];
+  walk(i: number, dx: number, dy: number, dz: number, a: number): number {
+    const px = this.px, p = this.p;
+    let t = this.tri[i];
+    let u = this.u[i], v = this.v[i];
+    let rx = dx, ry = dy, rz = dz;
+    let travelled = 0;
+    const vo = i * 3;
+    const eo = i * 3;
+    this.edgeOut[eo] = this.edgeOut[eo + 1] = this.edgeOut[eo + 2] = 0;
+    let crossings = 0;
+    let boundJ = -1; // sommet opposé au bord libre que l'on longe (ignoré tant qu'on reste dans ce triangle)
+    for (; crossings < 32; crossings++) {
+      const o = t * 3;
+      const ddx = rx * px.e1[o] + ry * px.e1[o + 1] + rz * px.e1[o + 2];
+      const ddy = rx * px.e2[o] + ry * px.e2[o + 1] + rz * px.e2[o + 2];
+      const len = Math.sqrt(ddx * ddx + ddy * ddy);
+      if (len < 1e-15) break;
+      const dv = ddy / px.y2[t];
+      const du = (ddx - dv * px.x2[t]) / px.l1[t];
+      const W = this.wA, dW = this.wD;
+      W[0] = 1 - u - v; W[1] = u; W[2] = v;
+      dW[0] = -du - dv; dW[1] = du; dW[2] = dv;
+      let tc = 1, j = -1;
+      for (let k = 0; k < 3; k++) {
+        if (dW[k] < 0 && k !== boundJ) {
+          const tk = -W[k] / dW[k];
+          if (tk < tc) { tc = tk; j = k; }
+        }
+      }
+      if (tc < 0) tc = 0;
+      if (j < 0) {
+        u += du; v += dv;
+        travelled += len;
+        break;
+      }
+      // avance jusqu'à l'arête opposée au sommet j
+      u += du * tc; v += dv * tc;
+      travelled += len * tc;
+      const remain = 1 - tc;
+      rx *= remain; ry *= remain; rz *= remain;
+      const k = (j + 1) % 3; // arête k : de v_k à v_(k+1)
+      const Wk = k === 0 ? 1 - u - v : k === 1 ? u : v;
+      const k1 = (k + 1) % 3;
+      const Wk1 = k1 === 0 ? 1 - u - v : k1 === 1 ? u : v;
+      const sum = Wk + Wk1;
+      const s = sum > 0 ? Wk1 / sum : 0.5; // paramètre le long de l'arête, de v_k vers v_(k+1)
+      const va = px.tri[o + k], vb = px.tri[o + k1];
+      const nb = px.nbTri[o + k];
+      // arête : direction unitaire, normales
+      let Ex = px.pos[vb * 3] - px.pos[va * 3], Ey = px.pos[vb * 3 + 1] - px.pos[va * 3 + 1], Ez = px.pos[vb * 3 + 2] - px.pos[va * 3 + 2];
+      const El = Math.sqrt(Ex * Ex + Ey * Ey + Ez * Ez); Ex /= El; Ey /= El; Ez /= El;
+      // direction sortante dans le plan de t
+      let mx = px.n[o + 1] * Ez - px.n[o + 2] * Ey, my = px.n[o + 2] * Ex - px.n[o] * Ez, mz = px.n[o] * Ey - px.n[o + 1] * Ex;
+      const vj = px.tri[o + j] * 3;
+      if ((px.pos[vj] - px.pos[va * 3]) * mx + (px.pos[vj + 1] - px.pos[va * 3 + 1]) * my + (px.pos[vj + 2] - px.pos[va * 3 + 2]) * mz > 0) { mx = -mx; my = -my; mz = -mz; }
+
+      if (nb < 0) {
+        // --- bord libre : saut de coque, sinon glisse le long du bord
+        const P = this.tmpP;
+        baryPos(px, t, u, v, P);
+        const vl = Math.sqrt(sq(this.vel[vo]) + sq(this.vel[vo + 1]) + sq(this.vel[vo + 2]));
+        if (px.shells > 1 && vl > 1e-9) {
+          const qx = P[0] + (this.vel[vo] / vl) * a, qy = P[1] + (this.vel[vo + 1] / vl) * a, qz = P[2] + (this.vel[vo + 2] / vl) * a;
+          const h = px.bvh.closestPoint(qx, qy, qz, a, t, px.shell, px.shell[t]);
+          if (h) {
+            t = h.tri; u = h.u; v = h.v;
+            projectTangent(this.vel, vo, px.n, t * 3, true);
+            this.stats.shellJumps++;
+            rx = ry = rz = 0;
+            break;
+          }
+        }
+        this.edgeOut[eo] = mx; this.edgeOut[eo + 1] = my; this.edgeOut[eo + 2] = mz;
+        // ne garde que la composante le long du bord
+        const rv = rx * Ex + ry * Ey + rz * Ez;
+        rx = rv * Ex; ry = rv * Ey; rz = rv * Ez;
+        const vv = this.vel[vo] * Ex + this.vel[vo + 1] * Ey + this.vel[vo + 2] * Ez;
+        this.vel[vo] = vv * Ex; this.vel[vo + 1] = vv * Ey; this.vel[vo + 2] = vv * Ez;
+        // rentre de ε
+        const eps = 1e-9;
+        if (j === 0) { u -= eps / 2; v -= eps / 2; } else if (j === 1) u += eps; else v += eps;
+        boundJ = j;
+        continue;
+      }
+
+      // --- arête vive convexe : la goutte s'échappe
+      const speed = Math.sqrt(sq(this.vel[vo]) + sq(this.vel[vo + 1]) + sq(this.vel[vo + 2]));
+      if (px.edgeConvex[o + k] && px.edgeCos[o + k] < this.cosEdge && speed > p.edgeEscapeSpeed) {
+        this.tri[i] = t; this.u[i] = u; this.v[i] = v;
+        const P = this.tmpP;
+        baryPos(px, t, u, v, P);
+        this.stats.edgeEscapes++;
+        this.detach(i, P, a, 1);
+        return travelled;
+      }
+
+      // --- passage au voisin
+      const no = nb * 3, ke = px.nbEdge[o + k];
+      const ke1 = (ke + 1) % 3, kopp = (ke + 2) % 3;
+      let wke: number, wke1: number;
+      if (px.tri[no + ke] === vb) { wke = s; wke1 = 1 - s; } else { wke = 1 - s; wke1 = s; }
+      const eps = 1e-9;
+      const Wn = [0, 0, 0];
+      Wn[ke] = wke * (1 - eps); Wn[ke1] = wke1 * (1 - eps); Wn[kopp] = eps;
+      // direction entrante dans le plan du voisin
+      let qx = px.n[no + 1] * Ez - px.n[no + 2] * Ey, qy = px.n[no + 2] * Ex - px.n[no] * Ez, qz = px.n[no] * Ey - px.n[no + 1] * Ex;
+      const vopp = px.tri[no + kopp] * 3;
+      if ((px.pos[vopp] - px.pos[va * 3]) * qx + (px.pos[vopp + 1] - px.pos[va * 3 + 1]) * qy + (px.pos[vopp + 2] - px.pos[va * 3 + 2]) * qz < 0) { qx = -qx; qy = -qy; qz = -qz; }
+      // rotation autour de l'arête : composante le long de E conservée, composante sortante reportée sur l'entrante
+      const rE = rx * Ex + ry * Ey + rz * Ez, rM = rx * mx + ry * my + rz * mz;
+      rx = rE * Ex + rM * qx; ry = rE * Ey + rM * qy; rz = rE * Ez + rM * qz;
+      const vE = this.vel[vo] * Ex + this.vel[vo + 1] * Ey + this.vel[vo + 2] * Ez;
+      const vM = this.vel[vo] * mx + this.vel[vo + 1] * my + this.vel[vo + 2] * mz;
+      this.vel[vo] = vE * Ex + vM * qx; this.vel[vo + 1] = vE * Ey + vM * qy; this.vel[vo + 2] = vE * Ez + vM * qz;
+      t = nb; u = Wn[1]; v = Wn[2];
+      boundJ = -1;
+    }
+    if (crossings > this.stats.maxCrossings) this.stats.maxCrossings = crossings;
+    // garde-fou numérique
+    if (u < 0) u = 0; if (v < 0) v = 0;
+    if (u + v > 1) { const sc = 1 / (u + v); u *= sc; v *= sc; }
+    this.tri[i] = t; this.u[i] = u; this.v[i] = v;
+    return travelled;
+  }
+
+  /** Une fraction du volume quitte la surface et devient un arc balistique. */
+  private detach(i: number, P: number[], a: number, fraction: number): void {
+    const px = this.px, t = this.tri[i];
+    const ai = this.allocArc();
+    const vo = i * 3;
+    const fv = this.vol[i] * fraction;
+    if (ai < 0) return;
+    const o = ai * 3;
+    const h = a * 0.6;
+    // départ légèrement hors de la surface (côté de la normale), sans toucher le triangle d'origine au premier pas
+    this.arcP0[o] = P[0] + px.n[t * 3] * h; this.arcP0[o + 1] = P[1] + px.n[t * 3 + 1] * h; this.arcP0[o + 2] = P[2] + px.n[t * 3 + 2] * h;
+    this.arcV0[o] = this.vel[vo]; this.arcV0[o + 1] = this.vel[vo + 1]; this.arcV0[o + 2] = this.vel[vo + 2];
+    this.arcPrev[o] = this.arcP0[o]; this.arcPrev[o + 1] = this.arcP0[o + 1]; this.arcPrev[o + 2] = this.arcP0[o + 2];
+    this.arcVol[ai] = fv; this.arcRank[ai] = this.rank[i]; this.arcTick0[ai] = this.tick; this.arcTri[ai] = t;
+    this.arcId[ai] = this.nextId++;
+    this.stats.detached++;
+    this.listener?.onArcStart?.(ai, i);
+    if (fraction >= 1 || this.vol[i] - fv < this.p.volMin * 2) {
+      this.vol[i] = 0;
+      this.kill(i, DIE_DETACHED);
+    } else {
+      this.vol[i] -= fv;
+      this.state[i] = HANGING;
+      this.vel[vo] = this.vel[vo + 1] = this.vel[vo + 2] = 0;
+    }
+  }
+
+  private arcFree: number[] = [];
+  private allocArc(): number {
+    let a: number;
+    if (this.arcFree.length) a = this.arcFree.pop()!;
+    else if (this.arcUsed < this.arcCap) a = this.arcUsed++;
+    else return -1;
+    this.arcAlive[a] = 1; this.arcCount++;
+    return a;
+  }
+  private freeArc(a: number): void { this.arcAlive[a] = 0; this.arcCount--; this.arcFree.push(a); }
+
+  /** Position d'un arc à l'instant `tick` (repère objet). */
+  arcPosition(a: number, tick: number, out: number[] | Float64Array): void {
+    const s = (tick - this.arcTick0[a]) * DT, o = a * 3, g = this.g;
+    out[0] = this.arcP0[o] + this.arcV0[o] * s + 0.5 * g[0] * s * s;
+    out[1] = this.arcP0[o + 1] + this.arcV0[o + 1] * s + 0.5 * g[1] * s * s;
+    out[2] = this.arcP0[o + 2] + this.arcV0[o + 2] * s + 0.5 * g[2] * s * s;
+  }
+
+  // ---- 7. arcs
+  private readonly tmpA = [0, 0, 0];
+  private updateArcs(): void {
+    const p = this.p, px = this.px;
+    const Q = this.tmpA;
+    for (let a = 0; a < this.arcUsed; a++) {
+      if (!this.arcAlive[a]) continue;
+      const o = a * 3;
+      this.arcPosition(a, this.tick + 1, Q);
+      const first = this.tick === this.arcTick0[a];
+      const hit = px.bvh.segmentHit(this.arcPrev[o], this.arcPrev[o + 1], this.arcPrev[o + 2], Q[0], Q[1], Q[2], first ? this.arcTri[a] : -1);
+      if (hit) {
+        this.land(a, hit.tri, hit.u, hit.v, hit.t);
+        continue;
+      }
+      this.arcPrev[o] = Q[0]; this.arcPrev[o + 1] = Q[1]; this.arcPrev[o + 2] = Q[2];
+      if ((this.tick + 1 - this.arcTick0[a]) * DT > p.maxFallTime) {
+        this.ledger.exited += this.arcVol[a];
+        this.listener?.onArcEnd?.(a, -1);
+        this.freeArc(a);
+      }
+    }
+  }
+
+  private land(a: number, t: number, u: number, v: number, _frac: number): void {
+    const p = this.p;
+    const vol = this.arcVol[a];
+    const keep = vol * p.landKeep;
+    const i = this.spawn(t, u, v, keep, this.arcRank[a], PINNED);
+    let rest = vol - (i >= 0 ? keep : 0);
+    if (i >= 0) {
+      // vitesse d'impact projetée sur la surface, amortie
+      const s = (this.tick + 1 - this.arcTick0[a]) * DT, o = a * 3, g = this.g;
+      this.vel[i * 3] = (this.arcV0[o] + g[0] * s) * 0.3;
+      this.vel[i * 3 + 1] = (this.arcV0[o + 1] + g[1] * s) * 0.3;
+      this.vel[i * 3 + 2] = (this.arcV0[o + 2] + g[2] * s) * 0.3;
+      projectTangent(this.vel, i * 3, this.px.n, t * 3, false);
+    }
+    this.stats.landed++;
+    this.listener?.onArcEnd?.(a, i);
+    // éclaboussures : perles autour de l'impact, dans le même triangle
+    const n = p.splashBeads;
+    for (let k = 0; k < n && rest > p.volMin * 2; k++) {
+      const share = k === n - 1 ? rest : rest * this.rngDyn.range(0.2, 0.6);
+      let bu = u + this.rngDyn.range(-0.15, 0.15), bv = v + this.rngDyn.range(-0.15, 0.15);
+      if (bu < 0) bu = 0; if (bv < 0) bv = 0; if (bu + bv > 1) { const sc = 1 / (bu + bv); bu *= sc; bv *= sc; }
+      const b = this.spawn(t, bu, bv, share, this.arcRank[a], PINNED);
+      if (b < 0) break;
+      if (i >= 0) this.parent[b] = i;
+      rest -= share;
+    }
+    if (rest > 0) this.ledger.evaporated += rest;
+    this.freeArc(a);
+  }
+
+  // ---- 8. fusion (grille de hachage 3D en position de repos)
+  private mergeKeys = new Int32Array(0);
+  private mergeNext = new Int32Array(0);
+  private mergeHead = new Int32Array(0);
+  private mergePos = new Float64Array(0);
+  private mergeRad = new Float64Array(0);
+  private merge(): void {
+    const p = this.p, px = this.px;
+    const n = this.used;
+    if (this.mergePos.length < n * 3) {
+      this.mergePos = new Float64Array(this.cap * 3); this.mergeRad = new Float64Array(this.cap);
+      this.mergeNext = new Int32Array(this.cap); this.mergeKeys = new Int32Array(this.cap * 3);
+    }
+    let rMax = 0;
+    const P = this.mergePos, R = this.mergeRad;
+    const tmp = this.tmpP;
+    for (let i = 0; i < n; i++) {
+      if (this.state[i] === DEAD) continue;
+      this.position(i, tmp);
+      P[i * 3] = tmp[0]; P[i * 3 + 1] = tmp[1]; P[i * 3 + 2] = tmp[2];
+      R[i] = this.radiusOf(this.vol[i]);
+      if (R[i] > rMax) rMax = R[i];
+    }
+    if (rMax <= 0) return;
+    const cell = 2 * rMax;
+    let hsize = 1; while (hsize < n * 2) hsize <<= 1;
+    if (this.mergeHead.length < hsize) this.mergeHead = new Int32Array(hsize);
+    const head = this.mergeHead, next = this.mergeNext, K = this.mergeKeys;
+    head.fill(-1, 0, hsize);
+    const mask = hsize - 1;
+    // insertion en ordre décroissant pour que chaque liste soit croissante
+    for (let i = n - 1; i >= 0; i--) {
+      if (this.state[i] === DEAD) continue;
+      const cx = Math.floor(P[i * 3] / cell), cy = Math.floor(P[i * 3 + 1] / cell), cz = Math.floor(P[i * 3 + 2] / cell);
+      K[i * 3] = cx; K[i * 3 + 1] = cy; K[i * 3 + 2] = cz;
+      const h = hash32(cx, cy, cz) & mask;
+      next[i] = head[h]; head[h] = i;
+    }
+    const mf = p.mergeFactor;
+    for (let i = 0; i < n; i++) {
+      if (this.state[i] === DEAD) continue;
+      const cx = K[i * 3], cy = K[i * 3 + 1], cz = K[i * 3 + 2];
+      let iDead = false;
+      for (let dx = -1; dx <= 1 && !iDead; dx++) for (let dy = -1; dy <= 1 && !iDead; dy++) for (let dz = -1; dz <= 1 && !iDead; dz++) {
+        const h = hash32(cx + dx, cy + dy, cz + dz) & mask;
+        for (let j = head[h]; j >= 0; j = next[j]) {
+          if (j <= i || this.state[j] === DEAD) continue;
+          if (K[j * 3] !== cx + dx || K[j * 3 + 1] !== cy + dy || K[j * 3 + 2] !== cz + dz) continue;
+          const ex = P[j * 3] - P[i * 3], ey = P[j * 3 + 1] - P[i * 3 + 1], ez = P[j * 3 + 2] - P[i * 3 + 2];
+          const d2 = ex * ex + ey * ey + ez * ez;
+          const lim = (R[i] + R[j]) * mf;
+          const pairParent = this.parent[i] === j || this.parent[j] === i;
+          if (pairParent) {
+            // la perle se sépare de sa mère dès qu'elles ne se touchent plus
+            if (d2 > (R[i] + R[j]) * (R[i] + R[j])) { if (this.parent[i] === j) this.parent[i] = -1; else this.parent[j] = -1; }
+            continue;
+          }
+          if (d2 >= lim * lim) continue;
+          const ti = this.tri[i] * 3, tj = this.tri[j] * 3;
+          if (px.n[ti] * px.n[tj] + px.n[ti + 1] * px.n[tj + 1] + px.n[ti + 2] * px.n[tj + 2] <= 0.3) continue;
+          // la plus volumineuse survit (égalité : plus petit identifiant)
+          const iWins = this.vol[i] > this.vol[j] || (this.vol[i] === this.vol[j] && this.id[i] < this.id[j]);
+          const s = iWins ? i : j, k = iWins ? j : i;
+          const vs = this.vol[s], vk = this.vol[k], vt = vs + vk;
+          for (let c = 0; c < 3; c++) this.vel[s * 3 + c] = (this.vel[s * 3 + c] * vs + this.vel[k * 3 + c] * vk) / vt;
+          projectTangent(this.vel, s * 3, px.n, this.tri[s] * 3, false);
+          this.vol[s] = vt;
+          if (this.rank[k] < this.rank[s]) this.rank[s] = this.rank[k];
+          if (this.state[k] === RUNNING && this.state[s] !== RUNNING) this.state[s] = RUNNING;
+          this.lost[s] += this.lost[k];
+          this.listener?.onMerge?.(s, k);
+          this.vol[k] = 0;
+          this.kill(k, DIE_MERGED, s);
+          this.stats.merged++;
+          R[s] = this.radiusOf(vt);
+          if (k === i) { iDead = true; break; }
+        }
+      }
+    }
+  }
+
+  // ---- 9. nettoyage
+  private cleanup(): void {
+    const vmin = this.p.volMin;
+    for (let i = 0; i < this.used; i++) {
+      if (this.state[i] === DEAD) continue;
+      if (this.vol[i] < vmin) { this.ledger.evaporated += this.vol[i]; this.vol[i] = 0; this.kill(i, DIE_EVAPORATED); }
+    }
+  }
+
+  /** Volume présent (gouttes + arcs). */
+  liveVolume(): number {
+    let s = 0;
+    for (let i = 0; i < this.used; i++) if (this.state[i] !== DEAD) s += this.vol[i];
+    for (let a = 0; a < this.arcUsed; a++) if (this.arcAlive[a]) s += this.arcVol[a];
+    return s;
+  }
+
+  /** Hachage FNV-1a de l'état (PLAN §4.1.8). `withClock = false` ignore tick et identifiants (boucle). */
+  stateHash(withClock = true): number {
+    const buf = new DataView(new ArrayBuffer(8));
+    let h = 0x811c9dc5 >>> 0;
+    const byte = (b: number) => { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; };
+    const i32 = (x: number) => { byte(x & 255); byte((x >>> 8) & 255); byte((x >>> 16) & 255); byte((x >>> 24) & 255); };
+    const f64 = (x: number) => { buf.setFloat64(0, x, true); for (let k = 0; k < 8; k++) byte(buf.getUint8(k)); };
+    if (withClock) i32(this.tick);
+    for (let i = 0; i < this.used; i++) {
+      if (this.state[i] === DEAD) continue;
+      i32(i); i32(this.tri[i]); f64(this.u[i]); f64(this.v[i]);
+      f64(this.vel[i * 3]); f64(this.vel[i * 3 + 1]); f64(this.vel[i * 3 + 2]);
+      f64(this.vol[i]); byte(this.state[i]); f64(this.rank[i]); i32(this.site[i]);
+      if (withClock) i32(this.id[i]);
+    }
+    for (let a = 0; a < this.arcUsed; a++) {
+      if (!this.arcAlive[a]) continue;
+      i32(a); f64(this.arcP0[a * 3]); f64(this.arcP0[a * 3 + 1]); f64(this.arcP0[a * 3 + 2]); f64(this.arcVol[a]);
+    }
+    for (let s = 0; s < this.siteCount; s++) { i32(this.siteDrop[s]); i32(this.siteWait[s]); }
+    for (const x of this.rngEmit.state()) i32(x);
+    for (const x of this.rngDyn.state()) i32(x);
+    return h >>> 0;
+  }
+}
+
+// =====================================================================
+// Utilitaires
+// =====================================================================
+function sq(x: number): number { return x * x; }
+
+export function baryPos(px: Proxy, t: number, u: number, v: number, out: number[] | Float64Array): void {
+  const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3, P = px.pos;
+  const w = 1 - u - v;
+  out[0] = w * P[a] + u * P[b] + v * P[c];
+  out[1] = w * P[a + 1] + u * P[b + 1] + v * P[c + 1];
+  out[2] = w * P[a + 2] + u * P[b + 2] + v * P[c + 2];
+}
+
+/** Projette le vecteur (3 composantes à l'offset o) dans le plan de normale n[no..]. */
+function projectTangent(vec: Float64Array, o: number, n: Float64Array, no: number, keepNorm: boolean): void {
+  const l0 = keepNorm ? Math.sqrt(vec[o] * vec[o] + vec[o + 1] * vec[o + 1] + vec[o + 2] * vec[o + 2]) : 0;
+  const d = vec[o] * n[no] + vec[o + 1] * n[no + 1] + vec[o + 2] * n[no + 2];
+  vec[o] -= d * n[no]; vec[o + 1] -= d * n[no + 1]; vec[o + 2] -= d * n[no + 2];
+  if (keepNorm) {
+    const l1 = Math.sqrt(vec[o] * vec[o] + vec[o + 1] * vec[o + 1] + vec[o + 2] * vec[o + 2]);
+    if (l1 > 1e-15) { const s = l0 / l1; vec[o] *= s; vec[o + 1] *= s; vec[o + 2] *= s; }
+  }
+}
+
+export function computeVertexNormals(px: Proxy): Float64Array {
+  const N = new Float64Array(px.nVerts * 3);
+  for (let t = 0; t < px.nTris; t++) for (let k = 0; k < 3; k++) {
+    const v = px.tri[t * 3 + k] * 3;
+    N[v] += px.n[t * 3] * px.area[t]; N[v + 1] += px.n[t * 3 + 1] * px.area[t]; N[v + 2] += px.n[t * 3 + 2] * px.area[t];
+  }
+  for (let v = 0; v < px.nVerts; v++) {
+    const l = Math.sqrt(sq(N[v * 3]) + sq(N[v * 3 + 1]) + sq(N[v * 3 + 2])) || 1;
+    N[v * 3] /= l; N[v * 3 + 1] /= l; N[v * 3 + 2] /= l;
+  }
+  return N;
+}
+
+/** Exposition à la pluie par triangle (PLAN §4.2.6) : fraction de 4 rayons qui ne touchent rien. */
+export function computeExposure(px: Proxy, dx: number, dy: number, dz: number): Float64Array {
+  const ex = new Float64Array(px.nTris);
+  const offs = [[1 / 3, 1 / 3], [0.6, 0.2], [0.2, 0.6], [0.2, 0.2]];
+  const P = [0, 0, 0];
+  for (let t = 0; t < px.nTris; t++) {
+    let free = 0;
+    for (const [u, v] of offs) {
+      baryPos(px, t, u, v, P);
+      const o = t * 3;
+      const ox = P[0] + px.n[o] * 1e-4, oy = P[1] + px.n[o + 1] * 1e-4, oz = P[2] + px.n[o + 2] * 1e-4;
+      if (!px.bvh.raycast(ox, oy, oz, -dx, -dy, -dz, 1e3, t)) free++;
+    }
+    ex[t] = free / offs.length;
+  }
+  return ex;
+}
+
+/** Table d'alias de Vose (déterministe). */
+export function buildAlias(w: number[]): { prob: Float64Array; alias: Int32Array } {
+  const n = w.length;
+  let sum = 0; for (const x of w) sum += x;
+  const prob = new Float64Array(n), alias = new Int32Array(n);
+  const scaled = w.map((x) => (x * n) / sum);
+  const small: number[] = [], large: number[] = [];
+  for (let i = n - 1; i >= 0; i--) (scaled[i] < 1 ? small : large).push(i);
+  while (small.length && large.length) {
+    const s = small.pop()!, l = large.pop()!;
+    prob[s] = scaled[s]; alias[s] = l;
+    scaled[l] = scaled[l] + scaled[s] - 1;
+    (scaled[l] < 1 ? small : large).push(l);
+  }
+  while (large.length) { const l = large.pop()!; prob[l] = 1; alias[l] = l; }
+  while (small.length) { const s = small.pop()!; prob[s] = 1; alias[s] = s; }
+  return { prob, alias };
+}
+export function sampleAlias(t: { prob: Float64Array; alias: Int32Array }, rng: Rng): number {
+  const n = t.prob.length;
+  const k = Math.floor(rng.float() * n);
+  return rng.float() < t.prob[k] ? k : t.alias[k];
+}

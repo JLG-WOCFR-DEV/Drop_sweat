@@ -128,7 +128,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   const baseRough = (mat.roughnessNode as any) ?? materialRoughness;
   mat.colorNode = baseColor.mul(mix(float(1), u.darken, wet.mul(u.porosity)));
   mat.roughnessNode = mix(baseRough, u.wetRoughness, wet);
-  mat.clearcoatNode = wet.mul(0.6);
+  mat.clearcoatNode = wet.mul(0.4);
   mat.clearcoatRoughnessNode = float(0.05);
 
   // micro-condensation : cellules hachées en espace UV
@@ -194,4 +194,14 @@ export function fakeWetTexture(size = 256): WetSource {
   }
   texture.needsUpdate = true;
   return source;
+}
+
+/** Source live à partir d'un tableau RGBA float (rasteriseur) : R, G instants en secondes. */
+export function wetSourceFromFloat(data: Float32Array, width: number, height: number): { source: WetSource; texture: DataTexture } {
+  const tex = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  tex.minFilter = tex.magFilter = NearestFilter;
+  tex.wrapS = tex.wrapT = ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return { source: { texture: tex, width, height, timeDecode: 1, loop: 0 }, texture: tex };
 }

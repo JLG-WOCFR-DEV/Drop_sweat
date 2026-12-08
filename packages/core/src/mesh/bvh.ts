@@ -12,8 +12,11 @@ export class Bvh {
   readonly right: Int32Array;
   readonly triOrder: Int32Array;
   nodeCount = 0;
+  readonly pos: Float64Array;
+  readonly tri: Uint32Array;
 
-  constructor(readonly pos: Float64Array, readonly tri: Uint32Array) {
+  constructor(pos: Float64Array, tri: Uint32Array) {
+    this.pos = pos; this.tri = tri;
     const n = tri.length / 3;
     const cap = Math.max(1, 2 * n);
     this.bounds = new Float64Array(cap * 6);
