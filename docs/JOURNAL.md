@@ -147,3 +147,16 @@ lectures d'humidité mises en cache par triangle, WASM.
   `packages/core/test/golden.test.ts`, régénération `pnpm golden`. Deux générations successives identiques, et
   identiques sous vitest.
 - Mesures du banc : voir l'entrée précédente.
+
+## 2026-12-08 — Jalon 2.1 (format)
+
+- `docs/FORMAT.md` (version 1) : en-tête, blocs alignés sur 4, tables `TRKS` (24 o), `KEYS` (16 o), `ARCS` (48 o),
+  `WETM`/`MASK`, champs de `META`, règle de visibilité unique, quantifications (`floor(x·échelle + 0,5)` bornée).
+- Précisions ajoutées au plan : drapeaux de piste (`CUT` = piste coupée avec fondu de 0,3 s, `FROM_ARC`), étirement
+  `1 + s/64`, `WETM`/`MASK` portent leur largeur et hauteur, lignes de bas en haut (v croissant), positions et
+  vecteurs d'arc dans l'espace local du proxy au repos, blocs inconnus ignorés par les lecteurs.
+- `packages/format/src/dsweat.ts` : encodeur, décodeur (tables en colonnes), validation (indices, bornes des clés,
+  t1 > t0), quantifications. Octets réservés, JSON de `META` et blocs inconnus conservés : `encode(decode(x)) = x`.
+- Tests : aller-retour octet pour octet (fichier minimal et complet, octet réservé non nul, bloc inconnu, JSON non ASCII),
+  disposition de l'en-tête et du bourrage, erreurs (signature, version, troncature, octets en trop, bloc manquant,
+  indice hors bornes), quantifications.
