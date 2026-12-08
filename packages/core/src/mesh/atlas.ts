@@ -29,7 +29,8 @@ export function boxAtlas(positions: Float32Array, resolutionHint = 1024, padTexe
   let minC = Infinity, maxC = -Infinity;
   for (let i = 0; i < positions.length; i++) { minC = Math.min(minC, positions[i]); maxC = Math.max(maxC, positions[i]); }
   const q = Math.max(1e-7, (maxC - minC) * 1e-7);
-  const vkey = (i: number) => `${Math.round(positions[i * 3] / q)},${Math.round(positions[i * 3 + 1] / q)},${Math.round(positions[i * 3 + 2] / q)}`;
+  const rq = (x: number) => Math.floor(x / q + 0.5);
+  const vkey = (i: number) => `${rq(positions[i * 3])},${rq(positions[i * 3 + 1])},${rq(positions[i * 3 + 2])}`;
   const vid = new Map<string, number>();
   const corner = new Int32Array(nTri * 3);
   for (let c = 0; c < nTri * 3; c++) {

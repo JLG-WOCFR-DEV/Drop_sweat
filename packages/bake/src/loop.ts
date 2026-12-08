@@ -1,0 +1,397 @@
+/**
+ * Enregistrement d'une boucle sans raccord (PLAN §6.1, §6.2) et assemblage du fichier `.dsweat`.
+ *
+ * Conventions de temps (voir docs/FORMAT.md) : l'état du solveur après `step()` au tick N représente l'instant N.
+ * Une goutte née pendant le pas k apparaît à k + 1 ; une goutte morte pendant le pas k a sa dernière image à k
+ * (`t1 = k + 1`, exclu). Un arc parti pendant le pas k a `t0 = k` (s = 0 à cet instant).
+ *
+ * Fenêtre : les pistes dont l'apparition tombe dans ]0, T] (pas start … start + T − 1) et les arcs partis dans
+ * [0, T[. Une apparition à T est ramenée à 0 (même instant de boucle). Les gouttes héritées de la période précédente
+ * ne sont pas enregistrées : elles sont représentées par la suite des pistes nées dans la période (copie k = 1 de la
+ * règle de visibilité), simulées au-delà de T.
+ */
+import {
+  DropSim, DEAD, RUNNING, loopTicksOf, fingerprint, TICK_RATE,
+  type DropParams, type Proxy, type SimListener,
+} from '@drop-sweat/core';
+import {
+  createTrackTable, createKeyTable, createArcTable, encodeDsweat, TRACK_CUT, TRACK_FROM_ARC,
+  quantRadius, quantBary, quantUnit8, quantStretch, type DsweatFile,
+} from '@drop-sweat/format';
+import { WetMapRasterizer } from './WetMapRasterizer.ts';
+
+export interface BakeOptions {
+  /** résolution de la carte d'humidité (0 = pas de carte) */
+  wetRes?: number;
+  /** mètres par unité d'UV (métadonnée de l'atlas) */
+  metersPerUV?: number;
+  /** limite de durée d'une piste en boucle exacte, en périodes (au-delà : coupée) */
+  maxTrackPeriods?: number;
+  onProgress?: (msg: string) => void;
+}
+
+export interface BakeReport {
+  kind: 'exact' | 'approx';
+  periods: number;
+  /** nombre de périodes de forçage dans la boucle (exacte) */
+  cycle: number;
+  stitched: number;
+  loopTicks: number;
+  tracks: number;
+  keys: number;
+  arcs: number;
+  maxConcurrent: number;
+  bytes: number;
+  ms: number;
+  hashes: number[];
+}
+
+export interface BakeResult { file: DsweatFile; bytes: Uint8Array; report: BakeReport; raster: WetMapRasterizer | null }
+
+/** Étirement affiché d'une goutte en glisse (identique au Studio live). */
+export function stretchOfSpeed(sp: number): number { return 1 + Math.min(2.2, sp / 0.08); }
+
+export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptions = {}): BakeResult {
+  const t0ms = performance.now();
+  const log = opts.onProgress ?? (() => {});
+  const sim = new DropSim(px, params);
+  const p = sim.p;
+  const P = loopTicksOf(p.loopDuration); // période du forçage
+  const keyInterval = Math.max(1, Math.floor(TICK_RATE / p.keyRate + 0.5));
+
+  // ---------------------------------------------------------------- 1. convergence
+  // L'état détermine la suite : si le hachage de fin de période n égale celui de la période n − m, la dynamique
+  // est entrée dans un cycle de m périodes (m = 1 : cas du PLAN §6.1). La boucle exacte dure alors m·T, bornée
+  // à 60 s (et à 65 535 ticks, limite des décalages de clés).
+  const maxCycle = Math.max(1, Math.min(Math.floor((60 * TICK_RATE) / P), Math.floor(65535 / P)));
+  const hashes: number[] = [];
+  let exact = false;
+  let periods = 0;
+  let cycle = 1;
+  for (; periods < p.maxPeriods; periods++) {
+    sim.resetForcing();
+    for (let k = 0; k < P; k++) sim.step();
+    const h = sim.loopHash();
+    hashes.push(h);
+    log(`période ${periods + 1} : ${h.toString(16)} (${sim.alive} gouttes)`);
+    const n = hashes.length - 1;
+    let m = 0;
+    for (let j = n - 1; j >= 0 && n - j <= maxCycle; j--) if (hashes[j] === h) { m = n - j; break; }
+    if (m > 0) { exact = true; cycle = m; periods++; break; }
+  }
+  const T = cycle * P; // durée de la boucle enregistrée
+
+  // ---------------------------------------------------------------- 2. enregistrement
+  const start = sim.tick;
+  const cap = sim.cap;
+  const capTicks = exact ? Math.min(65535, (opts.maxTrackPeriods ?? 8) * T) : 2 * T;
+
+  // pistes
+  const trT0: number[] = [], trT1: number[] = [], trId: number[] = [], trFlags: number[] = [], trRank0: number[] = [];
+  const trLastTick: number[] = [], trLastRad: number[] = [], trLastState: number[] = [];
+  const trForce: number[] = [];
+  // compression des gouttes immobiles (« swing-door ») : pentes admissibles du rayon depuis la dernière clé
+  const swLo: number[] = [], swHi: number[] = [];
+  const RAD_TOL = 0.02;
+  // gouttes en glisse : échantillons depuis la dernière clé [t, x, y, z, r, s]…, position monde de la clé
+  const POS_TOL = 1e-4, STR_TOL = 0.1, MAX_GAP = keyInterval;
+  const runBuf: number[][] = [];
+  const kwX: number[] = [], kwY: number[] = [], kwZ: number[] = [], kwS: number[] = [];
+  const W = [0, 0, 0];
+  const world = (t: number, u: number, v: number, out: number[]) => {
+    const T3 = px.tri, Pp = px.pos, a = T3[t * 3] * 3, b = T3[t * 3 + 1] * 3, c = T3[t * 3 + 2] * 3, w = 1 - u - v;
+    out[0] = w * Pp[a] + u * Pp[b] + v * Pp[c]; out[1] = w * Pp[a + 1] + u * Pp[b + 1] + v * Pp[c + 1]; out[2] = w * Pp[a + 2] + u * Pp[b + 2] + v * Pp[c + 2];
+  };
+  // dernier échantillon (instant, tri, u, v, rayon, étirement, état, rang, pendant)
+  const sTick: number[] = [], sTri: number[] = [], sU: number[] = [], sV: number[] = [], sRad: number[] = [];
+  const sStr: number[] = [], sState: number[] = [], sRank: number[] = [], sPend: number[] = [];
+  // clés (en ordre d'émission ; regroupées par piste à la fin)
+  const kTrack: number[] = [], kTick: number[] = [], kRad: number[] = [], kTri: number[] = [], kU: number[] = [], kV: number[] = [];
+  const kStr: number[] = [], kState: number[] = [], kRank: number[] = [], kPend: number[] = [];
+  const trackOf = new Int32Array(cap).fill(-1);
+  let openTracks = 0;
+
+  // arcs
+  const arT0: number[] = [], arDur: number[] = [], arTri: number[] = [], arU: number[] = [], arV: number[] = [];
+  const arLift: number[] = [], arV0: number[] = [], arG: number[] = [], arRad: number[] = [], arRank: number[] = [];
+  const arcOf = new Int32Array(sim.arcCap).fill(-1);
+  let openArcs = 0;
+
+  let recording = true; // accepte de nouvelles naissances
+  const raster = opts.wetRes && px.cornerUV ? new WetMapRasterizer(px, opts.wetRes, opts.wetRes, 0.002) : null;
+
+  const pushKey = (tr: number) => {
+    kTrack.push(tr); kTick.push(sTick[tr] - trT0[tr]); kRad.push(sRad[tr]); kTri.push(sTri[tr]); kU.push(sU[tr]); kV.push(sV[tr]);
+    kStr.push(sStr[tr]); kState.push(sState[tr]); kRank.push(sRank[tr]); kPend.push(sPend[tr]);
+    trLastTick[tr] = sTick[tr]; trLastRad[tr] = sRad[tr]; trLastState[tr] = sState[tr]; trForce[tr] = 0;
+    swLo[tr] = -Infinity; swHi[tr] = Infinity;
+    world(sTri[tr], sU[tr], sV[tr], W);
+    kwX[tr] = W[0]; kwY[tr] = W[1]; kwZ[tr] = W[2]; kwS[tr] = sStr[tr];
+    runBuf[tr] = [];
+  };
+  /** Clé sur l'échantillon précédent s'il n'en a pas (clôt un segment avant une discontinuité). */
+  const flushPrev = (tr: number) => { if (sTick[tr] > trLastTick[tr]) pushKey(tr); };
+  const sample = (i: number, tr: number, now: number) => {
+    sTick[tr] = now; sTri[tr] = sim.tri[i]; sU[tr] = sim.u[i]; sV[tr] = sim.v[i]; sRad[tr] = sim.rad[i];
+    const st = sim.state[i];
+    const vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
+    sStr[tr] = st === RUNNING ? stretchOfSpeed(Math.sqrt(vx * vx + vy * vy + vz * vz)) : 1;
+    sState[tr] = st; sRank[tr] = sim.rank[i]; sPend[tr] = sim.pend[i];
+  };
+  const closeTrack = (tr: number, t1: number, cut: boolean) => {
+    if (trLastTick[tr] < sTick[tr]) pushKey(tr);
+    trT1[tr] = t1;
+    if (cut) trFlags[tr] |= TRACK_CUT;
+    openTracks--;
+  };
+
+  const listener: SimListener = {
+    onBirth(i) {
+      trackOf[i] = -1;
+      if (!recording) return;
+      const tr = trT0.length;
+      const appear = sim.tick + 1 - start;
+      trT0.push(appear); trT1.push(0); trId.push(sim.id[i]); trFlags.push(0); trRank0.push(sim.rank[i]);
+      trLastTick.push(-1); trLastRad.push(0); trLastState.push(0); trForce.push(1); swLo.push(-Infinity); swHi.push(Infinity);
+      kwX.push(0); kwY.push(0); kwZ.push(0); kwS.push(1); runBuf.push([]);
+      sTick.push(-1); sTri.push(0); sU.push(0); sV.push(0); sRad.push(0); sStr.push(1); sState.push(0); sRank.push(0); sPend.push(0);
+      trackOf[i] = tr; openTracks++;
+    },
+    onDeath(i) {
+      const tr = trackOf[i];
+      trackOf[i] = -1;
+      if (tr < 0) return;
+      // née et morte dans le même pas : jamais visible
+      if (sTick[tr] < 0) { trT1[tr] = trT0[tr]; openTracks--; return; }
+      closeTrack(tr, sim.tick + 1 - start, false);
+    },
+    onMerge(s) { const tr = trackOf[s]; if (tr >= 0) trForce[tr] = 1; },
+    onArcStart(a, from) {
+      const trf = trackOf[from];
+      if (trf >= 0) trForce[trf] = 1;
+      arcOf[a] = -1;
+      const t0 = sim.tick - start;
+      if (t0 < 0 || t0 >= T) return;
+      const ai = arT0.length;
+      const t = sim.tri[from], u = sim.u[from], v = sim.v[from];
+      const P = [0, 0, 0];
+      sim.position(from, P);
+      const n = px.n;
+      const lift = (sim.arcP0[a * 3] - P[0]) * n[t * 3] + (sim.arcP0[a * 3 + 1] - P[1]) * n[t * 3 + 1] + (sim.arcP0[a * 3 + 2] - P[2]) * n[t * 3 + 2];
+      const g = sim.gravity;
+      arT0.push(t0); arDur.push(0); arTri.push(t); arU.push(u); arV.push(v); arLift.push(lift);
+      arV0.push(sim.arcV0[a * 3], sim.arcV0[a * 3 + 1], sim.arcV0[a * 3 + 2]); arG.push(g[0], g[1], g[2]);
+      arRad.push(Math.cbrt((3 * sim.arcVol[a]) / (4 * Math.PI))); arRank.push(sim.arcRank[a]);
+      arcOf[a] = ai; openArcs++;
+    },
+    onArcEnd(a, landed) {
+      const ai = arcOf[a];
+      arcOf[a] = -1;
+      if (landed >= 0 && trackOf[landed] >= 0) trFlags[trackOf[landed]] |= TRACK_FROM_ARC;
+      if (ai < 0) return;
+      arDur[ai] = sim.tick + 1 - start - arT0[ai];
+      openArcs--;
+    },
+    onDeposit(x, y, z, r, tick) {
+      if (!raster) return;
+      const rel = tick + 1 - start;
+      if (rel < 1 || rel > T) return; // une seule période de dépôts (toutes origines confondues)
+      raster.deposit(x, y, z, r, rel / TICK_RATE); // instants croissants ; ramenés modulo T à l'encodage
+    },
+  };
+  sim.listener = listener;
+
+  for (let k = 0; ; k++) {
+    if (k % P === 0) sim.resetForcing(); // forçage périodique, y compris au-delà de T
+    if (k === T) recording = false;
+    sim.step();
+    const now = sim.tick - start;
+    // échantillons et clés
+    for (let i = 0; i < sim.used; i++) {
+      const tr = trackOf[i];
+      if (tr < 0) continue;
+      const st = sim.state[i];
+      if (st === DEAD) continue;
+      const first = trLastTick[tr] < 0;
+      const disc = !first && (trForce[tr] === 1 || st !== sState[tr]);
+      if (disc) flushPrev(tr);
+      else if (!first && st !== RUNNING) {
+        // immobile : le rayon entre deux clés est interpolé linéairement ; une clé n'est posée (sur l'échantillon
+        // précédent) que lorsque plus aucune droite issue de la dernière clé ne passe à RAD_TOL près de tous
+        // les échantillons depuis cette clé
+        const r = sim.rad[i], tol = RAD_TOL * r;
+        let dt = now - trLastTick[tr];
+        let lo = Math.max(swLo[tr], (r - tol - trLastRad[tr]) / dt), hi = Math.min(swHi[tr], (r + tol - trLastRad[tr]) / dt);
+        if (lo > hi) {
+          flushPrev(tr);
+          dt = now - trLastTick[tr];
+          lo = (r - tol - trLastRad[tr]) / dt; hi = (r + tol - trLastRad[tr]) / dt;
+        }
+        swLo[tr] = lo; swHi[tr] = hi;
+      } else if (!first) {
+        // en glisse : la clé suivante est posée sur l'échantillon précédent dès que l'interpolation linéaire
+        // (position monde, rayon, étirement) entre la dernière clé et l'échantillon courant s'écarte d'un
+        // échantillon intermédiaire de plus que les tolérances, ou après MAX_GAP ticks
+        sim.position(i, W);
+        const r = sim.rad[i];
+        const vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
+        const sc = stretchOfSpeed(Math.sqrt(vx * vx + vy * vy + vz * vz));
+        const ta = trLastTick[tr], span = now - ta;
+        const B = runBuf[tr];
+        let ok = span <= MAX_GAP;
+        for (let q = 0; ok && q < B.length; q += 6) {
+          const f = (B[q] - ta) / span;
+          const ex = kwX[tr] + f * (W[0] - kwX[tr]) - B[q + 1], ey = kwY[tr] + f * (W[1] - kwY[tr]) - B[q + 2], ez = kwZ[tr] + f * (W[2] - kwZ[tr]) - B[q + 3];
+          if (ex * ex + ey * ey + ez * ez > POS_TOL * POS_TOL) ok = false;
+          else if (Math.abs(trLastRad[tr] + f * (r - trLastRad[tr]) - B[q + 4]) > RAD_TOL * B[q + 4]) ok = false;
+          else if (Math.abs(kwS[tr] + f * (sc - kwS[tr]) - B[q + 5]) > STR_TOL) ok = false;
+        }
+        if (!ok) flushPrev(tr);
+        runBuf[tr].push(now, W[0], W[1], W[2], r, sc);
+      }
+      sample(i, tr, now);
+      if (now - trT0[tr] >= 65534) { closeTrack(tr, now + 1, true); trackOf[i] = -1; continue; }
+      const due = first || disc;
+      if (due) pushKey(tr);
+    }
+    if (k + 1 >= T && openTracks === 0 && openArcs === 0) break;
+    if (now >= capTicks) {
+      for (let i = 0; i < sim.used; i++) {
+        const tr = trackOf[i];
+        if (tr >= 0 && sim.state[i] !== DEAD) { closeTrack(tr, now + 1, true); trackOf[i] = -1; }
+      }
+      for (let a = 0; a < sim.arcUsed; a++) {
+        const ai = arcOf[a];
+        if (ai >= 0) { arDur[ai] = now - arT0[ai]; arcOf[a] = -1; openArcs--; }
+      }
+      break;
+    }
+  }
+  sim.listener = null;
+
+  // ---------------------------------------------------------------- 3. assemblage
+  // pistes visibles seulement, apparition T ramenée à 0
+  const keep: number[] = [];
+  for (let tr = 0; tr < trT0.length; tr++) if (trT1[tr] > trT0[tr]) keep.push(tr);
+  const keysOf: number[][] = trT0.map(() => []);
+  for (let k = 0; k < kTrack.length; k++) keysOf[kTrack[k]].push(k);
+  let nKeys = 0;
+  for (const tr of keep) nKeys += keysOf[tr].length;
+  const tracks = createTrackTable(keep.length);
+  const keys = createKeyTable(nKeys);
+  let kk = 0, stitched = 0;
+  keep.forEach((tr, j) => {
+    const shift = trT0[tr] >= T ? T : 0;
+    tracks.t0[j] = trT0[tr] - shift; tracks.t1[j] = trT1[tr] - shift;
+    tracks.keyStart[j] = kk; tracks.keyCount[j] = keysOf[tr].length;
+    tracks.id[j] = trId[tr]; tracks.flags[j] = trFlags[tr]; tracks.rank0[j] = quantUnit8(trRank0[tr]);
+    if (trFlags[tr] & TRACK_CUT) stitched++;
+    for (const k of keysOf[tr]) {
+      keys.tick[kk] = kTick[k]; keys.radius[kk] = quantRadius(kRad[k]); keys.tri[kk] = kTri[k];
+      keys.u[kk] = quantBary(kU[k]); keys.v[kk] = quantBary(kV[k]); keys.stretch[kk] = quantStretch(kStr[k]);
+      keys.state[kk] = kState[k]; keys.rank[kk] = quantUnit8(kRank[k]); keys.pend[kk] = quantUnit8(kPend[k]);
+      kk++;
+    }
+  });
+  const arcKeep: number[] = [];
+  for (let a = 0; a < arT0.length; a++) if (arDur[a] > 0) arcKeep.push(a);
+  const arcs = createArcTable(arcKeep.length);
+  arcKeep.forEach((a, j) => {
+    arcs.t0[j] = arT0[a]; arcs.duration[j] = arDur[a]; arcs.tri[j] = arTri[a]; arcs.u[j] = arU[a]; arcs.v[j] = arV[a];
+    arcs.lift[j] = arLift[a];
+    for (let c = 0; c < 3; c++) { arcs.v0[j * 3 + c] = arV0[a * 3 + c]; arcs.g[j * 3 + c] = arG[a * 3 + c]; }
+    arcs.radius[j] = quantRadius(arRad[a]); arcs.rank[j] = quantUnit8(arRank[a]);
+  });
+
+  // instances simultanées maximales sur la boucle
+  const diff = new Int32Array(T + 1);
+  const addSpan = (a: number, b: number) => {
+    // [a, b[ en temps de piste → intervalles de τ ∈ [0, T[
+    for (let k = 0; a - k * T < T && b - k * T > 0; k++) {
+      const lo = Math.max(0, a - k * T), hi = Math.min(T, b - k * T);
+      if (hi > lo) { diff[lo]++; diff[hi]--; }
+    }
+  };
+  for (let j = 0; j < tracks.count; j++) addSpan(tracks.t0[j], tracks.t1[j]);
+  for (let j = 0; j < arcs.count; j++) addSpan(arcs.t0[j], arcs.t0[j] + arcs.duration[j]);
+  let cur = 0, maxConcurrent = 0;
+  for (let t = 0; t < T; t++) { cur += diff[t]; if (cur > maxConcurrent) maxConcurrent = cur; }
+
+  // carte d'humidité
+  let wetMap: DsweatFile['wetMap'] = null, wetMean = 0;
+  if (raster) {
+    raster.applyDilation();
+    const { image, mean } = encodeWetMap(raster, T / TICK_RATE, p.dryTime);
+    wetMap = image; wetMean = mean;
+  }
+
+  const fp = fingerprint(px);
+  const meta = {
+    format: 1,
+    tickRate: TICK_RATE,
+    loopDuration: T / TICK_RATE,
+    forcingPeriod: P,
+    loopTicks: T,
+    keyRate: p.keyRate,
+    loop: { kind: exact ? 'exact' : 'approx', periods, stitched, cycle },
+    counts: { tracks: tracks.count, keys: keys.count, arcs: arcs.count, maxConcurrent },
+    mesh: { nVerts: px.nVerts, nTris: px.nTris, bboxMin: fp.bboxMin, bboxMax: fp.bboxMax, hash: fp.hash },
+    wetMean,
+    metersPerUV: opts.metersPerUV ?? 0,
+    params: p,
+    units: { length: 'm', radius: 'um', time: 'tick' },
+  };
+  const file: DsweatFile = {
+    version: 1,
+    metaJson: JSON.stringify(meta),
+    positions: Float32Array.from(px.pos),
+    indices: Uint32Array.from(px.tri),
+    cornerUV: px.cornerUV ? Float32Array.from(px.cornerUV) : null,
+    tracks, keys, arcs, wetMap, mask: null, extra: [],
+  };
+  const bytes = encodeDsweat(file);
+  const report: BakeReport = {
+    kind: exact ? 'exact' : 'approx', periods, cycle, stitched, loopTicks: T,
+    tracks: tracks.count, keys: keys.count, arcs: arcs.count, maxConcurrent, bytes: bytes.length,
+    ms: performance.now() - t0ms, hashes,
+  };
+  log(`boucle ${report.kind}${exact ? ` (cycle de ${cycle} période${cycle > 1 ? 's' : ''})` : ''} après ${periods} périodes : ${report.tracks} pistes, ${report.keys} clés, ${report.arcs} arcs, ${(bytes.length / 1e6).toFixed(2)} Mo`);
+  return { file, bytes, report, raster };
+}
+
+/**
+ * Carte RGBA8 du fichier (FORMAT.md, WETM) depuis le rasteriseur (instants en secondes dans [0, T[) et
+ * humidité moyenne sur la boucle (20 instants, texels couverts).
+ */
+export function encodeWetMap(raster: WetMapRasterizer, loopSeconds: number, dryTime: number): { image: { width: number; height: number; data: Uint8Array }; mean: number } {
+  const { width, height } = raster;
+  const src = raster.data;
+  const data = new Uint8Array(width * height * 4);
+  const q = (x: number) => { const v = Math.floor(x * 255 + 0.5); return v < 0 ? 0 : v > 255 ? 255 : v; };
+  for (let i = 0; i < width * height; i++) {
+    const f1 = src[i * 4 + 2], f2 = src[i * 4 + 3];
+    const t1 = f1 > 0 ? (((src[i * 4] % loopSeconds) + loopSeconds) % loopSeconds) / loopSeconds : 0;
+    const t2 = f2 > 0 ? (((src[i * 4 + 1] % loopSeconds) + loopSeconds) % loopSeconds) / loopSeconds : 0;
+    // instants modulo T : 255 ≡ T ≡ 0
+    data[i * 4] = q(t1) % 255; data[i * 4 + 1] = q(t2) % 255; data[i * 4 + 2] = q(f1); data[i * 4 + 3] = q(f2);
+  }
+  let sum = 0, n = 0;
+  const idx = raster.texIndex;
+  for (let s = 0; s < 20; s++) {
+    const tau = (s / 20) * loopSeconds;
+    for (let k = 0; k < idx.length; k++) {
+      const o = idx[k] * 4;
+      let w = 0;
+      for (let pp = 0; pp < 2; pp++) {
+        const f = data[o + 2 + pp] / 255;
+        if (f <= 0) continue;
+        const t = (data[o + pp] / 255) * loopSeconds;
+        const age = (((tau - t) % loopSeconds) + loopSeconds) % loopSeconds;
+        const ww = f * Math.max(0, Math.min(1, 1 - age / dryTime));
+        if (ww > w) w = ww;
+      }
+      sum += w; n++;
+    }
+  }
+  return { image: { width, height, data }, mean: n ? sum / n : 0 };
+}

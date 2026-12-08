@@ -13,6 +13,7 @@ pnpm test       # tests unitaires (vitest)
 pnpm bench      # banc de mesure du solveur
 pnpm shots      # captures automatiques (Chrome + WebGPU) dans tools/shots/out
 pnpm golden     # régénère tools/golden/hashes.json (changement de comportement voulu seulement)
+pnpm bake sweat sphere out.dsweat   # bake de boucle en ligne de commande (preset, sphere|wall, sortie facultative)
 ```
 
 Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`), `cam` (`front`, `close`, `side`, `under`),

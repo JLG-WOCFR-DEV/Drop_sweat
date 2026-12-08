@@ -160,3 +160,77 @@ lectures d'humidité mises en cache par triangle, WASM.
 - Tests : aller-retour octet pour octet (fichier minimal et complet, octet réservé non nul, bloc inconnu, JSON non ASCII),
   disposition de l'en-tête et du bourrage, erreurs (signature, version, troncature, octets en trop, bloc manquant,
   indice hors bornes), quantifications.
+
+## 2026-12-08 — Jalon 2.2 (boucle)
+
+- `packages/bake/src/loop.ts` : `bakeLoop(proxy, params, { wetRes, metersPerUV })` → fichier `.dsweat` assemblé et
+  rapport (type de boucle, périodes, pistes coupées, pistes, clés, arcs, instances simultanées max, octets, durée).
+  Ligne de commande `pnpm bake <preset> [sphere|wall] [sortie] [json]`. Studio : dossier « Bake » (bouton, rapport,
+  téléchargement), calcul dans un worker (`apps/studio/src/bakeWorker.ts`) ; `?bake=1` lance le bake au chargement
+  et `shot=0` garde le panneau dans une capture.
+- Conventions de temps (écrites dans FORMAT.md) : instant N = état après le pas qui amène le tick à N ; une piste
+  couvre [première image, première absence[ ; pistes enregistrées = naissances apparaissant dans ]0, T] (une
+  apparition à T est ramenée à 0) ; gouttes héritées non enregistrées (PLAN §6.1).
+- **Écarts au plan (format)** :
+  - `ARCS` passe à 52 octets : champ `lift` (décollement le long de la normale, 0,6·a au détachement), sans quoi la
+    position d'arc lue diffère de la simulation. FORMAT reste en version 1 : aucun fichier n'avait encore été produit
+    (révision notée dans l'historique de FORMAT.md). Tout changement ultérieur incrémentera la version.
+  - Visibilité : une copie par entier k ≥ 0 tel que t0 ≤ τ + k·T < t1, et t1 − t0 ≤ 65 535 au lieu de t1 ≤ 2T. Une
+    goutte immobile vit couramment plusieurs périodes ; dans une boucle exacte elle est représentée par sa piste
+    prolongée, qui se superpose à sa propre « descendance ».
+  - `META` : `forcingPeriod`, `loop.cycle`. Validation renforcée : première clé à t0, clés croissantes, avant t1.
+- **Écart au plan (convergence)** : une répétition du hachage à un décalage m quelconque (et pas seulement m = 1)
+  prouve un cycle exact de m périodes ; la boucle enregistrée dure alors m·T (bornée à 60 s). Cas de test (pluie fine à
+  évaporation rapide sur la paroi) : cycle de 2 périodes atteint après 3 périodes, alors que la comparaison avec la seule
+  période précédente ne l'aurait jamais vu.
+- **Solveur, pour rendre la convergence possible** (hachages de référence régénérés, comportement voulu) :
+  - tirages liés à un événement (attente d'un site, espacement des perles, éclaboussures) par hachage de
+    (graine, sel, objet, phase de boucle) au lieu d'un flux séquentiel : une perturbation locale ne décale plus tous
+    les tirages suivants ;
+  - allocation des cases par plus petit indice libre (tas binaire) au lieu d'une pile LIFO : l'indice d'une case agit
+    sur la dynamique (phase des gouttes immobiles, ordre des fusions) et la pile gardait sans fin la mémoire de l'ordre
+    des morts ; `loopHash` ne hache plus l'ordre interne des cases libres. Mesure A/B entrelacée (sueur, 3 000 gouttes,
+    12 × 60 ticks) : médianes 1,60 ms (tas) et 1,57 ms (LIFO), aucun coût. Le banc complet donne aujourd'hui des temps
+    plus élevés qu'au jalon 1.8 (sueur 3 100 gouttes : 1,7 à 2,7 ms selon les passages, contre 1,31 ms) ; le même code
+    varie du simple au double d'un passage à l'autre sur la machine chargée, l'écart ne vient pas de ce jalon.
+- **Boucle exacte sur sphère + sueur : non obtenue. Pourquoi** (mesures sur 16 périodes de 20 s) :
+  - chaque site de sueur est un oscillateur autonome (croissance, départ par glisse ou fusion, attente) dont la période
+    propre n'a aucune raison de diviser T ; le forçage périodique ne le synchronise pas ;
+  - des gouttes immobiles vivent toute la simulation (âge maximal = 10 périodes après 10 périodes ; ~450 gouttes de
+    plus d'une période et ~40 de plus de 3 périodes à chaque fin de période) : la mémoire ne s'efface pas ;
+  - d'une fin de période à la suivante, 0 à 3 gouttes sur ~2 450 ont un état identique (triangle, barycentriques,
+    volume) : la dynamique (fusions en cascade, seuils d'accrochage) amplifie tout écart, il n'y a pas de cycle à
+    atteindre. Même constat pour les 4 autres presets.
+  Le mode approché du PLAN s'applique : pistes coupées à 2T avec fondu de 0,3 s (drapeau `CUT`). Une boucle exacte
+  n'apparaît que si la mémoire s'efface en quelques périodes (gouttes de vie courte, cas du test).
+- **Écart au plan (clés, §6.2)** : clés posées par tolérance d'erreur au lieu de 30 Hz et de pas de 2 % du rayon.
+  Le lecteur interpole linéairement (position monde, rayon, étirement) entre deux clés ; le bake garantit à chaque tick
+  0,1 mm, 2 % et 0,1. Immobiles : « porte pivotante » (intervalle de pentes admissibles) sur le rayon ; en glisse :
+  échantillons tamponnés depuis la dernière clé, clé posée sur l'échantillon précédent dès qu'un intermédiaire sort de
+  la tolérance. Clés de part et d'autre de chaque discontinuité (fusion, détachement, changement d'état). `keyRate`
+  devient la cadence minimale en glisse (2 Hz par défaut).
+
+  | Cas (20 s, graine 7) | gouttes simultanées max | clés 30 Hz / 2 % | clés par tolérance |
+  |---|---|---|---|
+  | sphère, sueur | 2 348 | 207 743 | 80 826 |
+  | sphère, condensation | 3 573 | 467 126 | 89 296 (tolérance 0,05 mm) |
+  | sphère, visqueux | 742 | 231 957 | 44 453 (tolérance 0,05 mm) |
+  | paroi, pluie légère | 543 | 16 095 | 10 859 |
+  | paroi, orage | 669 | 25 716 | 24 649 |
+
+  La pluie demande localement plus de clés qu'à 30 Hz (les rigoles ondulent : l'interpolation à 30 Hz s'écartait de
+  plus de 0,05 mm) ; les gouttes immobiles qui grossissent en demandent beaucoup moins.
+- **Taille (§11 : ≤ 4 Mo pour 2 000 gouttes sur 20 s)** : Studio, sphère + sueur, carte 512² : 3,54 Mo pour
+  2 312 gouttes simultanées, dont 1 Mo de carte. Une carte 1024² seule pèse 4,2 Mo non compressée : à traiter avec la
+  carte pleine résolution (2.3), par exemple en ne stockant que les texels couverts.
+- Arcs : `t0` = tick de départ ; la goutte quittée est encore visible à cet instant (un tick de recouvrement, l'arc
+  étant à `lift` au-dessus d'elle). Durée de bake : sueur 19 s (Node), 32 s (worker du navigateur).
+- Carte d'humidité du bake : dépôts d'une seule période (toutes gouttes), instants ramenés modulo T à l'encodage
+  (`255 ≡ 0`). Deux passages par texel comme en live ; un dépôt en fin de période suivi d'un dépôt en début de période
+  ne sont pas fusionnés (à revoir en 2.3).
+- Tests : `packages/bake/test/loop.test.ts` : boucle exacte, nombre de pistes visibles (copies multiples comprises)
+  égal au nombre de gouttes vivantes du solveur rejoué, à chacun des 1 200 instants d'un second tour ; boucle
+  approchée valide (t0 < T, t1 ≤ 2T + 1, pistes coupées). Format : nouvelles règles de validation testées. 29 tests verts,
+  `tsc` propre.
+- Captures `22_bake_*` (sphère sueur, plan pluie légère, panneau ouvert après bake) regardées : rapport lisible,
+  rendu live inchangé.

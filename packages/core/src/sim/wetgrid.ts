@@ -224,6 +224,29 @@ export class WetGrid {
     if (this.rec) { this.p1!.fill(-1); this.p2!.fill(-1); }
   }
 
+  /**
+   * Hachage indépendant de l'ordre de la table (somme de hachages par case) des cases encore humides, avec leur
+   * âge relatif (tick − tickCell) : deux grilles de même humidité apparente ont le même hachage.
+   */
+  ageHash(tick: number): number {
+    const k = this.keys, dry = this.dryTime / this.dt;
+    let sum = 0;
+    for (let b = 0; b < this.cap; b++) {
+      if (k[b * 4 + 3] === 0) continue;
+      for (let c = 0; c < BRICK; c++) {
+        const t = this.tk[b * BRICK + c];
+        if (t === NEVER) continue;
+        const age = tick - t;
+        if (age >= dry) continue;
+        let h = Math.imul(k[b * 4], 0x8da6b343) ^ Math.imul(k[b * 4 + 1], 0xd8163841) ^ Math.imul(k[b * 4 + 2], 0xcb1ab31f);
+        h ^= Math.imul(c + 1, 0x9e3779b1) ^ Math.imul(age, 0x85ebca6b);
+        h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+        sum = (sum + (h >>> 0)) >>> 0;
+      }
+    }
+    return sum;
+  }
+
   /** Hachage du contenu : briques dans l'ordre de la table, cases dans l'ordre local ; déterministe. */
   hashInto(h: number, mix: (h: number, x: number) => number): number {
     const k = this.keys;

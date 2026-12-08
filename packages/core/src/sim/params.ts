@@ -80,6 +80,10 @@ export interface DropParams {
   volMin: number;
   /** durée de boucle (s), utilisée par le bake et par le vent périodique */
   loopDuration: number;
+  /** bake : cadence minimale des clés pendant la glisse (Hz) ; entre deux, clés posées par tolérance d’erreur */
+  keyRate: number;
+  /** bake : nombre maximal de périodes simulées pour chercher une boucle exacte */
+  maxPeriods: number;
 }
 
 export const DEFAULT_PARAMS: DropParams = {
@@ -128,6 +132,8 @@ export const DEFAULT_PARAMS: DropParams = {
   splashBeads: 2,
   volMin: 1e-13,
   loopDuration: 20,
+  keyRate: 2,
+  maxPeriods: 8,
 };
 
 export function withDefaults(p: Partial<DropParams> = {}): DropParams {

@@ -1,5 +1,5 @@
 /** Maillages de test sans dépendance (pour les tests unitaires et le banc). */
-export interface RawMesh { positions: Float32Array; indices: Uint32Array; }
+export interface RawMesh { positions: Float32Array; indices: Uint32Array; uvs?: Float32Array }
 
 /** Cube de côté 1 à 24 sommets (faces séparées, comme un maillage avec coutures UV). */
 export function cube24(): RawMesh {
@@ -42,13 +42,13 @@ export function icosphere(radius: number, subdiv: number): RawMesh {
 
 /** Grille plane dans le plan XY (normale +z), centrée, n×n cases, triangulation alternée possible. */
 export function grid(size: number, n: number, alternate = false): RawMesh {
-  const P: number[] = [], I: number[] = [];
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) P.push((i / n - 0.5) * size, (j / n - 0.5) * size, 0);
+  const P: number[] = [], I: number[] = [], U: number[] = [];
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) { P.push((i / n - 0.5) * size, (j / n - 0.5) * size, 0); U.push(i / n, j / n); }
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
     if (alternate && (i + j) % 2) I.push(a, b, c, b, d, c); else I.push(a, b, d, a, d, c);
   }
-  return { positions: Float32Array.from(P), indices: Uint32Array.from(I) };
+  return { positions: Float32Array.from(P), indices: Uint32Array.from(I), uvs: Float32Array.from(U) };
 }
 
 /** Sphère UV (avec couture et pôles dupliqués, comme SphereGeometry). */

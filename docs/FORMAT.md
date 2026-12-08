@@ -42,9 +42,10 @@ Objet JSON. Champs :
 | `format` | nombre | `1` |
 | `tickRate` | nombre | ticks par seconde (120) |
 | `loopDuration` | nombre | durée de boucle `T`, secondes |
-| `loopTicks` | nombre | `T × tickRate`, entier |
-| `keyRate` | nombre | cadence des clés pendant la glisse, Hz |
-| `loop` | objet | `{ "kind": "exact" \| "approx", "periods": n, "stitched": nombre de pistes raccordées }` |
+| `loopTicks` | nombre | `T × tickRate`, entier, multiple de 4 |
+| `forcingPeriod` | nombre | période du forçage (émission, vent) en ticks ; `loopTicks` en est un multiple (`loop.cycle`) |
+| `keyRate` | nombre | cadence minimale des clés pendant la glisse, Hz (les clés sont posées par tolérance, voir `KEYS`) |
+| `loop` | objet | `{ "kind": "exact" \| "approx", "periods": n, "stitched": nombre de pistes coupées, "cycle": m }` ; boucle exacte : l'état revient identique après `m` périodes de forçage (`loopTicks = m × forcingPeriod`) |
 | `counts` | objet | `{ "tracks", "keys", "arcs", "maxConcurrent" }` |
 | `mesh` | objet | empreinte du proxy : `{ "nVerts", "nTris", "bboxMin": [x,y,z], "bboxMax": [x,y,z], "hash" }` |
 | `wetMean` | nombre | humidité moyenne de la carte sur la boucle (0..1), pour le niveau de détail 2 |
@@ -70,8 +71,8 @@ Les champs inconnus sont ignorés. Le JSON est conservé tel quel par le décode
 
 | Décalage | Type | Champ | Sens |
 |---|---|---|---|
-| 0 | u32 | `t0` | tick de naissance, `0 ≤ t0 < loopTicks` |
-| 4 | u32 | `t1` | tick de fin (exclu), `t0 < t1 ≤ 2 × loopTicks` |
+| 0 | u32 | `t0` | tick d'apparition (premier instant visible), `0 ≤ t0 < loopTicks` |
+| 4 | u32 | `t1` | tick de fin (exclu), `t0 < t1 ≤ t0 + 65535` |
 | 8 | u32 | `keyStart` | indice de la première clé dans `KEYS` |
 | 12 | u32 | `keyCount` | nombre de clés (≥ 1) |
 | 16 | u32 | `id` | identifiant stable (débogage, événements) |
@@ -82,7 +83,13 @@ Les champs inconnus sont ignorés. Le JSON est conservé tel quel par le décode
 Les clés d'une piste sont contiguës et triées par tick croissant ; la première est à `t0` (tick relatif 0).
 
 **Visibilité** (règle unique, boucle exacte ou approchée) : à l'instant de boucle `τ ∈ [0, loopTicks)`, une piste
-est visible si `t0 ≤ τ < t1` ou `t0 ≤ τ + loopTicks < t1`. Le temps de piste est alors `τ` ou `τ + loopTicks`.
+a une copie visible pour chaque entier `k ≥ 0` tel que `t0 ≤ τ + k × loopTicks < t1` ; le temps de piste de cette
+copie est `τ + k × loopTicks`. Plusieurs copies d'une même piste peuvent être visibles au même instant : une goutte
+qui vit plus d'une période se superpose à sa propre « descendance » de la période suivante, exactement comme dans la
+simulation continue.
+
+Instants : l'état du solveur après le pas qui fait passer le tick de `N − 1` à `N` est l'instant `N`. Une piste
+apparaît au premier instant où sa goutte existe et finit (exclu) au premier instant où elle n'existe plus.
 
 ## `KEYS` — clés (16 octets chacune)
 
@@ -100,7 +107,15 @@ est visible si `t0 ≤ τ < t1` ou `t0 ≤ τ + loopTicks < t1`. Le temps de pis
 
 Quantification à l'écriture : `q = floor(x × échelle + 0,5)`, bornée à l'intervalle du type.
 
-## `ARCS` — gouttes en chute (48 octets chacune)
+**Interpolation.** Entre deux clés consécutives d'une piste, le lecteur interpole linéairement en temps la position
+monde (calculée depuis `tri, u, v` de chaque clé), le rayon, l'étirement, le rang et le facteur pendant ; l'état, le
+triangle et l'orientation sont ceux de la clé précédente. Après la dernière clé, les valeurs restent constantes
+jusqu'à `t1`. Le bake pose les clés pour que cette interpolation reste, à chaque tick simulé, à moins de 0,1 mm
+(position), 2 % (rayon) et 0,1 (étirement) de la simulation ; il pose aussi une clé au moins toutes les
+`tickRate / keyRate` ticks en glisse, et de part et d'autre de chaque discontinuité (changement d'état, fusion,
+détachement).
+
+## `ARCS` — gouttes en chute (52 octets chacune)
 
 | Décalage | Type | Champ | Sens |
 |---|---|---|---|
@@ -111,12 +126,14 @@ Quantification à l'écriture : `q = floor(x × échelle + 0,5)`, bornée à l'i
 | 16 | f32 | `v` | barycentrique |
 | 20 | f32 × 3 | `v0` | vitesse initiale, m/s |
 | 32 | f32 × 3 | `g` | accélération, m/s² |
-| 44 | u16 | `radius` | rayon en micromètres |
-| 46 | u8 | `rank` | `rank8 / 255` |
-| 47 | u8 | réservé | 0 |
+| 44 | f32 | `lift` | décollement initial le long de la normale `n` du triangle `tri`, m |
+| 48 | u16 | `radius` | rayon en micromètres |
+| 50 | u8 | `rank` | `rank8 / 255` |
+| 51 | u8 | réservé | 0 |
 
-Position à `s` secondes après le départ : `p = ancre(tri, u, v) + v0·s + ½·g·s²`. Même règle de visibilité que les
-pistes avec `t1 = t0 + duration`. L'impact a lieu à `t0 + duration`.
+Position à `s = (τ' − t0) / tickRate` secondes après le départ (τ' temps de la copie) :
+`p = ancre(tri, u, v) + lift·n + v0·s + ½·g·s²`, avec `n = normalize((p1 − p0) × (p2 − p0))`. Même règle de
+visibilité que les pistes avec `t1 = t0 + duration`. L'impact (ou la sortie) a lieu à `t0 + duration`.
 
 ## `WETM` — carte d'humidité (optionnel)
 
@@ -142,4 +159,4 @@ Par texel, deux passages : `R = t1 / T`, `G = t2 / T` (instants modulo la durée
 
 | Version | Changement |
 |---|---|
-| 1 | première version |
+| 1 | première version (révisée en 2.2 avant tout fichier publié : `ARCS.lift`, visibilité multi-copies) |

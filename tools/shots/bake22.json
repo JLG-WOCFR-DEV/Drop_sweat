@@ -1,0 +1,4 @@
+[
+ { "name": "22_bake_sphere_sweat", "query": "scene=sphere&preset=sweat&bake=1&shot=0&wetres=512", "timeout": 240000 },
+ { "name": "22_bake_plane_lightRain", "query": "scene=plane&preset=lightRain&bake=1&shot=0&wetres=512", "timeout": 240000 }
+]

@@ -18,7 +18,7 @@ export function valueNoise3(x: number, y: number, z: number, seed: number): numb
 /** Bruit 1D périodique : période `period` (entier de cases de treillis). */
 export function periodicNoise1(t: number, period: number, seed: number): number {
   const it = Math.floor(t), f = t - it;
-  const p = Math.max(1, Math.round(period));
+  const p = Math.max(1, Math.floor(period + 0.5));
   const i0 = ((it % p) + p) % p, i1 = (i0 + 1) % p;
   const s = f * f * (3 - 2 * f);
   const a = (hash32(i0, seed, 77) / 4294967296) * 2 - 1;

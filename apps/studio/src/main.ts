@@ -10,7 +10,7 @@ import { proxyFromGeometry, createLiveSim, fillFromSim, type LiveSim } from './s
 const Q = new URLSearchParams(location.search);
 const qs = (k: string, d: string) => Q.get(k) ?? d;
 const qn = (k: string, d: number) => (Q.has(k) ? Number(Q.get(k)) : d);
-const shot = Q.has('shot');
+const shot = Q.has('shot') && Q.get('shot') !== '0';
 if (shot) document.body.classList.add('shot');
 
 // ---------------------------------------------------------------- rendu
@@ -50,6 +50,7 @@ const state = {
   intensity: qn('intensity', 1),
   wetRes: qn('wetres', 1024),
   stats: '',
+  bake: 'aucun bake',
 };
 let params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), seed: state.seed };
 
@@ -183,9 +184,65 @@ if (!shot) {
   fA.addBinding(wet!.uniforms.microDensity, 'value', { min: 0, max: 1, label: 'micro-condensation' });
   fA.addBinding(wet!.uniforms.regrowTime, 'value', { min: 0.5, max: 30, label: 'repousse (s)' });
   fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
+  const fB = pane.addFolder({ title: 'Bake' });
+  fB.addButton({ title: 'Baker la boucle' }).on('click', () => startBake());
+  fB.addButton({ title: 'Télécharger .dsweat' }).on('click', () => downloadBake());
+  fB.addBinding(state, 'bake', { readonly: true, multiline: true, rows: 7, label: '' });
   const fD = pane.addFolder({ title: 'Diagnostic' });
   fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 7, label: '' });
 }
+
+// ---------------------------------------------------------------- bake
+let baked: Uint8Array | null = null;
+let baking = false;
+let bakeDone = !Q.has('bake');
+function startBake() {
+  if (baking) return;
+  baking = true; baked = null;
+  const g = ts.geometry;
+  const req = {
+    positions: Float32Array.from(g.getAttribute('position').array as Float32Array),
+    indices: g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : null,
+    uvs: g.getAttribute('uv') ? Float32Array.from(g.getAttribute('uv').array as Float32Array) : null,
+    params: { ...params, gravity: objectGravity() }, wetRes: state.wetRes, metersPerUV: ts.metersPerUV,
+  };
+  const w = new Worker(new URL('./bakeWorker.ts', import.meta.url), { type: 'module' });
+  const t0 = performance.now();
+  state.bake = 'bake en cours…';
+  w.onmessage = (e) => {
+    const m = e.data;
+    if (m.kind === 'progress') { state.bake = m.msg; return; }
+    baking = false; w.terminate(); bakeDone = true;
+    if (m.kind === 'error') { state.bake = `échec : ${m.msg}`; console.error(m.msg); return; }
+    const r = m.report;
+    baked = m.bytes;
+    const kind = r.kind === 'exact' ? `exacte${r.cycle > 1 ? `, ${r.cycle} périodes` : ''}` : 'approchée';
+    state.bake = `boucle ${kind} ${(r.loopTicks / 120).toFixed(1)} s
+` +
+      (r.kind === 'exact' ? `convergée en ${r.periods} périodes
+` : `${r.stitched} raccords, ${r.periods} périodes
+`) +
+      `pistes ${r.tracks}  arcs ${r.arcs}
+clés ${r.keys}
+` +
+      `simultanées max ${r.maxConcurrent}
+` +
+      `fichier ${(r.bytes / 1e6).toFixed(2)} Mo
+` +
+      `durée ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+    (window as any).__bake = { ...r, hashes: undefined };
+  };
+  w.postMessage(req);
+}
+function downloadBake() {
+  if (!baked) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([baked as BlobPart], { type: 'application/octet-stream' }));
+  a.download = `${state.scene}-${state.preset}-${state.seed}.dsweat`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+if (Q.has('bake')) startBake();
 
 // ---------------------------------------------------------------- boucle
 const timer = new THREE.Timer();
@@ -227,7 +284,7 @@ renderer.setAnimationLoop(() => {
   }
   controls.update();
   renderer.render(scene, camera);
-  if (++frames === 3) {
+  if (++frames >= 3 && bakeDone && !(window as any).__ready) {
     const sim = live!.sim;
     (window as any).__info = { backend, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
     (window as any).__ready = true;

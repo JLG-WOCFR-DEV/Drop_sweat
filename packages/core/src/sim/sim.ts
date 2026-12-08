@@ -155,6 +155,9 @@ export class DropSim {
     void dSin;
   }
 
+  /** Gravité courante (repère objet, repos) ; c'est aussi celle des arcs. */
+  get gravity(): readonly number[] { return this.g; }
+
   setGravity(x: number, y: number, z: number): void {
     this.g[0] = x; this.g[1] = y; this.g[2] = z;
     this.gLen = Math.sqrt(x * x + y * y + z * z);
@@ -275,8 +278,28 @@ export class DropSim {
   // =====================================================================
   // Gestion des cases
   // =====================================================================
+  /**
+   * Case libre de plus petit indice (tas binaire). L'indice d'une case influe sur la dynamique (phase des gouttes
+   * immobiles, priorités de fusion) : une pile LIFO garderait la mémoire de l'ordre des morts et empêcherait la
+   * boucle de converger ; le plus petit indice ne dépend que de l'ensemble des cases occupées.
+   */
   private alloc(): number {
-    if (this.freeTop > 0) return this.free[--this.freeTop];
+    if (this.freeTop > 0) {
+      const H = this.free, top = H[0], n = --this.freeTop;
+      if (n > 0) {
+        const x = H[n];
+        let k = 0;
+        for (;;) {
+          let c = 2 * k + 1;
+          if (c >= n) break;
+          if (c + 1 < n && H[c + 1] < H[c]) c++;
+          if (H[c] >= x) break;
+          H[k] = H[c]; k = c;
+        }
+        H[k] = x;
+      }
+      return top;
+    }
     if (this.used < this.cap) return this.used++;
     return -1;
   }
@@ -287,7 +310,7 @@ export class DropSim {
     this.vel[i * 3] = this.vel[i * 3 + 1] = this.vel[i * 3 + 2] = 0;
     this.vol[i] = vol; this.rad[i] = this.radiusOf(vol); this.state[i] = state; this.id[i] = this.nextId++; this.rank[i] = rank;
     this.site[i] = -1; this.travel[i] = 0; this.lost[i] = 0; this.depAcc[i] = 0; this.parent[i] = -1;
-    this.nextBead[i] = this.drawBeadSpacing();
+    this.nextBead[i] = this.drawBeadSpacing(i);
     this.birth[i] = this.tick; this.pend[i] = 0;
     this.edgeOut[i * 3] = this.edgeOut[i * 3 + 1] = this.edgeOut[i * 3 + 2] = 0;
     this.alive++;
@@ -301,15 +324,31 @@ export class DropSim {
     const s = this.site[i];
     if (s >= 0 && this.siteDrop[s] === i) this.releaseSite(s);
     this.site[i] = -1;
-    this.free[this.freeTop++] = i;
+    const H = this.free;
+    let k = this.freeTop++;
+    while (k > 0) {
+      const pk = (k - 1) >> 1;
+      if (H[pk] <= i) break;
+      H[k] = H[pk]; k = pk;
+    }
+    H[k] = i;
     this.alive--;
   }
   private releaseSite(s: number): void {
     this.siteDrop[s] = -1;
-    this.siteWait[s] = Math.floor(this.rngEmit.range(this.p.siteDelayMin, this.p.siteDelayMax) * TICK_RATE);
+    this.siteWait[s] = Math.floor(this.lerpRand(this.p.siteDelayMin, this.p.siteDelayMax, 0x51e, s, 0) * TICK_RATE);
   }
-  private drawBeadSpacing(): number {
-    return this.rngDyn.range(this.p.beadSpacingMin, this.p.beadSpacingMax) * 1e-3;
+  private drawBeadSpacing(i: number): number {
+    return this.lerpRand(this.p.beadSpacingMin, this.p.beadSpacingMax, 0xbead, i, 0) * 1e-3;
+  }
+  /**
+   * Tirage local à un événement : fonction de (graine, sel, a, b, phase de boucle). Contrairement à un flux
+   * séquentiel, une perturbation ailleurs sur la surface ne décale pas les tirages suivants, ce qui permet à la
+   * boucle de converger (PLAN §6.1).
+   */
+  private lerpRand(lo: number, hi: number, salt: number, a: number, b: number): number {
+    const h = hash32(this.p.seed ^ salt, a, b, this.tick % this.loopTicks);
+    return lo + (hi - lo) * ((h >>> 8) / 16777216);
   }
 
   /** Rayon de contact d'un volume. */
@@ -394,7 +433,10 @@ export class DropSim {
     const p = this.p, px = this.px, wet = this.wet;
     const pinR2 = sq(p.pinRadius * 1e-3);
     const hangR2 = sq(p.hangRadius * 1e-3);
-    const gust = 1 + p.gustAmp * periodicNoise1(this.tick * DT * p.gustFreq, p.gustFreq * p.loopDuration, p.seed);
+    // vent périodique exact : phase calculée sur le tick modulo la boucle, nombre entier de cycles par boucle
+    const LT = this.loopTicks;
+    const cycles = Math.max(1, Math.floor(p.gustFreq * p.loopDuration + 0.5));
+    const gust = 1 + p.gustAmp * periodicNoise1(((this.tick % LT) / LT) * cycles, cycles, p.seed);
     const wx = p.wind[0] * gust, wy = p.wind[1] * gust, wz = p.wind[2] * gust;
     const g = this.tmpG, P = this.tmpP;
     const phaseMask = STATIC_PHASE - 1;
@@ -521,7 +563,7 @@ export class DropSim {
       // --- perles de traînée
       if (this.travel[i] >= this.nextBead[i] && speed > p.beadMinSpeed) {
         const bv = p.beadFraction * this.lost[i];
-        this.travel[i] = 0; this.lost[i] = 0; this.nextBead[i] = this.drawBeadSpacing();
+        this.travel[i] = 0; this.lost[i] = 0; this.nextBead[i] = this.drawBeadSpacing(i);
         if (bv > p.volMin * 2) {
           const b = this.spawn(this.tri[i], this.u[i], this.v[i], bv, this.rank[i], PINNED);
           if (b >= 0) { this.parent[b] = i; this.ledger.deposited -= bv; this.stats.beads++; }
@@ -751,8 +793,8 @@ export class DropSim {
     // éclaboussures : perles autour de l'impact, dans le même triangle
     const n = p.splashBeads;
     for (let k = 0; k < n && rest > p.volMin * 2; k++) {
-      const share = k === n - 1 ? rest : rest * this.rngDyn.range(0.2, 0.6);
-      let bu = u + this.rngDyn.range(-0.15, 0.15), bv = v + this.rngDyn.range(-0.15, 0.15);
+      const share = k === n - 1 ? rest : rest * this.lerpRand(0.2, 0.6, 0x5a1, a, k * 3);
+      let bu = u + this.lerpRand(-0.15, 0.15, 0x5a1, a, k * 3 + 1), bv = v + this.lerpRand(-0.15, 0.15, 0x5a1, a, k * 3 + 2);
       if (bu < 0) bu = 0; if (bv < 0) bv = 0; if (bu + bv > 1) { const sc = 1 / (bu + bv); bu *= sc; bv *= sc; }
       const b = this.spawn(t, bu, bv, share, this.arcRank[a], PINNED);
       if (b < 0) break;
@@ -961,6 +1003,56 @@ export class DropSim {
     return s;
   }
 
+  /**
+   * Durée de boucle en ticks : arrondie à un multiple de STATIC_PHASE (la quinconce des gouttes immobiles dépend
+   * du tick ; elle doit être identique d'une période à l'autre).
+   */
+  get loopTicks(): number { return loopTicksOf(this.p.loopDuration); }
+
+  /**
+   * Forçage périodique (PLAN §6.1) : à appeler au début de chaque période. Les générateurs d'émission et de
+   * dynamique repartent de la même graine et le reliquat du débit de pluie est remis à zéro : le calendrier
+   * d'émission est identique d'une période à l'autre.
+   */
+  resetForcing(): void {
+    this.rngEmit.reset(this.p.seed, 1);
+    this.rngDyn.reset(this.p.seed, 2);
+    this.rainAccum = 0;
+  }
+
+  /**
+   * Hachage de convergence de boucle : tout l'état qui influence la suite (gouttes case par case, pile des cases
+   * libres, arcs, sites, humidité en âge relatif), sans horloge ni identifiants ni générateurs (remis à zéro
+   * par `resetForcing`). Deux fins de période de même hachage donnent la même période suivante.
+   */
+  loopHash(): number {
+    const buf = new DataView(new ArrayBuffer(8));
+    let h = 0x811c9dc5 >>> 0;
+    const byte = (b: number) => { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; };
+    const i32 = (x: number) => { byte(x & 255); byte((x >>> 8) & 255); byte((x >>> 16) & 255); byte((x >>> 24) & 255); };
+    const f64 = (x: number) => { buf.setFloat64(0, x, true); for (let k = 0; k < 8; k++) byte(buf.getUint8(k)); };
+    // l'ensemble des cases libres est déjà décrit par les états DEAD ; l'ordre interne du tas est sans effet
+    i32(this.used); i32(this.freeTop);
+    for (let i = 0; i < this.used; i++) {
+      if (this.state[i] === DEAD) continue;
+      i32(i); i32(this.tri[i]); f64(this.u[i]); f64(this.v[i]);
+      f64(this.vel[i * 3]); f64(this.vel[i * 3 + 1]); f64(this.vel[i * 3 + 2]);
+      f64(this.vol[i]); byte(this.state[i]); f64(this.rank[i]); i32(this.site[i]);
+      f64(this.travel[i]); f64(this.nextBead[i]); f64(this.lost[i]); f64(this.depAcc[i]); i32(this.parent[i]);
+      f64(this.edgeOut[i * 3]); f64(this.edgeOut[i * 3 + 1]); f64(this.edgeOut[i * 3 + 2]); f64(this.pend[i]);
+    }
+    i32(this.arcUsed);
+    for (const a of this.arcFree) i32(a);
+    for (let a = 0; a < this.arcUsed; a++) {
+      if (!this.arcAlive[a]) continue;
+      i32(a); i32(this.tick - this.arcTick0[a]); i32(this.arcTri[a]); f64(this.arcVol[a]); f64(this.arcRank[a]);
+      for (let c = 0; c < 3; c++) { f64(this.arcP0[a * 3 + c]); f64(this.arcV0[a * 3 + c]); f64(this.arcPrev[a * 3 + c]); }
+    }
+    for (let s = 0; s < this.siteCount; s++) { i32(this.siteDrop[s]); i32(this.siteWait[s]); }
+    i32(this.wet.ageHash(this.tick));
+    return h >>> 0;
+  }
+
   /** Hachage FNV-1a de l'état (PLAN §4.1.8). `withClock = false` ignore tick et identifiants (boucle). */
   stateHash(withClock = true): number {
     const buf = new DataView(new ArrayBuffer(8));
@@ -985,6 +1077,12 @@ export class DropSim {
     for (const x of this.rngDyn.state()) i32(x);
     return h >>> 0;
   }
+}
+
+/** Durée de boucle en ticks, multiple de STATIC_PHASE. */
+export function loopTicksOf(loopDuration: number): number {
+  const t = Math.floor(loopDuration * TICK_RATE + 0.5);
+  return Math.max(STATIC_PHASE, Math.floor(t / STATIC_PHASE + 0.5) * STATIC_PHASE);
 }
 
 // =====================================================================

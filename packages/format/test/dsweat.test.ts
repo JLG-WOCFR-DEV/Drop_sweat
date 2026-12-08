@@ -24,16 +24,21 @@ function sample(seed = 1, opts: { uv?: boolean; wet?: boolean; mask?: boolean; e
   }
   const keys = createKeyTable(k);
   for (let i = 0; i < k; i++) {
-    keys.tick[i] = Math.floor(r() * 65536); keys.radius[i] = Math.floor(r() * 65536); keys.tri[i] = Math.floor(r() * nT);
+    keys.radius[i] = Math.floor(r() * 65536); keys.tri[i] = Math.floor(r() * nT);
     keys.u[i] = Math.floor(r() * 65536); keys.v[i] = Math.floor(r() * 65536);
     keys.stretch[i] = Math.floor(r() * 256); keys.state[i] = 1 + Math.floor(r() * 3); keys.rank[i] = Math.floor(r() * 256); keys.pend[i] = Math.floor(r() * 256);
+  }
+  // ticks de clé : 0 pour la première, croissants, avant t1
+  for (let i = 0; i < nTr; i++) {
+    if (counts[i] > tracks.t1[i] - tracks.t0[i]) tracks.t1[i] = tracks.t0[i] + counts[i] * 2; // ticks distincts
+    for (let j = 0; j < counts[i]; j++) keys.tick[tracks.keyStart[i] + j] = Math.floor((j * (tracks.t1[i] - tracks.t0[i])) / counts[i]);
   }
   const arcs = createArcTable(nA);
   for (let i = 0; i < nA; i++) {
     arcs.t0[i] = Math.floor(r() * 2400); arcs.duration[i] = 1 + Math.floor(r() * 100); arcs.tri[i] = Math.floor(r() * nT);
     arcs.u[i] = r() * 0.5; arcs.v[i] = r() * 0.5;
     for (let c = 0; c < 3; c++) { arcs.v0[i * 3 + c] = r() - 0.5; arcs.g[i * 3 + c] = -9.81 * r(); }
-    arcs.radius[i] = Math.floor(r() * 65536); arcs.rank[i] = Math.floor(r() * 256);
+    arcs.lift[i] = r() * 1e-3; arcs.radius[i] = Math.floor(r() * 65536); arcs.rank[i] = Math.floor(r() * 256);
   }
   const meta = { format: 1, tickRate: 120, loopDuration: 20, loopTicks: 2400, keyRate: 30, note: 'é → ✓' };
   return {
@@ -99,6 +104,12 @@ describe('format .dsweat', () => {
     expect(bad((b) => { const c = new Uint8Array(b.length + 4); c.set(b); return c; })).toThrow(/trop/);
     const f = sample(6); f.indices[0] = 9999;
     expect(() => decodeDsweat(encodeDsweat(f))).toThrow(/hors bornes/);
+    // clés d'une piste : première à t0, croissantes, avant t1
+    const h = sample(8); const k0 = h.tracks.keyStart[0];
+    h.keys.tick[k0] = 1;
+    expect(() => decodeDsweat(encodeDsweat(h))).toThrow(/première clé/);
+    const h2 = sample(8); h2.tracks.keyCount[0] = 2; h2.keys.tick[h2.tracks.keyStart[0] + 1] = 0;
+    expect(() => decodeDsweat(encodeDsweat(h2))).toThrow(/non croissantes/);
     // bloc obligatoire manquant : on retire ARCS (dernier bloc)
     const g = encodeDsweat(sample(7));
     const dv = new DataView(g.buffer);
