@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildProxy, DropSim, PINNED, RUNNING, DEAD, DT, baryPos } from '../src/index.ts';
+import { buildProxy, DropSim, PINNED, RUNNING, DEAD, DT, STATIC_PHASE, baryPos } from '../src/index.ts';
 import { icosphere, grid, uvSphere } from './meshes.ts';
 
 const noise = { wanderAmp: 0, wetAttract: 0, evaporation: 0, filmThickness: 0, siteDensity: 0, mode: 'sweat' as const };
@@ -99,7 +99,8 @@ describe('solveur', () => {
     const small = sim.spawn(st.tri, st.u, st.v, sim.volumeOf(1e-3), 0);
     const st2 = px.bvh.closestPoint(0.05, 0.05, 0, 1)!;
     sim.spawn(st2.tri, st2.u, st2.v, sim.volumeOf(3.5e-3), 0);
-    sim.step();
+    // une goutte immobile est réévaluée un tick sur STATIC_PHASE
+    for (let k = 0; k < STATIC_PHASE; k++) sim.step();
     expect(sim.state[small]).not.toBe(DEAD);
     expect(sim.stats.detached).toBe(1);
     expect(sim.arcCount).toBe(1);

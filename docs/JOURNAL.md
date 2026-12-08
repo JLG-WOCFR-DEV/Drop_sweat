@@ -67,3 +67,50 @@ Mesures, écarts au plan et décisions prises en route. Le plus récent en bas.
 - Coût mesuré au démarrage des captures (moyenne sur l'avance initiale, fil principal du navigateur) :
   sphère 1 900 gouttes ≈ 1,3 ms/tick ; plan 2 500 ≈ 1,6 ms ; rebord 4 000 ≈ 3,3 ms. **Au-dessus du budget de 1,5 ms
   pour 4 000 gouttes** : optimisation prévue au jalon 1.9 avec le banc.
+
+## 2026-12-08 — Jalon 1.8 (pluie) et performances du solveur (début du jalon 1.9)
+
+### Pluie
+- Exposition par lancer de rayons, émission pondérée (table d'alias), vent périodique avec rafales : déjà en place.
+  Réglages : `lightRain` (6 → 10 gouttes/m²/s, direction `[0.1, −1, −0.3]`) et `storm` (direction
+  `[0.2, −1, −0.45]`, vent `[0.6, 0, −0.4]`) : avec les directions d'origine, la pluie n'atteignait presque pas la face
+  avant du rebord vue par la caméra de référence.
+- Traînées « perlées » aux grandes vitesses (un dépôt par tick) : les dépôts suivent maintenant tout le segment parcouru.
+- Captures `tools/shots/out/18_*` regardées : zone sous le rebord sèche dans les deux presets ; `lightRain` = gouttes
+  éparses sans rigole, `storm` = rigoles ramifiées sur le mur, rangée de gouttes au bord du rebord, flaque de gouttes
+  au sol. Constat pour le jalon 1.9 : sur le plan en sueur, le reflet de l'environnement surexpose le centre des traînées.
+
+### Performances (banc `pnpm bench`, Node 22, meilleur de 4 séries de 60 ticks ; machine partagée, bruit ±20 %)
+Écarts au plan, tous déterministes (rien ne dépend de l'ordre d'itération d'une Map ni de l'horloge) :
+- **Fusion** : la grille unique de cellule 2·rMax mettait des dizaines de gouttes par cellule (rMax ≈ 4 mm pour une
+  médiane de 0,7 mm) : 3,1 ms. Maintenant : grille A (cellule 2·rRef, rRef = max(pinRadius, 90e centile des rayons,
+  par histogramme)) pour les paires petite–petite, en demi-voisinage (13 + 1 cellules) ; grille B (cellule
+  2·rMax·mergeFactor) parcourue par les seules grosses gouttes. Chaque paire a un unique propriétaire.
+- **Gouttes immobiles en quinconce** (`STATIC_PHASE = 4`) : une goutte qui n'a pas bougé n'est réévaluée (accrochage,
+  détachement, fusion immobile–immobile) qu'un tick sur 4, phase = (indice + tick) mod 4. Ce qui la fait changer
+  (croissance, séchage, pose) est lent ; retard maximal 25 ms. Les gouttes en mouvement sont traitées à chaque tick.
+  Le test « surplomb » avance donc de 4 ticks au lieu d'un avant de vérifier le détachement.
+- **Hachage des cellules** : `Math.imul(x, k)` a des bits bas qui ne dépendent que des bits bas de x : avant masquage,
+  finaliseur murmur3 (fmix32) obligatoire (sans lui, la table de fusion était faite de longues grappes).
+- **Grille d'humidité** : les dépôts en boule 3D remplissaient 2 à 3 couches de cases qu'aucune lecture (toujours sur
+  la surface) ne consulte, et les cases sèches n'étaient jamais retirées : 1,27 M cases (~100 Mo) sur la paroi d'essai,
+  chaque lecture était un défaut de cache. Maintenant : dépôt en capsule le long du segment parcouru, limité aux cases
+  que le plan tangent traverse ; briques de 4×4×4 cases contiguës ; seul le tick du dernier dépôt est stocké (la valeur
+  valait toujours 1) ; cases sèches effacées à chaque reconstruction de la table (hors mode enregistrement).
+  Le rasteriseur de la carte (écouteur `onDeposit`) reçoit toujours les mêmes points espacés.
+
+| Cas | Gouttes (dont mobiles) | Avant | Après |
+|---|---|---|---|
+| Sueur, sphère 20 480 tri., 8 000 sites/m² | 1 350 (110) | 1,07 ms | 0,44–0,54 ms |
+| Sueur, sphère, 30 000 sites/m² | 2 300 (160) | 2,38 ms | 0,88–0,99 ms |
+| Sueur, sphère, 60 000 sites/m² | 3 100 (220) | 3,86 ms | 1,31–1,34 ms |
+| Orage, paroi 0,36 m², 40 gouttes/m²/s | 3 900 (85) | — | 0,90–1,07 ms |
+| Orage, paroi, 160 gouttes/m²/s | 4 800 (170) | 2,86 ms | 1,26–1,30 ms |
+| Orage, paroi, pinRadius 0,8 mm, 800/m²/s | 7 100 (530) | 5,50 ms | 3,16 ms |
+| Orage, paroi, pinRadius 0,7 mm, 1 200/m²/s | 7 700 (1 570) | 8,94 ms | 4,75 ms |
+
+**Budget §11 (4 000 gouttes dont 1 000 en mouvement ≤ 1,5 ms) : tenu pour 4 000 gouttes peu mobiles (≈ 1 ms), pas
+tenu pour 1 000 gouttes mobiles** : une goutte mobile coûte ≈ 2 µs par tick (marche, 5 lectures d'humidité, dépôt en
+capsule, voisinage de fusion à chaque tick), soit ≈ 2 ms pour 1 000 mobiles à elles seules. Le solveur sert au bake
+(étape 2) et à l'aperçu du Studio ; le lecteur de jeu n'exécute pas le solveur. Pistes si nécessaire : Worker dédié,
+lectures d'humidité mises en cache par triangle, WASM.

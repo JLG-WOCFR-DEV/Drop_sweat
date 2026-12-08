@@ -6,6 +6,13 @@ import { WetGrid } from './wetgrid.ts';
 import { type DropParams, withDefaults } from './params.ts';
 
 export const DEAD = 0, PINNED = 1, RUNNING = 2, HANGING = 3;
+const CAT_MOVER = 1, CAT_BIG = 2;
+/**
+ * Les gouttes immobiles (accrochage, suspension, paires à fusionner) ne sont réévaluées qu'un tick sur
+ * STATIC_PHASE (puissance de 2), en quinconce : phase = (indice + tick) mod STATIC_PHASE. Ce qui les fait
+ * changer (croissance, séchage, pose) est lent ; le retard maximal est de 3 ticks (25 ms).
+ */
+export const STATIC_PHASE = 4;
 export const TICK_RATE = 120;
 export const DT = 1 / TICK_RATE;
 
@@ -55,6 +62,8 @@ export class DropSim {
   readonly birth: Int32Array;
   readonly edgeOut: Float64Array; // direction de sortie d'un bord libre (3), nulle sinon
   readonly pend: Float64Array; // 0..1 pour le rendu
+  /** rayon de contact, tenu à jour à chaque changement de volume */
+  readonly rad: Float64Array;
   private free: Int32Array;
   private freeTop = 0;
   /** nombre de cases utilisées (high-water mark) */
@@ -119,7 +128,7 @@ export class DropSim {
     this.id = new Uint32Array(cap); this.rank = new Float64Array(cap); this.site = new Int32Array(cap).fill(-1);
     this.travel = new Float64Array(cap); this.nextBead = new Float64Array(cap); this.lost = new Float64Array(cap);
     this.depAcc = new Float64Array(cap); this.parent = new Int32Array(cap).fill(-1); this.birth = new Int32Array(cap);
-    this.edgeOut = new Float64Array(cap * 3); this.pend = new Float64Array(cap);
+    this.edgeOut = new Float64Array(cap * 3); this.pend = new Float64Array(cap); this.rad = new Float64Array(cap);
     this.free = new Int32Array(cap);
     const ac = (this.arcCap = Math.max(256, cap >> 2));
     this.arcAlive = new Uint8Array(ac); this.arcP0 = new Float64Array(ac * 3); this.arcV0 = new Float64Array(ac * 3);
@@ -276,7 +285,7 @@ export class DropSim {
     if (i < 0) return -1;
     this.tri[i] = tri; this.u[i] = u; this.v[i] = v;
     this.vel[i * 3] = this.vel[i * 3 + 1] = this.vel[i * 3 + 2] = 0;
-    this.vol[i] = vol; this.state[i] = state; this.id[i] = this.nextId++; this.rank[i] = rank;
+    this.vol[i] = vol; this.rad[i] = this.radiusOf(vol); this.state[i] = state; this.id[i] = this.nextId++; this.rank[i] = rank;
     this.site[i] = -1; this.travel[i] = 0; this.lost[i] = 0; this.depAcc[i] = 0; this.parent[i] = -1;
     this.nextBead[i] = this.drawBeadSpacing();
     this.birth[i] = this.tick; this.pend[i] = 0;
@@ -370,10 +379,11 @@ export class DropSim {
         const add = p.growthRate * this.siteFactor[s] * this.siteMask[s] * DT;
         this.vol[i] += add; this.ledger.emitted += add;
       }
-      const a = this.radiusOf(this.vol[i]);
+      const a = this.rad[i];
       let ev = p.evaporation * a * a * DT;
       if (ev > this.vol[i]) ev = this.vol[i];
       this.vol[i] -= ev; this.ledger.evaporated += ev;
+      this.rad[i] = this.radiusOf(this.vol[i]);
     }
   }
 
@@ -387,8 +397,11 @@ export class DropSim {
     const gust = 1 + p.gustAmp * periodicNoise1(this.tick * DT * p.gustFreq, p.gustFreq * p.loopDuration, p.seed);
     const wx = p.wind[0] * gust, wy = p.wind[1] * gust, wz = p.wind[2] * gust;
     const g = this.tmpG, P = this.tmpP;
+    const phaseMask = STATIC_PHASE - 1;
     for (let i = 0; i < this.used; i++) {
-      if (this.state[i] === DEAD) continue;
+      const st0 = this.state[i];
+      if (st0 === DEAD) continue;
+      if (st0 !== RUNNING && ((i + this.tick) & phaseMask) !== 0) continue;
       const t = this.tri[i], o = t * 3;
       const nx = px.n[o], ny = px.n[o + 1], nz = px.n[o + 2];
       this.gravityAt(t, g);
@@ -407,7 +420,7 @@ export class DropSim {
       }
       if (cosB < 0) cosB = 0;
       this.position(i, P);
-      const a = this.radiusOf(this.vol[i]);
+      const a = this.rad[i];
       const w = wet.sample(P[0], P[1], P[2], this.tick);
       const Dc = pinR2 * (1 + (p.wetPinScale - 1) * w);
       const D = a * a * slope;
@@ -425,7 +438,7 @@ export class DropSim {
         st = RUNNING;
         const s = this.site[i];
         if (s >= 0) { this.releaseSite(s); this.site[i] = -1; }
-        wet.deposit(P[0], P[1], P[2], a * p.trailWidth, this.tick);
+        wet.deposit(P[0], P[1], P[2], a * p.trailWidth, this.tick, nx, ny, nz);
         this.listener?.onDeposit?.(P[0], P[1], P[2], a * p.trailWidth, this.tick);
       } else if (st === RUNNING && D < p.stopFactor * Dc) {
         st = cosB > 0.5 ? HANGING : PINNED;
@@ -474,6 +487,7 @@ export class DropSim {
       const speed = Math.sqrt(sq(this.vel[vo]) + sq(this.vel[vo + 1]) + sq(this.vel[vo + 2]));
 
       // --- déplacement sur la surface
+      const sx = P[0], sy = P[1], sz = P[2];
       const moved = this.walk(i, this.vel[vo] * DT, this.vel[vo + 1] * DT, this.vel[vo + 2] * DT, a);
       if (this.state[i] === DEAD) continue;
 
@@ -481,13 +495,28 @@ export class DropSim {
       let loss = p.filmThickness * (2 * a * p.trailWidth) * moved * (1 - p.wetLossReduce * w);
       if (loss > this.vol[i]) loss = this.vol[i];
       this.vol[i] -= loss; this.lost[i] += loss; this.ledger.deposited += loss;
+      this.rad[i] = this.radiusOf(this.vol[i]);
       this.travel[i] += moved;
-      this.depAcc[i] += moved;
-      if (this.depAcc[i] >= this.wet.cell * 0.5) {
-        this.depAcc[i] = 0;
+      // dépôts le long du segment parcouru, espacés d'au plus r/2 (pas de traînée « perlée » aux grandes vitesses)
+      if (moved > 0) {
+        const rr = a * p.trailWidth;
+        const spacing = Math.max(2.5e-4, rr * 0.5);
         this.position(i, P);
-        wet.deposit(P[0], P[1], P[2], a * p.trailWidth, this.tick);
-        this.listener?.onDeposit?.(P[0], P[1], P[2], a * p.trailWidth, this.tick);
+        const ex = P[0] - sx, ey = P[1] - sy, ez = P[2] - sz;
+        const seg = Math.sqrt(ex * ex + ey * ey + ez * ez);
+        let d = spacing - this.depAcc[i];
+        const no = this.tri[i] * 3;
+        // grille d'humidité : la capsule du segment parcouru ; rasteriseur (écouteur) : points espacés
+        wet.depositSegment(sx, sy, sz, P[0], P[1], P[2], rr, this.tick, px.n[no], px.n[no + 1], px.n[no + 2]);
+        const L = this.listener;
+        while (d <= seg) {
+          if (L?.onDeposit) {
+            const f = seg > 0 ? d / seg : 1;
+            L.onDeposit(sx + ex * f, sy + ey * f, sz + ez * f, rr, this.tick);
+          }
+          d += spacing;
+        }
+        this.depAcc[i] = seg - (d - spacing);
       }
       // --- perles de traînée
       if (this.travel[i] >= this.nextBead[i] && speed > p.beadMinSpeed) {
@@ -654,6 +683,7 @@ export class DropSim {
       this.kill(i, DIE_DETACHED);
     } else {
       this.vol[i] -= fv;
+      this.rad[i] = this.radiusOf(this.vol[i]);
       this.state[i] = HANGING;
       this.vel[vo] = this.vel[vo + 1] = this.vel[vo + 2] = 0;
     }
@@ -737,81 +767,181 @@ export class DropSim {
   private mergeKeys = new Int32Array(0);
   private mergeNext = new Int32Array(0);
   private mergeHead = new Int32Array(0);
+  private mergeHeadB = new Int32Array(0);
+  private mergeNextB = new Int32Array(0);
+  private mergeKeysB = new Int32Array(0);
   private mergePos = new Float64Array(0);
   private mergeRad = new Float64Array(0);
+  private mergeId = new Int32Array(0);
+  private mergeCat = new Uint8Array(0);
+  private readonly mergeHist = new Int32Array(64);
+  /*
+   * Recherche des paires à fusionner. Deux grilles de hachage :
+   *  A (cellule 2·rRef, rRef = max(pinRadius, 90e centile des rayons)) : petites gouttes (R ≤ rRef), paires petite–petite ;
+   *  B (cellule 2·rMax·mergeFactor) : toutes les gouttes, parcourue par les grosses (≤ ~10 %) pour leurs paires.
+   * Une goutte « mobile » est une goutte dont la position a changé depuis la passe précédente
+   * (ou nouvelle dans son emplacement). Les paires immobiles–immobiles ne peuvent fusionner que par
+   * croissance, lente : elles sont examinées un tick sur STATIC_PHASE (phase = (i + tick) mod STATIC_PHASE).
+   * Toute paire impliquant une goutte mobile est examinée à chaque tick. Chaque paire a un seul
+   * « propriétaire » (voir les règles dans la boucle), d'où un ordre déterministe et aucune paire vue deux fois.
+   */
   private merge(): void {
-    const p = this.p, px = this.px;
+    const p = this.p;
     const n = this.used;
     if (this.mergePos.length < n * 3) {
-      this.mergePos = new Float64Array(this.cap * 3); this.mergeRad = new Float64Array(this.cap);
-      this.mergeNext = new Int32Array(this.cap); this.mergeKeys = new Int32Array(this.cap * 3);
+      const c = this.cap;
+      this.mergePos = new Float64Array(c * 3); this.mergeRad = new Float64Array(c);
+      this.mergeNext = new Int32Array(c); this.mergeKeys = new Int32Array(c * 3);
+      this.mergeNextB = new Int32Array(c); this.mergeKeysB = new Int32Array(c * 3);
+      this.mergeId = new Int32Array(c).fill(-1); this.mergeCat = new Uint8Array(c);
     }
-    let rMax = 0;
-    const P = this.mergePos, R = this.mergeRad;
+    const P = this.mergePos, R = this.mergeRad, ID = this.mergeId, C = this.mergeCat;
+    const mf = p.mergeFactor;
     const tmp = this.tmpP;
+    let rMax = 0, alive = 0;
     for (let i = 0; i < n; i++) {
       if (this.state[i] === DEAD) continue;
       this.position(i, tmp);
-      P[i * 3] = tmp[0]; P[i * 3 + 1] = tmp[1]; P[i * 3 + 2] = tmp[2];
-      R[i] = this.radiusOf(this.vol[i]);
-      if (R[i] > rMax) rMax = R[i];
+      const o = i * 3;
+      const moved = ID[i] !== this.id[i] || P[o] !== tmp[0] || P[o + 1] !== tmp[1] || P[o + 2] !== tmp[2];
+      P[o] = tmp[0]; P[o + 1] = tmp[1]; P[o + 2] = tmp[2];
+      ID[i] = this.id[i];
+      const r = this.rad[i];
+      R[i] = r;
+      if (r > rMax) rMax = r;
+      C[i] = moved ? CAT_MOVER : 0;
+      alive++;
+    }
+    // rayon de référence = max(pinRadius, 90e centile des rayons) : au plus ~10 % de grosses gouttes passent
+    // par la grille B, les autres se contentent d'un voisinage de 3×3×3 petites cellules
+    const hist = this.mergeHist;
+    hist.fill(0);
+    const HB = hist.length;
+    if (rMax > 0) for (let i = 0; i < n; i++) {
+      if (this.state[i] === DEAD) continue;
+      const b = Math.floor((R[i] / rMax) * HB);
+      hist[b >= HB ? HB - 1 : b]++;
+    }
+    let acc = 0, hb = 0;
+    const want = Math.ceil(alive * 0.9);
+    while (hb < HB - 1 && acc + hist[hb] < want) acc += hist[hb++];
+    const rRef = Math.max(2e-4, p.pinRadius * 1e-3, ((hb + 1) / HB) * rMax);
+    let nBig = 0;
+    for (let i = 0; i < n; i++) {
+      if (this.state[i] === DEAD) continue;
+      if (R[i] > rRef) { C[i] |= CAT_BIG; nBig++; }
     }
     if (rMax <= 0) return;
-    const cell = 2 * rMax;
+
+    // grille A : petites gouttes seulement
+    const cell = 2 * rRef;
     let hsize = 1; while (hsize < n * 2) hsize <<= 1;
     if (this.mergeHead.length < hsize) this.mergeHead = new Int32Array(hsize);
     const head = this.mergeHead, next = this.mergeNext, K = this.mergeKeys;
     head.fill(-1, 0, hsize);
     const mask = hsize - 1;
-    // insertion en ordre décroissant pour que chaque liste soit croissante
-    for (let i = n - 1; i >= 0; i--) {
-      if (this.state[i] === DEAD) continue;
+    for (let i = n - 1; i >= 0; i--) { // insertion décroissante : listes croissantes
+      if (this.state[i] === DEAD || (C[i] & CAT_BIG) !== 0) continue;
       const cx = Math.floor(P[i * 3] / cell), cy = Math.floor(P[i * 3 + 1] / cell), cz = Math.floor(P[i * 3 + 2] / cell);
       K[i * 3] = cx; K[i * 3 + 1] = cy; K[i * 3 + 2] = cz;
-      const h = hash32(cx, cy, cz) & mask;
+      const h = cellHash(cx, cy, cz) & mask;
       next[i] = head[h]; head[h] = i;
     }
-    const mf = p.mergeFactor;
+    // grille B : toutes les gouttes, cellule assez grande pour toute paire impliquant une grosse
+    const cellB = Math.max(cell, 2 * rMax * mf);
+    if (this.mergeHeadB.length < hsize) this.mergeHeadB = new Int32Array(hsize);
+    const headB = this.mergeHeadB, nextB = this.mergeNextB, KB = this.mergeKeysB;
+    if (nBig > 0) {
+      headB.fill(-1, 0, hsize);
+      for (let i = n - 1; i >= 0; i--) {
+        if (this.state[i] === DEAD) continue;
+        const cx = Math.floor(P[i * 3] / cellB), cy = Math.floor(P[i * 3 + 1] / cellB), cz = Math.floor(P[i * 3 + 2] / cellB);
+        KB[i * 3] = cx; KB[i * 3 + 1] = cy; KB[i * 3 + 2] = cz;
+        const h = cellHash(cx, cy, cz) & mask;
+        nextB[i] = headB[h]; headB[h] = i;
+      }
+    }
+
+    const state = this.state;
+    const tick = this.tick;
+    const phaseMask = STATIC_PHASE - 1;
     for (let i = 0; i < n; i++) {
-      if (this.state[i] === DEAD) continue;
-      const cx = K[i * 3], cy = K[i * 3 + 1], cz = K[i * 3 + 2];
-      let iDead = false;
-      for (let dx = -1; dx <= 1 && !iDead; dx++) for (let dy = -1; dy <= 1 && !iDead; dy++) for (let dz = -1; dz <= 1 && !iDead; dz++) {
-        const h = hash32(cx + dx, cy + dy, cz + dz) & mask;
-        for (let j = head[h]; j >= 0; j = next[j]) {
-          if (j <= i || this.state[j] === DEAD) continue;
-          if (K[j * 3] !== cx + dx || K[j * 3 + 1] !== cy + dy || K[j * 3 + 2] !== cz + dz) continue;
-          const ex = P[j * 3] - P[i * 3], ey = P[j * 3 + 1] - P[i * 3 + 1], ez = P[j * 3 + 2] - P[i * 3 + 2];
-          const d2 = ex * ex + ey * ey + ez * ez;
-          const lim = (R[i] + R[j]) * mf;
-          const pairParent = this.parent[i] === j || this.parent[j] === i;
-          if (pairParent) {
-            // la perle se sépare de sa mère dès qu'elles ne se touchent plus
-            if (d2 > (R[i] + R[j]) * (R[i] + R[j])) { if (this.parent[i] === j) this.parent[i] = -1; else this.parent[j] = -1; }
-            continue;
+      if (state[i] === DEAD) continue;
+      const ci = C[i];
+      const mv = (ci & CAT_MOVER) !== 0, big = (ci & CAT_BIG) !== 0;
+      const inPhase = ((i + tick) & phaseMask) === 0;
+      if (big) {
+        // Grosse goutte : propriétaire de toutes ses paires (grille B, 27 cellules), à chaque tick ;
+        // paire grosse–grosse : plus petit indice ; paire immobile–immobile : seulement en phase.
+        const cx = KB[i * 3], cy = KB[i * 3 + 1], cz = KB[i * 3 + 2];
+        let dead = false;
+        for (let dx = -1; dx <= 1 && !dead; dx++) for (let dy = -1; dy <= 1 && !dead; dy++) for (let dz = -1; dz <= 1 && !dead; dz++) {
+          const h = cellHash(cx + dx, cy + dy, cz + dz) & mask;
+          for (let j = headB[h]; j >= 0; j = nextB[j]) {
+            if (j === i) continue;
+            const cj = C[j];
+            if ((cj & CAT_BIG) !== 0 && j < i) continue;
+            if (!mv && (cj & CAT_MOVER) === 0 && !inPhase) continue;
+            if (state[j] === DEAD) continue;
+            if (KB[j * 3] !== cx + dx || KB[j * 3 + 1] !== cy + dy || KB[j * 3 + 2] !== cz + dz) continue;
+            if (this.tryMerge(i, j, P, R, mf) === 2) { dead = true; break; }
           }
-          if (d2 >= lim * lim) continue;
-          const ti = this.tri[i] * 3, tj = this.tri[j] * 3;
-          if (px.n[ti] * px.n[tj] + px.n[ti + 1] * px.n[tj + 1] + px.n[ti + 2] * px.n[tj + 2] <= 0.3) continue;
-          // la plus volumineuse survit (égalité : plus petit identifiant)
-          const iWins = this.vol[i] > this.vol[j] || (this.vol[i] === this.vol[j] && this.id[i] < this.id[j]);
-          const s = iWins ? i : j, k = iWins ? j : i;
-          const vs = this.vol[s], vk = this.vol[k], vt = vs + vk;
-          for (let c = 0; c < 3; c++) this.vel[s * 3 + c] = (this.vel[s * 3 + c] * vs + this.vel[k * 3 + c] * vk) / vt;
-          projectTangent(this.vel, s * 3, px.n, this.tri[s] * 3, false);
-          this.vol[s] = vt;
-          if (this.rank[k] < this.rank[s]) this.rank[s] = this.rank[k];
-          if (this.state[k] === RUNNING && this.state[s] !== RUNNING) this.state[s] = RUNNING;
-          this.lost[s] += this.lost[k];
-          this.listener?.onMerge?.(s, k);
-          this.vol[k] = 0;
-          this.kill(k, DIE_MERGED, s);
-          this.stats.merged++;
-          R[s] = this.radiusOf(vt);
-          if (k === i) { iDead = true; break; }
+        }
+        continue;
+      }
+      // Petite goutte : paires petite–petite seulement (grille A). Immobile : en phase, demi-voisinage,
+      // partenaires immobiles ; mobile : à chaque tick, 27 cellules, immobiles quelconques et mobiles d'indice supérieur.
+      if (!mv && !inPhase) continue;
+      const cx = K[i * 3], cy = K[i * 3 + 1], cz = K[i * 3 + 2];
+      const half = !mv;
+      let dead = false;
+      for (let dx = half ? 0 : -1; dx <= 1 && !dead; dx++) for (let dy = half && dx === 0 ? 0 : -1; dy <= 1 && !dead; dy++) for (let dz = half && dx === 0 && dy === 0 ? 0 : -1; dz <= 1 && !dead; dz++) {
+        const sameCell = dx === 0 && dy === 0 && dz === 0;
+        const h = cellHash(cx + dx, cy + dy, cz + dz) & mask;
+        for (let j = head[h]; j >= 0; j = next[j]) {
+          if (j === i) continue;
+          const jm = (C[j] & CAT_MOVER) !== 0;
+          if (mv) { if (jm && j < i) continue; }
+          else { if (jm || (sameCell && j < i)) continue; }
+          if (state[j] === DEAD) continue;
+          if (K[j * 3] !== cx + dx || K[j * 3 + 1] !== cy + dy || K[j * 3 + 2] !== cz + dz) continue;
+          if (this.tryMerge(i, j, P, R, mf) === 2) { dead = true; break; }
         }
       }
     }
+  }
+
+  /** Examine la paire (i, j) ; 0 : rien, 1 : i absorbe j, 2 : i est absorbée. */
+  private tryMerge(i: number, j: number, P: Float64Array, R: Float64Array, mf: number): number {
+    const px = this.px, parent = this.parent, state = this.state;
+    const ex = P[j * 3] - P[i * 3], ey = P[j * 3 + 1] - P[i * 3 + 1], ez = P[j * 3 + 2] - P[i * 3 + 2];
+    const d2 = ex * ex + ey * ey + ez * ez;
+    const sr = R[i] + R[j];
+    if (parent[i] === j || parent[j] === i) {
+      // la perle se sépare de sa mère dès qu'elles ne se touchent plus
+      if (d2 > sr * sr) { if (parent[i] === j) parent[i] = -1; else parent[j] = -1; }
+      return 0;
+    }
+    const lim = sr * mf;
+    if (d2 >= lim * lim) return 0;
+    const ti = this.tri[i] * 3, tj = this.tri[j] * 3;
+    if (px.n[ti] * px.n[tj] + px.n[ti + 1] * px.n[tj + 1] + px.n[ti + 2] * px.n[tj + 2] <= 0.3) return 0;
+    // la plus volumineuse survit (égalité : plus petit identifiant)
+    const iWins = this.vol[i] > this.vol[j] || (this.vol[i] === this.vol[j] && this.id[i] < this.id[j]);
+    const s = iWins ? i : j, k = iWins ? j : i;
+    const vs = this.vol[s], vk = this.vol[k], vt = vs + vk;
+    for (let c = 0; c < 3; c++) this.vel[s * 3 + c] = (this.vel[s * 3 + c] * vs + this.vel[k * 3 + c] * vk) / vt;
+    projectTangent(this.vel, s * 3, px.n, this.tri[s] * 3, false);
+    this.vol[s] = vt;
+    if (this.rank[k] < this.rank[s]) this.rank[s] = this.rank[k];
+    if (state[k] === RUNNING && state[s] !== RUNNING) state[s] = RUNNING;
+    this.lost[s] += this.lost[k];
+    this.listener?.onMerge?.(s, k);
+    this.vol[k] = 0;
+    this.kill(k, DIE_MERGED, s);
+    this.stats.merged++;
+    R[s] = this.rad[s] = this.radiusOf(vt);
+    return k === i ? 2 : 1;
   }
 
   // ---- 9. nettoyage
@@ -861,6 +991,13 @@ export class DropSim {
 // Utilitaires
 // =====================================================================
 function sq(x: number): number { return x * x; }
+/** hachage de cellule bon marché (grilles spatiales) */
+export function cellHash(x: number, y: number, z: number): number {
+  // les bits bas de x·k ne dépendent que des bits bas de x : finaliseur (murmur3 fmix32) indispensable avant masquage
+  let h = Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791);
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  return h >>> 0;
+}
 
 export function baryPos(px: Proxy, t: number, u: number, v: number, out: number[] | Float64Array): void {
   const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3, P = px.pos;

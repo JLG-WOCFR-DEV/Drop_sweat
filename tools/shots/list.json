@@ -1,7 +1,6 @@
 [
-  {"name":"13_sphere_sweat_t20","query":"scene=sphere&preset=sweat&t=20&cam=front"},
-  {"name":"13_sphere_sweat_t20_close","query":"scene=sphere&preset=sweat&t=20&cam=close"},
-  {"name":"13_plane_sweat_t25","query":"scene=plane&preset=sweat&t=25&cam=front"},
-  {"name":"13_ledge_sweat_t25","query":"scene=ledge&preset=sweat&t=25&cam=front"},
-  {"name":"13_ledge_sweat_t25_under","query":"scene=ledge&preset=sweat&t=25&cam=under"}
+  {"name":"18_ledge_lightRain_t15","query":"scene=ledge&preset=lightRain&t=15&cam=front"},
+  {"name":"18_ledge_storm_t15","query":"scene=ledge&preset=storm&t=15&cam=front"},
+  {"name":"18_torus_lightRain_t15","query":"scene=torus&preset=lightRain&t=15&cam=front"},
+  {"name":"18_plane_sweat_t25","query":"scene=plane&preset=sweat&t=25&cam=front"}
 ]

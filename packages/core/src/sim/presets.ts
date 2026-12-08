@@ -14,12 +14,12 @@ export const PRESETS: Record<string, Partial<DropParams>> = {
     pinRadius: 1.9, contactAngle: 75, dryTime: 25, wanderAmp: 0.5, wetAttract: 1.0, evaporation: 2e-6,
   },
   lightRain: {
-    mode: 'rain', rainRate: 6, rainRadiusMin: 0.6, rainRadiusMax: 1.6, pinRadius: 1.7, contactAngle: 70,
+    mode: 'rain', rainRate: 10, rainDir: [0.1, -1, -0.3], rainRadiusMin: 0.6, rainRadiusMax: 1.6, pinRadius: 1.7, contactAngle: 70,
     dryTime: 6, wanderAmp: 0.3, wetAttract: 0.9,
   },
   storm: {
-    mode: 'rain', rainRate: 60, rainRadiusMin: 0.8, rainRadiusMax: 2.4, rainDir: [0.35, -1, 0.15], pinRadius: 1.5,
-    contactAngle: 60, dryTime: 5, wanderAmp: 0.45, wetAttract: 1.0, wind: [0.6, 0, 0.2], gustAmp: 0.5, gustFreq: 0.8,
+    mode: 'rain', rainRate: 60, rainRadiusMin: 0.8, rainRadiusMax: 2.4, rainDir: [0.2, -1, -0.45], pinRadius: 1.5,
+    contactAngle: 60, dryTime: 5, wanderAmp: 0.45, wetAttract: 1.0, wind: [0.6, 0, -0.4], gustAmp: 0.5, gustFreq: 0.8,
     splashBeads: 3,
   },
   viscous: {
