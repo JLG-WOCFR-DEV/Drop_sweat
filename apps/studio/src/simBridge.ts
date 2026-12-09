@@ -6,9 +6,9 @@ import type { TestScene } from './scenes.ts';
 
 export interface LiveSim { proxy: Proxy; sim: DropSim; raster: WetMapRasterizer; }
 
-export function proxyFromGeometry(g: THREE.BufferGeometry): Proxy {
+export function proxyFromGeometry(g: THREE.BufferGeometry, uvChannel: 0 | 1 = 0): Proxy {
   const pos = g.getAttribute('position').array as Float32Array;
-  const uv = g.getAttribute('uv')?.array as Float32Array | undefined;
+  const uv = g.getAttribute(uvChannel ? 'uv1' : 'uv')?.array as Float32Array | undefined;
   return buildProxy({ positions: pos, indices: g.index ? (g.index.array as Uint32Array) : undefined, uvs: uv });
 }
 

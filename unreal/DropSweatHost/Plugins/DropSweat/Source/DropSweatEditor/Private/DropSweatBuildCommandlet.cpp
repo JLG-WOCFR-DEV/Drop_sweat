@@ -35,6 +35,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Rendering/SkeletalMeshLODModel.h"
+#include "Rendering/SkeletalMeshModel.h"
 #include "UObject/Linker.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -449,6 +451,33 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 						*AnimAsset->PoseClip, AnimAsset->PoseDuration, AnimAsset->PoseCycles);
 					if (AnimAsset->WetTexture) Errors += SaveAsset(AnimAsset->WetTexture) ? 0 : 1;
 					Errors += BindAndSave(AnimAsset, Skel, CharDest / TEXT("DSB_CharacterAnim"));
+				}
+			}
+
+			// variante aux UV de texture repliées (étape 4.3, « pnpm character --uv ») : atlas des traînées dans le second
+			// canal (TEXCOORD_1), sommets dédoublés aux coutures ; la boucle lit UV1 (DropSweat_UVChannel = 1)
+			const FString CharUVGlb = RepoPath(TEXT("tools/character/out/character-uv.glb"));
+			const FString CharUVDsweat = RepoPath(TEXT("tools/character/out/character-sweat-uv.dsweat"));
+			if (FPaths::FileExists(CharUVGlb) && FPaths::FileExists(CharUVDsweat))
+			{
+				const TArray<UObject*> UVObjects = Import(CharUVGlb, CharDest, TEXT("SK_CharacterUV"), EMeshImport::Skeletal);
+				USkeletalMesh* SkelUV = FindFirst<USkeletalMesh>(UVObjects);
+				for (UObject* O : UVObjects) UE_LOG(LogDropSweatBuild, Display, TEXT("  importé : %s (%s)"), *O->GetPathName(), *O->GetClass()->GetName());
+				UDropSweatAsset* UVAsset = FindFirst<UDropSweatAsset>(Import(CharUVDsweat, CharDest, TEXT("DS_CharacterSweatUV")));
+				const int32 Channels = SkelUV && SkelUV->GetImportedModel() && SkelUV->GetImportedModel()->LODModels.Num()
+					? int32(SkelUV->GetImportedModel()->LODModels[0].NumTexCoords) : 0;
+				if (!SkelUV || !UVAsset || !UVAsset->IsValidFile() || UVAsset->UVChannel != 1 || Channels < 2)
+				{
+					UE_LOG(LogDropSweatBuild, Error, TEXT("personnage UV : maillage %s (%d canaux d'UV), boucle %s (canal %d)"), *GetPathNameSafe(SkelUV), Channels,
+						*GetPathNameSafe(UVAsset), UVAsset ? UVAsset->UVChannel : -1);
+					++Errors;
+				}
+				else
+				{
+					UE_LOG(LogDropSweatBuild, Display, TEXT("personnage UV : %s (%d canaux d'UV), %d pistes, carte dans UV%d"), *SkelUV->GetPathName(), Channels,
+						UVAsset->NumTracks, UVAsset->UVChannel);
+					if (UVAsset->WetTexture) Errors += SaveAsset(UVAsset->WetTexture) ? 0 : 1;
+					Errors += BindAndSave(UVAsset, SkelUV, CharDest / TEXT("DSB_CharacterUV"));
 				}
 			}
 		}

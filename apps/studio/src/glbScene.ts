@@ -2,8 +2,8 @@
 // (étape 4.2) : le premier clip du fichier est joué, ses matrices d'os échantillonnées pour `SkinPose`.
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { boxAtlas } from '@drop-sweat/core';
-import type { SkinPoseData } from '@drop-sweat/bake';
+import { atlasChannel, buildProxy } from '@drop-sweat/core';
+import { auditUVs, type SkinPoseData, type UVAudit } from '@drop-sweat/bake';
 import type { TestScene } from './scenes.ts';
 
 export interface GlbScene extends TestScene {
@@ -16,10 +16,69 @@ export interface GlbScene extends TestScene {
   notes: string[];
   /** nom du fichier (clé du masque mémorisé) */
   file: string;
+  /** contrôle des UV de texture (canal 0), et atlas dédié généré (étape 4.3) */
+  uvAudit: UVAudit;
+  generatedUV: boolean;
+  /** matériau du fichier (remplacé à l'affichage par celui du Studio, remis à l'export) */
+  sourceMaterial: THREE.Material | THREE.Material[];
+}
+
+/**
+ * Canal d'UV de la carte de traînées (étape 4.3). Les UV de texture (canal 0) servent si elles sont propres ; sinon
+ * le second canal s'il l'est ; sinon un atlas par projection de boîte (`atlasChannel`, sans chevauchement, densité
+ * uniforme) est écrit dans le second canal — ou dans le premier s'il n'y a pas d'UV du tout (glTF numérote les
+ * TEXCOORD_n sans trou) — et la géométrie est dédoublée aux coutures de l'atlas (tous les attributs suivent).
+ * `force` : canal imposé sans contrôle (captures : montrer l'effet d'UV superposées).
+ */
+export function chooseUVChannel(geometry: THREE.BufferGeometry, notes: string[], force?: 0 | 1 | null): { geometry: THREE.BufferGeometry; channel: 0 | 1; audit: UVAudit; generated: boolean; metersPerUV: number } {
+  const pos = geometry.getAttribute('position').array as Float32Array;
+  const idx = geometry.index ? (geometry.index.array as ArrayLike<number>) : undefined;
+  const audit = (name: 'uv' | 'uv1') => {
+    const a = geometry.getAttribute(name);
+    return a ? auditUVs(buildProxy({ positions: pos, indices: idx, uvs: a.array as Float32Array })) : null;
+  };
+  const a0 = audit('uv') ?? auditUVs(buildProxy({ positions: pos, indices: idx }));
+  if (force !== undefined && force !== null && geometry.getAttribute(force ? 'uv1' : 'uv')) {
+    notes.push(`canal d'UV ${force} imposé (?uv=${force})${force === 0 && !a0.ok ? ` : ${a0.reasons.join(', ')}` : ''}`);
+    return { geometry, channel: force, audit: a0, generated: false, metersPerUV: metersPerUVOf(geometry, force ? 'uv1' : 'uv') };
+  }
+  if (a0.ok) return { geometry, channel: 0, audit: a0, generated: false, metersPerUV: metersPerUVOf(geometry, 'uv') };
+  const a1 = audit('uv1');
+  if (a1?.ok) {
+    notes.push(`UV0 écartées (${a0.reasons.join(', ')}) : traînées dans UV1`);
+    return { geometry, channel: 1, audit: a0, generated: false, metersPerUV: metersPerUVOf(geometry, 'uv1') };
+  }
+  const t0 = performance.now();
+  const at = atlasChannel(pos, idx, 1024);
+  const target: 'uv' | 'uv1' = geometry.getAttribute('uv') ? 'uv1' : 'uv';
+  const g = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(geometry.attributes)) g.setAttribute(name, remapAttribute(attr, at.remap));
+  const morph = g.morphAttributes as Record<string, THREE.BufferAttribute[]>;
+  for (const [name, list] of Object.entries(geometry.morphAttributes as Record<string, (THREE.BufferAttribute | THREE.InterleavedBufferAttribute)[]>)) morph[name] = list.map((a) => remapAttribute(a, at.remap));
+  g.morphTargetsRelative = geometry.morphTargetsRelative;
+  g.setIndex(new THREE.BufferAttribute(at.indices, 1));
+  g.setAttribute(target, new THREE.BufferAttribute(at.uvs, 2));
+  for (const gr of geometry.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+  const ms = performance.now() - t0;
+  const why = a0.missing ? 'UV absents' : `UV0 inutilisables (${a0.reasons.join(', ')})`;
+  const lost = target === 'uv1' && geometry.getAttribute('uv1') ? ', UV1 d\'origine remplacées' : '';
+  notes.push(`${why} : atlas de ${at.charts} cartes généré dans UV${target === 'uv' ? 0 : 1} (${geometry.getAttribute('position').count} → ${at.remap.length} sommets, ${ms.toFixed(0)} ms${lost}) ; exporter le glb pour le moteur`);
+  return { geometry: g, channel: target === 'uv' ? 0 : 1, audit: a0, generated: true, metersPerUV: at.metersPerUV };
+}
+
+/** recopie brute (valeurs stockées, normalisation conservée), attributs entrelacés compris */
+function remapAttribute(a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, remap: Uint32Array): THREE.BufferAttribute {
+  const n = a.itemSize;
+  const il = (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute ? (a as THREE.InterleavedBufferAttribute) : null;
+  const src = (il ? il.data.array : a.array) as unknown as ArrayLike<number>;
+  const stride = il ? il.data.stride : n, offset = il ? il.offset : 0;
+  const out = new ((src as unknown as { constructor: new (n: number) => THREE.TypedArray }).constructor)(remap.length * n);
+  for (let v = 0; v < remap.length; v++) for (let k = 0; k < n; k++) out[v * n + k] = src[remap[v] * stride + offset + k];
+  return new THREE.BufferAttribute(out, n, a.normalized);
 }
 
 /** Charge un GLB (url ou contenu). `clipName` : clip choisi (défaut : le premier). */
-export async function loadGlbScene(src: string | ArrayBuffer, file: string, clipName?: string | null): Promise<GlbScene> {
+export async function loadGlbScene(src: string | ArrayBuffer, file: string, clipName?: string | null, forceUV?: 0 | 1 | null): Promise<GlbScene> {
   const loader = new GLTFLoader();
   const gltf = typeof src === 'string' ? await loader.loadAsync(src) : await loader.parseAsync(src, '');
   const root = gltf.scene;
@@ -40,17 +99,9 @@ export async function loadGlbScene(src: string | ArrayBuffer, file: string, clip
   if (Math.abs(sc.x - 1) > 0.01 || Math.abs(sc.y - 1) > 0.01 || Math.abs(sc.z - 1) > 0.01) {
     notes.push(`échelle du nœud ${sc.x.toFixed(3)} : le maillage doit être en mètres`);
   }
-  let geometry = host.geometry;
-  let metersPerUV: number;
-  if (!geometry.getAttribute('uv')) {
-    // pas d'UV : atlas par projection de boîte (non indexé ; les attributs de skinning suivent toNonIndexed)
-    geometry = geometry.index ? geometry.toNonIndexed() : geometry;
-    const at = boxAtlas(geometry.getAttribute('position').array as Float32Array, 1024);
-    geometry.setAttribute('uv', new THREE.BufferAttribute(at.uvs, 2));
-    host.geometry = geometry;
-    metersPerUV = at.metersPerUV;
-    notes.push('UV absents : atlas généré (étape 4.3)');
-  } else metersPerUV = metersPerUVOf(geometry);
+  const ch = chooseUVChannel(host.geometry, notes, forceUV);
+  const geometry = ch.geometry, metersPerUV = ch.metersPerUV;
+  if (geometry !== host.geometry) { host.geometry.dispose(); host.geometry = geometry; }
   if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
   geometry.computeBoundingBox();
   const bb = geometry.boundingBox!, c = bb.getCenter(new THREE.Vector3()), size = bb.getSize(new THREE.Vector3());
@@ -64,18 +115,18 @@ export async function loadGlbScene(src: string | ArrayBuffer, file: string, clip
   } else if (gltf.animations.length) notes.push('animations ignorées : le support n\'est pas skinné');
   host.frustumCulled = false;
   return {
-    name: 'glb', geometry, metersPerUV, material: 'skin', rotation: new THREE.Euler(), target: c.clone(),
+    name: 'glb', geometry, metersPerUV, uvChannel: ch.channel, material: 'skin', rotation: new THREE.Euler(), target: c.clone(),
     cams: {
       front: [c.x, c.y + d * 0.1, c.z + d * 2.2], close: [c.x + d * 0.15, c.y + d * 0.2, c.z + d * 1.1],
       side: [c.x + d * 2.2, c.y + d * 0.1, c.z + d * 0.3], under: [c.x + d * 0.8, c.y - d * 1.2, c.z + d * 0.8],
     },
-    root, mesh: host, mixer, clip, notes, file,
+    root, mesh: host, mixer, clip, notes, file, uvAudit: ch.audit, generatedUV: ch.generated, sourceMaterial: host.material,
   };
 }
 
 /** mètres par unité d'UV : racine du rapport des aires 3D et UV (densité moyenne de texels) */
-function metersPerUVOf(g: THREE.BufferGeometry): number {
-  const P = g.getAttribute('position'), U = g.getAttribute('uv');
+function metersPerUVOf(g: THREE.BufferGeometry, name: 'uv' | 'uv1'): number {
+  const P = g.getAttribute('position'), U = g.getAttribute(name);
   const idx = g.index;
   const n = idx ? idx.count : P.count;
   const a = new THREE.Vector3(), b = new THREE.Vector3(), cc = new THREE.Vector3();

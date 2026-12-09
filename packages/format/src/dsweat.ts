@@ -329,6 +329,8 @@ export interface DsweatMeta {
    */
   pose?: { clip: string; duration: number; cycles: number };
   metersPerUV: number;
+  /** canal d'UV du maillage de rendu qui porte PXUV et la carte WETM (étape 4.3) ; absent : 0 */
+  uvChannel?: 0 | 1;
   params: Record<string, unknown>;
   units: { length: 'm'; radius: 'um'; time: 'tick' };
   [k: string]: unknown;

@@ -109,6 +109,8 @@ struct FDropSweatMeta
 	FString PoseClip;
 	double PoseDuration = 0.0;
 	int32 PoseCycles = 0;
+	/** canal d'UV du maillage qui porte PXUV, WETM et MASK (étape 4.3, META.uvChannel) : 1 = atlas dédié aux traînées */
+	int32 UVChannel = 0;
 };
 
 /** Contenu décodé d'un fichier .dsweat. */

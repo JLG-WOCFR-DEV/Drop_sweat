@@ -358,8 +358,17 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	auto* InRough = Input(TEXT("Roughness"), FunctionInput_Scalar, FVector4f(0.5f, 0, 0, 0), -300);
 	auto* InNormal = Input(TEXT("Normal"), FunctionInput_Vector3, FVector4f(0, 0, 1, 0), -200);
 	auto* InUV = Input(TEXT("UV"), FunctionInput_Vector2, FVector4f(0, 0, 0, 0), -100);
-	auto* TexCoord = Node<UMaterialExpressionTextureCoordinate>(F, -2300, -100);
-	InUV->Preview.Connect(0, TexCoord); // UV0 par défaut
+	// entrée débranchée : canal du bake (étape 4.3), lerp(UV0, UV1, DropSweat_UVChannel) réglé par le composant ;
+	// un maillage sans second canal lit UV0 (alpha nul, UV1 sans effet)
+	auto* TexCoord = Node<UMaterialExpressionTextureCoordinate>(F, -2600, -160);
+	auto* TexCoord1 = Node<UMaterialExpressionTextureCoordinate>(F, -2600, -60);
+	TexCoord1->CoordinateIndex = 1;
+	auto* UVChannel = Scalar(F, TEXT("DropSweat_UVChannel"), 0.f, -2600, 40);
+	auto* UVPick = Node<UMaterialExpressionLinearInterpolate>(F, -2300, -100);
+	UVPick->A.Connect(0, TexCoord);
+	UVPick->B.Connect(0, TexCoord1);
+	UVPick->Alpha.Connect(0, UVChannel);
+	InUV->Preview.Connect(0, UVPick);
 	auto* InCoat = Input(TEXT("ClearCoat"), FunctionInput_Scalar, FVector4f(0, 0, 0, 0), 0);
 	auto* InCoatRough = Input(TEXT("ClearCoatRoughness"), FunctionInput_Scalar, FVector4f(0.1f, 0, 0, 0), 100);
 

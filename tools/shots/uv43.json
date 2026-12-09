@@ -1,0 +1,7 @@
+[
+  {"name":"43_uv_auto_live","query":"scene=glb&glb=%2Frepo%2Ftools%2Fcharacter%2Fout%2Fcharacter-uv.glb&preset=sweat&t=25.5&campos=0,0.45,0.5&anim=0"},
+  {"name":"43_uv_forced0_live","query":"scene=glb&glb=%2Frepo%2Ftools%2Fcharacter%2Fout%2Fcharacter-uv.glb&preset=sweat&t=25.5&campos=0,0.45,0.5&anim=0&uv=0"},
+  {"name":"43_uv_auto_debug","query":"scene=glb&glb=%2Frepo%2Ftools%2Fcharacter%2Fout%2Fcharacter-uv.glb&preset=sweat&t=25.5&campos=0,0.45,0.5&anim=0&wetdebug=1"},
+  {"name":"43_uv_forced0_debug","query":"scene=glb&glb=%2Frepo%2Ftools%2Fcharacter%2Fout%2Fcharacter-uv.glb&preset=sweat&t=25.5&campos=0,0.45,0.5&anim=0&uv=0&wetdebug=1"},
+  {"name":"43_uv_auto_file","query":"scene=glb&glb=%2Frepo%2Ftools%2Fcharacter%2Fout%2Fcharacter-uv.glb&preset=sweat&t=25.5&campos=0,0.45,0.5&anim=0&bake&src=file&bakeres=1024","timeout":900000}
+]

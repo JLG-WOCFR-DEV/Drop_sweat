@@ -13,6 +13,8 @@ struct DROPSWEATEDITOR_API FDropSweatMeshSample
 	TArray<FVector3f> Positions;
 	/** UV de chaque sommet (plusieurs le long des coutures) */
 	TArray<TArray<FVector2f, TInlineAllocator<2>>> UVs;
+	/** canaux d'UV de la description du maillage */
+	int32 UVChannels = 0;
 	/** identifiant du sommet dans la description du maillage */
 	TArray<int32> VertexIds;
 	/** maillage squelettique : 4 os les plus lourds de chaque sommet et leurs poids, lus dans le tampon de rendu du LOD 0

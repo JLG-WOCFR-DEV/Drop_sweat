@@ -337,6 +337,8 @@ void UDropSweatComponent::UpdateMaterials()
 		Mid->SetScalarParameterValue(TEXT("DropSweat_LoopSeconds"), Evaluator ? float(Evaluator->GetLoopSeconds()) : Asset->LoopDuration);
 		if (Meta.DryTime > 0) Mid->SetScalarParameterValue(TEXT("DropSweat_DryTime"), float(Meta.DryTime));
 		if (Meta.MetersPerUV > 0) Mid->SetScalarParameterValue(TEXT("DropSweat_MetersPerUV"), float(Meta.MetersPerUV));
+		// canal d'UV de la carte (étape 4.3) : lu par l'entrée UV de MF_DropSweat_Wetness laissée débranchée
+		Mid->SetScalarParameterValue(TEXT("DropSweat_UVChannel"), float(Meta.UVChannel));
 		Mid->SetScalarParameterValue(TEXT("DropSweat_Intensity"), Intensity);
 		Mid->SetScalarParameterValue(TEXT("DropSweat_Dryness"), Dryness);
 		// niveaux de détail : micro-condensation au seul niveau 0, humidité moyenne imposée au niveau 2 ; ailleurs, la

@@ -265,6 +265,8 @@ bool FDropSweatFile::ParseMeta(const FString& Json, FDropSweatMeta& Out, FString
 	Out.KeyRate = Num(Root, TEXT("keyRate"), 0);
 	Out.WetMean = Num(Root, TEXT("wetMean"), 0);
 	Out.MetersPerUV = Num(Root, TEXT("metersPerUV"), 0);
+	Out.UVChannel = int32(Num(Root, TEXT("uvChannel"), 0));
+	if (Out.UVChannel != 0 && Out.UVChannel != 1) return Fail(OutError, FString::Printf(TEXT("META : uvChannel %d (0 ou 1 attendu)"), Out.UVChannel));
 
 	const TSharedPtr<FJsonObject> Loop = Obj(Root, TEXT("loop"));
 	if (Loop.IsValid()) Loop->TryGetStringField(TEXT("kind"), Out.LoopKind);

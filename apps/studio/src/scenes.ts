@@ -10,6 +10,8 @@ export interface TestScene {
   /** géométrie non indexée avec UV atlas sans chevauchement */
   geometry: THREE.BufferGeometry;
   metersPerUV: number;
+  /** canal d'UV de la carte de traînées (étape 4.3) ; absent : 0 */
+  uvChannel?: 0 | 1;
   material: 'paint' | 'skin' | 'stone' | 'metal';
   /** rotation de l'objet dans le monde (la gravité est convertie en repère objet) */
   rotation: THREE.Euler;
@@ -169,3 +171,6 @@ export function supportMaterial(kind: TestScene['material']): THREE.MeshPhysical
   m.colorNode = mix(base, tint, maskOverlay.mul(0.6));
   return m;
 }
+
+/** nom three de l'attribut d'UV de la carte de traînées */
+export const uvAttrOf = (ts: TestScene): 'uv' | 'uv1' => (ts.uvChannel ? 'uv1' : 'uv');

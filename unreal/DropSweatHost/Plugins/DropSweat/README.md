@@ -71,6 +71,22 @@ non selon l'axe du corps au repos. L'animation de l'hôte doit montrer, à chaqu
   l'instant du clip à montrer pour le temps de boucle courant.
 - Un asset sans `pose` n'est pas concerné : son temps avance de `DeltaTime × TimeScale`.
 
+## Support sans UV propres (étape 4.3)
+
+La carte d'humidité et le masque demandent un atlas sans chevauchement. Quand les UV de texture ne conviennent pas
+(symétrie repliée, motif répété), le Studio écrit un atlas dédié dans le second canal et le fichier porte
+`META.uvChannel = 1`, exposé par `UDropSweatAsset::UVChannel`.
+- Importer le glb exporté par le Studio (**Exporter le glb**), pas le modèle d'origine : il porte l'atlas dans
+  `TEXCOORD_1` et ses sommets sont dédoublés aux coutures. Interchange garde les deux canaux.
+- Maillage statique : si la génération des UV de lightmap est active, vérifier qu'elle n'écrit pas dans le canal 1.
+  L'atlas, sans chevauchement et avec une marge de 4 texels, peut lui-même servir de lightmap.
+- La liaison lit les UV du canal du bake pour départager les symétries ; un maillage sans ce canal est refusé avec
+  un message explicite.
+- `MF_DropSweat_Wetness` dont l'entrée `UV` reste vide lit le bon canal (`DropSweat_UVChannel`). Une entrée `UV`
+  branchée doit l'être sur `TexCoord[1]`.
+- Démonstration : `SK_CharacterUV` et `DS_CharacterSweatUV` (`build.ps1 -Shots -Scene character -UV`). Même
+  simulation que `DS_CharacterSweat` : écart moyen des captures 0,7/255.
+
 ## Démonstration
 
 `unreal/build.ps1 -Content` génère `/Game/DropSweatDemo` :
@@ -204,7 +220,9 @@ Toutes les durées sont en ms. Le budget est celui du PLAN §11.
    - `BaseColor`, `Roughness` ;
    - `Normal` : la normale **en espace tangent**, comme celle de l'entrée Normal du matériau (laisser vide pour
      une surface plane) ;
-   - `UV` : les coordonnées de texture utilisées au bake (canal 0 si l'entrée reste vide) ;
+   - `UV` : les coordonnées de texture utilisées au bake. Laissée vide, l'entrée lit le canal du bake :
+     `lerp(UV0, UV1, DropSweat_UVChannel)`, paramètre réglé par le composant depuis `UDropSweatAsset::UVChannel`
+     (étape 4.3) ;
    - `ClearCoat`, `ClearCoatRoughness` : facultatifs (0 et 0,1 par défaut).
 3. Brancher les sorties de même nom sur le matériau : `BaseColor`, `Roughness`, `Normal`.
 4. Vernis de l'eau : passer le matériau en modèle d'ombrage **Clear Coat** et brancher `ClearCoat` et
@@ -213,7 +231,7 @@ Toutes les durées sont en ms. Le budget est celui du PLAN §11.
 
 Paramètres (groupe `DropSweat`) : le composant écrit `DropSweat_WetMap`, `DropSweat_MaskMap` (masque de l'asset, ou
 défaut plein), `DropSweat_LoopTime`,
-`DropSweat_LoopSeconds`, `DropSweat_DryTime`, `DropSweat_MetersPerUV`, `DropSweat_Intensity` et
+`DropSweat_LoopSeconds`, `DropSweat_DryTime`, `DropSweat_MetersPerUV`, `DropSweat_UVChannel`, `DropSweat_Intensity` et
 `DropSweat_Dryness`. Les réglages de rendu restent dans l'instance de matériau : `DropSweat_Darken` (0,6),
 `DropSweat_Porosity` (0,5), `DropSweat_WetRoughness` (0,08), `DropSweat_FilmHeight` (1), micro-condensation
 (`DropSweat_MicroDensity`, `DropSweat_MicroRadiusMin`/`Max`, `DropSweat_MicroMask`, `DropSweat_RegrowTime` ; elle est

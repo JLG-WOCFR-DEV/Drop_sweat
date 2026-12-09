@@ -147,7 +147,7 @@ export interface DropSweatLodOptions {
 export interface DropSweatPlayerOptions {
   /** pour la hauteur de l'image (niveaux de détail) ; à défaut 1080 px */
   renderer?: { getDrawingBufferSize(target: Vector2): Vector2 };
-  /** canal d'UV de la carte d'humidité */
+  /** canal d'UV de la carte d'humidité ; défaut : celui du fichier (META.uvChannel, étape 4.3), sinon 0 */
   uvChannel?: 'uv' | 'uv1' | 0 | 1;
   quality?: DropQuality;
   maxInstances?: number;
@@ -267,7 +267,10 @@ export class DropSweatPlayer {
     else if (opts.wetness !== false && file.wetMap) {
       const { source, texture } = wetSourceFromImage(file.wetMap.data, file.wetMap.width, file.wetMap.height, meta.loopDuration);
       this.disposeWetTexture = () => texture.dispose();
-      const ch = opts.uvChannel === undefined ? (opts.wetness?.uvChannel ?? 0) : opts.uvChannel === 'uv1' || opts.uvChannel === 1 ? 1 : 0;
+      const ch = opts.uvChannel === undefined ? (opts.wetness?.uvChannel ?? meta.uvChannel ?? 0) : opts.uvChannel === 'uv1' || opts.uvChannel === 1 ? 1 : 0;
+      if (!host.geometry.getAttribute(ch ? 'uv1' : 'uv')) {
+        (opts.onWarning ?? console.warn)(`DropSweatPlayer : la carte d'humidité est bakée dans le canal d'UV ${ch} (${ch ? 'uv1' : 'uv'}), absent de l'hôte : exporter le maillage avec l'atlas du bake`);
+      }
       this.wet = applyWetness(host, source, { dryTime: params.dryTime, metersPerUV: meta.metersPerUV || undefined, ...(opts.wetness || {}), uvChannel: ch });
     } else this.wet = null;
     // masque d'émission (bloc MASK) : borne la micro-condensation aux zones qui transpirent

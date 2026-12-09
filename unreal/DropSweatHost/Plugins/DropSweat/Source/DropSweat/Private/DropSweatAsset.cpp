@@ -59,6 +59,7 @@ bool UDropSweatAsset::DecodeFileData(FString& OutError)
 	PoseClip = M.PoseClip;
 	PoseDuration = float(M.PoseDuration);
 	PoseCycles = M.PoseCycles;
+	UVChannel = M.UVChannel;
 	return true;
 }
 

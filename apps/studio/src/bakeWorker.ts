@@ -9,6 +9,8 @@ export interface BakeRequest {
   params: DropParams; wetRes: number; metersPerUV: number;
   /** support animé (étape 4.2) : matrices d'os du clip et poids par sommet source ; null = support statique */
   pose: SkinPoseData | null;
+  /** canal d'UV du maillage de rendu qui porte `uvs` (étape 4.3) */
+  uvChannel: 0 | 1;
 }
 
 self.onmessage = (e: MessageEvent<BakeRequest>) => {
@@ -16,7 +18,7 @@ self.onmessage = (e: MessageEvent<BakeRequest>) => {
   try {
     const px = buildProxy({ positions: r.positions, indices: r.indices ?? undefined, uvs: r.uvs ?? undefined, mask: r.mask ?? undefined });
     const { bytes, report } = bakeLoop(px, r.params, {
-      wetRes: r.wetRes, metersPerUV: r.metersPerUV,
+      wetRes: r.wetRes, metersPerUV: r.metersPerUV, uvChannel: r.uvChannel,
       ...(r.pose ? { pose: new SkinPose(r.pose, px) } : {}),
       onProgress: (msg) => self.postMessage({ kind: 'progress', msg }),
     });

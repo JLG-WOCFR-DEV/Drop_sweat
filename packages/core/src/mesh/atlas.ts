@@ -119,3 +119,40 @@ export function boxAtlas(positions: Float32Array, resolutionHint = 1024, padTexe
   }
   return { uvs, metersPerUV: side, charts: nCharts };
 }
+
+/** Canal d'UV dédié aux traînées (étape 4.3), sur un maillage indexé : sommets dupliqués aux coutures de l'atlas. */
+export interface AtlasChannel {
+  /** sommet de sortie → sommet source (les autres attributs se recopient par cette table) */
+  remap: Uint32Array;
+  /** triangles réindexés sur les sommets de sortie (même ordre de triangles et de coins) */
+  indices: Uint32Array;
+  /** UV de l'atlas par sommet de sortie */
+  uvs: Float32Array;
+  metersPerUV: number;
+  charts: number;
+}
+
+/**
+ * Atlas `boxAtlas` d'un maillage indexé, ramené à des UV par sommet : un sommet source qui reçoit des UV différentes
+ * selon ses triangles (couture de l'atlas) est dupliqué. Déterministe : sommets de sortie dans l'ordre de première
+ * apparition des coins. `indices` absent : maillage non indexé.
+ */
+export function atlasChannel(positions: ArrayLike<number>, indices?: ArrayLike<number>, resolutionHint = 1024, padTexels = 4): AtlasChannel {
+  const nc = indices ? indices.length : positions.length / 3;
+  const src = (c: number) => (indices ? indices[c] : c);
+  const flat = new Float32Array(nc * 3);
+  for (let c = 0; c < nc; c++) for (let k = 0; k < 3; k++) flat[c * 3 + k] = positions[src(c) * 3 + k];
+  const at = boxAtlas(flat, resolutionHint, padTexels);
+  const f32 = new Float32Array(2), u32 = new Uint32Array(f32.buffer);
+  const seen = new Map<string, number>();
+  const remap: number[] = [], uv: number[] = [];
+  const out = new Uint32Array(nc);
+  for (let c = 0; c < nc; c++) {
+    f32[0] = at.uvs[c * 2]; f32[1] = at.uvs[c * 2 + 1];
+    const key = `${src(c)}:${u32[0]}:${u32[1]}`;
+    let id = seen.get(key);
+    if (id === undefined) { id = remap.length; seen.set(key, id); remap.push(src(c)); uv.push(f32[0], f32[1]); }
+    out[c] = id;
+  }
+  return { remap: Uint32Array.from(remap), indices: out, uvs: Float32Array.from(uv), metersPerUV: at.metersPerUV, charts: at.charts };
+}

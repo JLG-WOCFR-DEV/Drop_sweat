@@ -6,7 +6,7 @@ import { DropField, DropSweatPlayer, applyWetness, parseDropSweat, wetSourceFrom
 import { decodeDsweat, parseMeta } from '@drop-sweat/format';
 import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
-import { buildScene, supportMaterial, maskOverlay, SCENES, type TestScene } from './scenes.ts';
+import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
 import { MaskPainter } from './maskPaint.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, PosedProxy, type LiveSim } from './simBridge.ts';
 import { loadGlbScene, sampleSkinPose, type GlbScene } from './glbScene.ts';
@@ -126,12 +126,12 @@ async function rebuildScene() {
   if (state.scene === 'glb') {
     const src = dropped ? dropped.data.slice(0) : state.glb;
     const name = dropped ? dropped.name : state.glb.split('/').pop()!;
-    glb = await loadGlbScene(src, name, state.clip || null);
+    glb = await loadGlbScene(src, name, state.clip || null, Q.has('uv') ? (Number(Q.get('uv')) ? 1 : 0) : null);
     ts = glb;
     poseData = sampleSkinPose(glb);
   } else ts = buildScene(state.scene, { tilt: state.tilt });
   // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
-  painter = new MaskPainter(ts.geometry, proxyFromGeometry(ts.geometry));
+  painter = new MaskPainter(ts.geometry, proxyFromGeometry(ts.geometry, ts.uvChannel ?? 0));
   const maskSpec = Q.get('mask');
   if (maskSpec) painter.procedural(maskSpec); else painter.load(maskKey());
   updateMaskInfo();
@@ -168,7 +168,7 @@ function rebuildSim() {
   const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
   wetTex = texture;
   liveWet = source;
-  if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime, metersPerUV: ts.metersPerUV });
+  if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime, metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0 });
   applyWetSource();
   wet.setMask(painter!.isFull() ? null : painter!.updateTexture(live.raster));
   wet.uniforms.dryTime.value = params.dryTime;
@@ -252,7 +252,8 @@ if (!shot) {
   const fScene = pane.addFolder({ title: 'Scène' });
   fScene.addBinding(state, 'scene', { options: Object.fromEntries([...SCENES, 'glb'].map((s) => [s, s])) }).on('change', () => rebuildScene());
   fScene.addBinding(state, 'animate', { label: 'animation (glb)' }).on('change', () => { rebuildSim(); });
-  fScene.addBinding(state, 'glbInfo', { readonly: true, multiline: true, rows: 3, label: 'glb' });
+  fScene.addBinding(state, 'glbInfo', { readonly: true, multiline: true, rows: 4, label: 'glb' });
+  fScene.addButton({ title: 'Exporter le glb (atlas de traînées)' }).on('click', () => { void downloadGlb(); });
   fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under', seam: 'seam', pole: 'pole' } }).on('change', () => setCam(state.cam));
   fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison plan' }).on('change', () => { if (state.scene === 'plane') rebuildScene(); });
   fScene.addBinding(sun.position, 'x', { min: -1, max: 1, label: 'soleil x' });
@@ -412,7 +413,8 @@ function startBake() {
   const req = {
     positions: Float32Array.from(g.getAttribute('position').array as Float32Array),
     indices: g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : null,
-    uvs: g.getAttribute('uv') ? Float32Array.from(g.getAttribute('uv').array as Float32Array) : null,
+    uvs: g.getAttribute(uvAttrOf(ts)) ? Float32Array.from(g.getAttribute(uvAttrOf(ts)).array as Float32Array) : null,
+    uvChannel: ts.uvChannel ?? 0,
     params: { ...params, gravity: objectGravity() }, wetRes: state.bakeRes, metersPerUV: ts.metersPerUV,
     mask: painter!.isFull() ? null : painter!.toSource(),
     pose: poseSrc ? poseData : null,
@@ -465,6 +467,41 @@ function downloadBake() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+/**
+ * Export du support tel que baké (étape 4.3) : géométrie dédoublée aux coutures et atlas des traînées dans son canal,
+ * squelette en pose de liaison, clips du fichier, matériau d'origine ; le champ de gouttes n'est pas exporté.
+ */
+async function exportGlb(): Promise<ArrayBuffer | null> {
+  if (!glb) return null;
+  const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
+  const mesh = glb.mesh, mat = mesh.material, sk = mesh as THREE.SkinnedMesh;
+  if (field) mesh.remove(field);
+  mesh.material = glb.sourceMaterial;
+  // affichage du masque peint : attribut propre au Studio, pas exporté
+  const dsMask = mesh.geometry.getAttribute('dsMask');
+  if (dsMask) mesh.geometry.deleteAttribute('dsMask');
+  if (sk.isSkinnedMesh) sk.skeleton.pose();
+  glb.root.updateMatrixWorld(true);
+  try {
+    const out = await new GLTFExporter().parseAsync(glb.root, { binary: true, animations: glb.clip ? [glb.clip] : [] });
+    return out as ArrayBuffer;
+  } finally {
+    mesh.material = mat;
+    if (dsMask) mesh.geometry.setAttribute('dsMask', dsMask);
+    if (field) mesh.add(field);
+    applyDisplayPose();
+  }
+}
+async function downloadGlb() {
+  const bytes = await exportGlb();
+  if (!bytes || !glb) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));
+  a.download = glb.file.replace(/\.glb$/i, '') + (glb.generatedUV ? '-uv' : '') + '.glb';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+(window as any).__exportGlb = async () => { const b = await exportGlb(); return b ? Array.from(new Uint8Array(b)) : null; };
 if (Q.has('bake')) startBake();
 
 // ---------------------------------------------------------------- boucle
@@ -522,7 +559,7 @@ fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${eval
   renderer.render(scene, camera);
   if (++frames >= 3 && bakeDone && !(window as any).__ready) {
     const sim = live!.sim;
-    (window as any).__info = { clip: poseSrc ? { name: poseSrc.name, t: +clipTimeAt(sim.tick).toFixed(3) } : null, mask: painter && !painter.isFull() ? +painter.coverage().toFixed(3) : null, backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
+    (window as any).__info = { uv: glb ? { channel: ts.uvChannel ?? 0, generated: glb.generatedUV, uv0: glb.uvAudit.ok ? 'ok' : glb.uvAudit.reasons.join(', ') } : null, clip: poseSrc ? { name: poseSrc.name, t: +clipTimeAt(sim.tick).toFixed(3) } : null, mask: painter && !painter.isFull() ? +painter.coverage().toFixed(3) : null, backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
     (window as any).__ready = true;
   }
   pane?.refresh();

@@ -150,13 +150,18 @@ void ADropSweatShotMode::StartPlay()
 	// de la lecture avant la capture animée (mesure d'alignement sur plusieurs balancements)
 	bPosed = bCharacter && !bMasked && FParse::Param(FCommandLine::Get(), TEXT("DropSweatPosed"));
 	if (bPosed) Prefix += TEXT("-posed");
+	// -DropSweatUV : variante aux UV de texture repliées (étape 4.3), carte des traînées dans le second canal
+	const bool bUVVariant = bCharacter && !bMasked && !bPosed && FParse::Param(FCommandLine::Get(), TEXT("DropSweatUV"));
+	if (bUVVariant) Prefix += TEXT("-uv");
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatAnimSeconds="), AnimSeconds);
-	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bPosed ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterAnim.DSB_CharacterAnim")
+	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bUVVariant ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterUV.DSB_CharacterUV")
+		: bPosed ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterAnim.DSB_CharacterAnim")
 		: bMasked ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterMask.DSB_CharacterMask")
 		: bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
 		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
-	UAnimSequence* Anim = bCharacter ? LoadObject<UAnimSequence>(nullptr, TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim")) : nullptr;
+	UAnimSequence* Anim = bCharacter ? LoadObject<UAnimSequence>(nullptr, bUVVariant ? TEXT("/Game/DropSweatDemo/Character/SK_CharacterUV_Anim.SK_CharacterUV_Anim")
+		: TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim")) : nullptr;
 	if (!Binding || !MeshObject || !Binding->Asset || (bCharacter ? (!Anim || !Cast<USkeletalMesh>(MeshObject)) : !Cast<UStaticMesh>(MeshObject)))
 	{
 		UE_LOG(LogDropSweatShot, Error, TEXT("contenu absent : lancer « unreal/build.ps1 -Content »"));

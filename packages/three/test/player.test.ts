@@ -16,6 +16,8 @@ function hostGeometry(): BufferGeometry {
   const g = new BufferGeometry();
   g.setAttribute('position', new BufferAttribute(Float32Array.from(f.positions), 3));
   g.setIndex(new BufferAttribute(Uint32Array.from(f.indices), 1));
+  // canal d'UV de la carte (valeurs sans objet ici : le lecteur vérifie seulement sa présence)
+  g.setAttribute('uv', new BufferAttribute(new Float32Array((f.positions.length / 3) * 2), 2));
   return g;
 }
 const internals = (p: DropSweatPlayer) => (p as unknown as { buf: { id: Uint32Array; kind: Uint8Array; time: Float64Array } }).buf;
@@ -108,6 +110,21 @@ describe('DropSweatPlayer', () => {
     // 0,3 s de fondu : 1/36 du rayon au premier ou au dernier tick (à l'interpolation près)
     expect(worst).toBeGreaterThan(0);
     expect(worst).toBeLessThan(0.04);
+  });
+
+  it("canal d'UV de la carte (META.uvChannel) : défaut du fichier, hôte sans ce canal signalé", () => {
+    const uv1Asset = { ...asset, meta: { ...asset.meta, uvChannel: 1 as const } };
+    const warnings: string[] = [];
+    const bare = new DropSweatPlayer(uv1Asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { lod: { force: 0 }, onWarning: (w) => warnings.push(w) });
+    expect(warnings.some((w) => /canal d'UV 1/.test(w))).toBe(true);
+    bare.dispose();
+    // hôte exporté avec l'atlas du bake dans uv1 : aucun avertissement ; option explicite prioritaire sur le fichier
+    const g = hostGeometry();
+    g.setAttribute('uv1', new BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
+    warnings.length = 0;
+    new DropSweatPlayer(uv1Asset, new Mesh(g, new MeshStandardMaterial()), { lod: { force: 0 }, onWarning: (w) => warnings.push(w) }).dispose();
+    new DropSweatPlayer(uv1Asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { lod: { force: 0 }, uvChannel: 'uv', onWarning: (w) => warnings.push(w) }).dispose();
+    expect(warnings).toEqual([]);
   });
 
   it("support animé (META.pose) : instant du clip et suivi de l'horloge d'animation", () => {

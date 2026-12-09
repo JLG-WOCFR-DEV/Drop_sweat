@@ -52,6 +52,7 @@ Objet JSON. Champs :
 | `maskMean` | nombre, optionnel | part de la surface qui émet (moyenne du masque pondérée par l'aire), présent si et seulement si le bloc `MASK` l'est |
 | `pose` | objet, optionnel | support animé pendant le bake (étape 4.2) : `{ "clip": nom, "duration": s, "cycles": n }`, voir ci-dessous ; absent pour un support immobile |
 | `metersPerUV` | nombre | mètres par unité d'UV de la carte (densité de texels = largeur / `metersPerUV`) |
+| `uvChannel` | 0 ou 1, optionnel | canal d'UV du maillage de rendu qui porte `PXUV` et la carte `WETM` (étape 4.3) : 1 quand les UV de texture ne conviennent pas (superposées, hors de [0, 1]) et qu'un atlas dédié a été écrit dans le second canal ; absent : 0 |
 | `params` | objet | paramètres complets du solveur (`DropParams`, unités du schéma `params.ts`) |
 | `units` | objet | rappel : `{ "length": "m", "radius": "um", "time": "tick" }` |
 

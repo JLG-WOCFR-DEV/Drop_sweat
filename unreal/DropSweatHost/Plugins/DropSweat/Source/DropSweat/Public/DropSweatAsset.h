@@ -72,6 +72,11 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
 	int32 PoseCycles = 0;
 
+	/** canal d'UV du maillage qui porte la carte d'humidité et le masque (étape 4.3) : 1 quand les UV de texture ne
+	 *  convenaient pas et qu'un atlas dédié a été écrit dans le second canal ; le composant règle DropSweat_UVChannel */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 UVChannel = 0;
+
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(VisibleAnywhere, Instanced, Category = "ImportSettings")
 	TObjectPtr<UAssetImportData> AssetImportData;

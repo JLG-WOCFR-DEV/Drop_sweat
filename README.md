@@ -26,11 +26,19 @@ Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can
 fichier baké au même instant que le live, via `DropSweatPlayer`), `mask=y+` (masque d'émission procédural pour les
 captures : rampe le long d'un axe `x`, `y` ou `z`, sens `+` ou `-`), `showmask` (affiche le masque), `glb=<url>` (fichier
 de la scène `glb` ; défaut `/repo/tools/character/out/character.glb`, le serveur de développement sert le dépôt sous
-`/repo/`), `clip=<nom>` (clip joué, défaut le premier), `anim=0` (support au repos), `campos=x,y,z` (caméra libre).
+`/repo/`), `clip=<nom>` (clip joué, défaut le premier), `anim=0` (support au repos), `uv=0|1` (canal d'UV de la carte
+imposé, sans contrôle), `campos=x,y,z` (caméra libre).
 
 Scène `glb` : choisir `glb`, ou glisser-déposer un fichier `.glb` sur la page.
 - Le support est le premier maillage skinné du fichier, sinon le plus grand. Il doit être en mètres : une échelle de
-  nœud différente de 1 est signalée. Sans UV, un atlas est généré.
+  nœud différente de 1 est signalée.
+- UV (étape 4.3) : la carte des traînées demande un atlas sans chevauchement, dans [0, 1]. Les UV de texture (canal 0)
+  sont contrôlées (`auditUVs`) : UV superposées (symétrie repliée), hors de [0, 1] (motif répété, UDIM), triangles
+  sans aire UV. Si elles conviennent, elles servent ; sinon le second canal, s'il convient ; sinon un atlas par
+  projection de boîte (`atlasChannel`) est écrit dans le second canal (le premier s'il n'y a pas d'UV), les sommets
+  dédoublés aux coutures de l'atlas. Le panneau **Scène** dit lequel et pourquoi. Le fichier porte `META.uvChannel`.
+  - **Exporter le glb (atlas de traînées)** : le support tel que baké (géométrie dédoublée, atlas dans son canal, peau,
+    clip, matériau d'origine), à utiliser dans le moteur avec le `.dsweat`. Les UV de texture restent dans le canal 0.
 - Support animé (étape 4.2) : le premier clip est joué pendant le live et pendant le bake.
   - Avant chaque tick, la pose du clip, issue du skinning linéaire des sommets du proxy, est appliquée au solveur
     (`setPose`).
@@ -54,6 +62,16 @@ Support animé pendant le bake (étape 4.2) :
   bake au repos et pour le bake animé. `pnpm character --align` refait cette mesure seule.
 - En code : `bakeLoop(px, params, { pose: new SkinPose(data, px) })`, avec les matrices d'os du clip en repère objet ;
   toute source qui implémente `PoseSource` convient.
+
+Supports sans UV propres (étape 4.3) :
+- `pnpm character --uv` écrit `character-uv.glb` (UV de texture repliées par symétrie, atlas dédié dans
+  `TEXCOORD_1`) et bake `character-sweat-uv.dsweat` dessus ; il vérifie que pistes, clés et arcs sont identiques au
+  bake au repos.
+- `pnpm uv:eval [fichiers.glb]` compare, sur des modèles, les UV d'origine, `boxAtlas` et `unwrapUVs` de three
+  (chevauchement, débordement, couverture, dispersion de densité, coutures, temps).
+- En code : `auditUVs(buildProxy({ positions, indices, uvs }))` donne le verdict et ses raisons ;
+  `atlasChannel(positions, indices)` donne l'atlas et la table de dédoublement des sommets (`remap`).
+- Lecteur : `uvChannel` vaut par défaut celui du fichier ; l'hôte qui n'a pas ce canal est signalé (`onWarning`).
 
 Lecteur Three.js :
 

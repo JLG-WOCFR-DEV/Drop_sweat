@@ -31,6 +31,8 @@ export interface BakeOptions {
   onProgress?: (msg: string) => void;
   /** support animé (étape 4.2) : pose lue avant chaque tick, clip calé sur la période de forçage (voir pose.ts) */
   pose?: PoseSource;
+  /** canal d'UV du maillage de rendu qui porte les UV du proxy (étape 4.3 : 1 = atlas dédié aux traînées) */
+  uvChannel?: 0 | 1;
 }
 
 export interface BakeReport {
@@ -442,6 +444,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     ...(mask ? { maskMean: mask.mean } : {}),
     ...(pose ? { pose: { clip: pose.name, duration: pose.duration, cycles: timing!.cycles } } : {}),
     metersPerUV: opts.metersPerUV ?? 0,
+    ...(opts.uvChannel ? { uvChannel: opts.uvChannel } : {}),
     params: p,
     units: { length: 'm', radius: 'um', time: 'tick' },
   };

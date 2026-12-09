@@ -1350,3 +1350,143 @@ gravité projetée sur la surface, tous les 0,1 s de la boucle.
   chargée seule, n'a pas d'effet sur les images, et la ressource n'est pas identifiée (probablement l'icône).
 - L'avertissement `T_DropSweat_Dry … contains no miplevels` réapparaît à la régénération du contenu, comme à l'étape
   4.1.
+
+## 2026-12-09 — Étape 4.3 (supports sans UV propres)
+
+### Contrôle des UV
+
+- `packages/bake/src/uvAudit.ts`, `auditUVs(px)`. La carte des traînées demande un atlas où chaque texel ne désigne
+  qu'un point de la surface. Mesures :
+  - chevauchement : part des texels couverts revendiqués par plus d'un triangle (rastérisation 512², même parcours que
+    `forEachUVTexel`) ;
+  - part des triangles dont un coin sort de [0, 1] ;
+  - part de l'aire 3D sans aire UV ;
+  - couverture, dispersion de densité (centiles 95/5 de √(aire UV / aire 3D), pondérés par l'aire), coutures (part
+    des arêtes intérieures dont les deux côtés n'ont pas les mêmes UV).
+- Verdict : refus au-delà de 1 % de texels superposés, 0,1 % de triangles hors de [0, 1] ou 1 % d'aire sans UV, avec
+  les raisons en clair. Les UV propres donnent 0,03 à 0,3 % de chevauchement apparent : texels posés exactement sur
+  une arête partagée, comptés deux fois.
+
+### Évaluation de `unwrapUVs` (three r187, `examples/jsm/utils/unwrapUVs.js`)
+
+`pnpm uv:eval` (`tools/uv/eval.ts`, lecteur GLB minimal `tools/uv/glb.ts`). Le plus grand maillage de chaque fichier,
+atlas 1024, marge 4 texels. Têtes de `kerguehennec_library/carra_bust/assets` copiées dans `test-meshes/` (ignoré par
+git).
+
+| Modèle, méthode | Chevauchement | Couverture | Densité p95/p5 | Coutures | Temps |
+| --- | --- | --- | --- | --- | --- |
+| personnage (5 088 tris), UV0 | 0,11 % | 76,5 % | 1,42 | 1,9 % | — |
+| personnage, `boxAtlas` | 0,03 % | 67,5 % | 1,16 | 3,6 % | 16 ms |
+| personnage, `unwrapUVs` lightmap | 0,05 % | 35,3 % | 1,09 | 9,4 % | 70 ms |
+| personnage, `unwrapUVs` normal (LSCM) | 0,07 % | 56,9 % | 1,13 | 5,5 % | 173 ms |
+| LeePerrySmith (17 684 tris), UV0 | 0,08 % | 91,6 % | 7,60 | 1,4 % | — |
+| LeePerrySmith, `boxAtlas` | 0,31 % | 38,0 % | 1,20 | 13,0 % | 48 ms |
+| LeePerrySmith, `unwrapUVs` lightmap | 0,05 % | 32,2 % | 1,08 | 23,2 % | 168 ms |
+| LeePerrySmith, `unwrapUVs` normal | 0,05 % | 38,1 % | 1,24 | 14,6 % | 803 ms |
+| vitruvian_head (17 548 tris), UV0 | — | 0 % (100 % hors de [0, 1]) | 1,81 | 5,6 % | — |
+| vitruvian_head, UV1 d'origine | 0,06 % | 66,8 % | 1,81 | 5,6 % | — |
+| vitruvian_head, `boxAtlas` | 0,06 % | 34,6 % | 1,19 | 16,2 % | 51 ms |
+| vitruvian_head, `unwrapUVs` normal | 0,04 % | 32,5 % | 1,09 | 15,9 % | 540 ms |
+
+- Variantes dégradées des UV0 : repliées par symétrie, chevauchement de 62 à 100 % ; répétées ×3, 86 à 95 % hors de
+  [0, 1]. Les deux sont refusées. Le vitruvian, dont les UV0 sortent toutes de [0, 1] (UDIM), est un cas réel : son
+  UV1 est retenu.
+- `houdon_washington.glb` est compressé en Draco : non lu, message explicite. Le Studio n'a pas de `DRACOLoader`
+  non plus.
+- **Décision : `boxAtlas` (core) reste le dépliage automatique.** `unwrapUVs` en mode normal ne fait pas mieux sur
+  ces modèles : couverture égale ou moindre, autant de coutures, 3 à 15 fois plus lent. Il dépend de three, alors que
+  le bake en ligne de commande (étape 4.4) et un portage Rust (4.6) n'en veulent pas. Le mode lightmap coupe deux fois
+  plus de coutures.
+- Ni l'un ni l'autre n'évite de toucher au maillage : un atlas propre a des coutures, donc des sommets dédoublés.
+
+### Atlas dans un second canal
+
+- `atlasChannel(positions, indices)` (core) : l'atlas `boxAtlas` du maillage, ramené à des UV par sommet. Un sommet
+  source qui reçoit des UV différentes selon ses triangles est dédoublé ; `remap` donne le sommet source de chaque
+  sommet de sortie, et les autres attributs se recopient par cette table. Ordre des triangles et des coins conservé,
+  résultat déterministe.
+- Le proxy soude par position : le dédoublement ne change ni la géométrie soudée ni la simulation. Sur le personnage,
+  pistes, clés et arcs du bake sur le maillage dédoublé sont **identiques octet pour octet** au bake au repos. Seuls
+  la numérotation des sommets soudés, `PXUV` et la carte diffèrent ; l'empreinte de `META.mesh` est la même.
+- `META.uvChannel` (0 ou 1), écrit seulement s'il vaut 1 : les fichiers existants sont inchangés. `bakeLoop` le prend
+  dans ses options. Le canal porte `PXUV`, `WETM` et `MASK`.
+
+### Studio
+
+- `chooseUVChannel` (scène `glb`) :
+  - UV0 si elles sont propres ;
+  - sinon UV1, s'il existe et convient ;
+  - sinon atlas généré dans UV1, ou dans UV0 s'il n'y a pas d'UV : glTF numérote `TEXCOORD_n` sans trou. Tous les
+    attributs suivent le dédoublement, cibles de morphing et attributs entrelacés compris.
+  - La raison est affichée dans le panneau **Scène**.
+  - `?uv=0|1` impose un canal sans contrôle.
+- Le proxy du live et du masque, la carte live, le bake (`uvChannel` transmis au worker) et le matériau suivent le
+  canal choisi.
+- **Exporter le glb (atlas de traînées)** : `GLTFExporter` (r187 : `uv1` → `TEXCOORD_1`, peau, clips, vérifiés dans
+  les sources). Le squelette est exporté en pose de liaison, avec le matériau d'origine, sans le champ de gouttes ni
+  l'attribut d'affichage du masque.
+- Lecteur : `uvChannel` vaut par défaut `META.uvChannel` ; l'hôte qui n'a pas ce canal est signalé.
+
+### Unreal
+
+- `FDropSweatMeta.UVChannel` (refus hors de 0 et 1) et `UDropSweatAsset::UVChannel`.
+- Liaison :
+  - les UV du canal du bake départagent les symétries ;
+  - un maillage sans ce canal est refusé : « la carte d'humidité est bakée dans le canal d'UV 1, absent du maillage
+    (1 canal(aux)) : importer le glb exporté avec l'atlas du bake ».
+- `MF_DropSweat_Wetness` : l'entrée `UV` laissée vide vaut `lerp(TexCoord0, TexCoord1, DropSweat_UVChannel)`. Le
+  composant règle le paramètre depuis l'asset. Sur un maillage à un seul canal, alpha nul : UV0.
+- Commandlet : `character-uv.glb` est importé en `SK_CharacterUV` ; Interchange garde les deux canaux
+  (`FSkeletalMeshLODModel::NumTexCoords` = 2). `DS_CharacterSweatUV` est lié en `DSB_CharacterUV`.
+- `build.ps1 -Shots -Scene character -UV` (`-DropSweatUV`) ; sorties dans `tools/shots/out/ue43`.
+
+### Personnage de démonstration
+
+`pnpm character --uv` :
+- `character-uv.glb` : UV0 repliées (la moitié x < 0 reprend en miroir les UV de la moitié x > 0), refusées avec
+  100 % de texels superposés ;
+- atlas de 6 cartes dans `TEXCOORD_1` : 2 693 → 2 971 sommets, chevauchement 0,03 %, couverture 67,5 % ;
+- `character-sweat-uv.dsweat` : 80,8 s de bake, mêmes pistes que le bake au repos.
+
+### Tests
+
+- **Web**, 56 tests verts. `uvAudit.test.ts` :
+  - UV propres acceptées, UV repliées, répétées et absentes refusées ;
+  - coutures d'une sphère UV ;
+  - `atlasChannel` : UV par sommet égales à celles de `boxAtlas` par coin, dédoublement borné, proxy de même
+    empreinte, déterminisme.
+- `player.test.ts` : canal par défaut du fichier, avertissement si l'hôte n'a pas `uv1`, option explicite prioritaire.
+- `tools/shots/uv-check.mjs` (Studio, Playwright), vert :
+  - glb aux seules UV0 repliées → canal 1 généré ;
+  - export → `TEXCOORD_0`, `TEXCOORD_1`, `JOINTS_0`, `WEIGHTS_0`, une peau, un clip, aucun attribut propre au
+    Studio ;
+  - export relu → canal 1 pris tel quel, rien de régénéré ;
+  - `character.glb` → canal 0.
+- **Unreal**, 15 tests verts. `DropSweat.UV.Channel` :
+  - canal de l'asset ;
+  - deux canaux importés ;
+  - liaison au canal 1 avec un écart d'UV de 0 au bake ; le canal 0 replié en aurait 0,277 ;
+  - refus sur `SK_Character` ;
+  - paramètre du matériau.
+
+### Captures regardées
+
+- **Studio** (`tools/shots/uv43.json`, `tools/shots/out/s43`), vue de face du tronc, à 25,5 s :
+  - **UV0 imposé** (`?uv=0`, vue de débogage de la carte) : les traînées sont recopiées en miroir de part et d'autre
+    de x = 0, en motif de Rorschach, et ne passent plus sous les gouttes ;
+  - **atlas automatique** : traînées naturelles sous les gouttes, sans couture visible aux bords de cartes ;
+  - fichier baké dans le Studio et rejoué : traînées lues dans UV1, aspect des captures fichier de l'étape 4.2.
+- **Unreal** : `ue-char-uv-a`/`-b` contre `ue36/ue-char-a`/`-b`, même simulation lue dans des canaux différents.
+  - Les traînées sont aux mêmes endroits.
+  - Écart moyen 0,69/255 et 0,67/255 sur le support, 99ᵉ centile 5/255. Il vient de la densité de texels, qui
+    diffère d'un atlas à l'autre.
+- Non-régression : `pnpm shots:paint` vert.
+
+### Écarts au PLAN
+
+- **Repli sur une humidité par sommet : non fait.** L'atlas par boîte ne peut pas échouer : il donne toujours un atlas
+  sans chevauchement. Le repli n'aurait servi qu'à un maillage qu'on ne peut pas réexporter, mais des couleurs de
+  sommet modifient aussi le maillage. La qualité, de plus, serait bornée par l'espacement des sommets, du centimètre
+  contre des traînées millimétriques.
+- Le prix à payer est donc de réexporter le maillage avec l'atlas, dont le Studio se charge. La documentation du
+  plugin le dit, et la liaison refuse un maillage sans le canal.

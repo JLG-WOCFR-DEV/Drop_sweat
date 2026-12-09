@@ -1,18 +1,22 @@
 // Personnage squelettique de démonstration (jalon 3.6) : tronc en gélule (rayon 12 cm, hauteur 74 cm), trois os
 // (racine, dos, poitrine) et un balancement de 2 s. Écrit tools/character/out/character.glb (maillage skinné et
 // animation) et character-sweat.dsweat (preset sweat baké sur la pose de repos), à partir des mêmes sommets.
-// Usage : pnpm character [--mask | --anim | --align]   (quelques minutes)
+// Usage : pnpm character [--mask | --anim | --align | --uv]   (quelques minutes)
 // --mask : bake seulement la variante masquée character-sweat-mask.dsweat (étape 4.1) : seul le haut du tronc
 // transpire (masque peint par sommet, rampe de 4 cm autour de y = 0,42 m), bloc MASK écrit.
 // --anim : bake seulement la variante animée character-sweat-anim.dsweat (étape 4.2) : le balancement est joué
 // pendant la simulation (SkinPose), puis mesure l'alignement des gouttes sur la gravité (comme --align).
 // --align : mesure seule, sur les fichiers existants : angle entre la direction des gouttes qui glissent et la
 // gravité projetée sur la surface, le personnage joué en balancement, pour le bake au repos et le bake animé.
+// --uv : variante aux UV de texture repliées par symétrie (étape 4.3) : character-uv.glb, où la moitié x < 0 du
+// tronc reprend les UV de la moitié x > 0 (cas courant d'un personnage de jeu), le contrôle des UV les refuse, un
+// atlas dédié est écrit dans TEXCOORD_1 (sommets dédoublés aux coutures) et character-sweat-uv.dsweat est baké
+// dessus (META.uvChannel = 1). Vérifie que la simulation est identique au bake au repos (pistes, clés, arcs).
 import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildProxy, PRESETS, TICK_RATE } from '../../packages/core/src/index.ts';
-import { bakeLoop, SkinPose, poseTimeAt, type SkinPoseData } from '../../packages/bake/src/index.ts';
+import { buildProxy, atlasChannel, PRESETS, TICK_RATE } from '../../packages/core/src/index.ts';
+import { bakeLoop, SkinPose, poseTimeAt, auditUVs, type SkinPoseData } from '../../packages/bake/src/index.ts';
 import { decodeDsweat, parseMeta, TrackEvaluator, ProxySampler, createInstanceBuffers } from '../../packages/format/src/index.ts';
 
 const out = join(dirname(fileURLToPath(import.meta.url)), 'out');
@@ -137,7 +141,10 @@ function swayPose(): SkinPoseData {
 }
 
 // ------------------------------------------------------------------------------------------------------- GLB
-function writeGlb(): Uint8Array {
+interface MeshData { positions: Float32Array; normals: Float32Array; uvs: Float32Array; uv1?: Float32Array; joints: Uint8Array; weights: Float32Array; indices: Uint32Array }
+function writeGlb(m: MeshData): Uint8Array {
+  const { positions, normals, uvs, joints, weights, indices } = m;
+  const nv = positions.length / 3;
   const views: { data: Uint8Array; target?: number }[] = [
     { data: new Uint8Array(positions.buffer), target: 34962 },
     { data: new Uint8Array(normals.buffer), target: 34962 },
@@ -149,6 +156,7 @@ function writeGlb(): Uint8Array {
     { data: new Uint8Array(times.buffer) },
     { data: new Uint8Array(rotSpine.buffer) },
     { data: new Uint8Array(rotChest.buffer) },
+    ...(m.uv1 ? [{ data: new Uint8Array(m.uv1.buffer), target: 34962 }] : []),
   ];
   let off = 0;
   const bufferViews = views.map((v) => {
@@ -174,7 +182,7 @@ function writeGlb(): Uint8Array {
       { name: 'chest', translation: [0, JOINT_Y[2] - JOINT_Y[1], 0] },
     ],
     skins: [{ name: 'character', joints: [1, 2, 3], inverseBindMatrices: 6, skeleton: 1 }],
-    meshes: [{ name: 'character', primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2, JOINTS_0: 3, WEIGHTS_0: 4 }, indices: 5, material: 0 }] }],
+    meshes: [{ name: 'character', primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2, ...(m.uv1 ? { TEXCOORD_1: 10 } : {}), JOINTS_0: 3, WEIGHTS_0: 4 }, indices: 5, material: 0 }] }],
     materials: [{ name: 'skin', pbrMetallicRoughness: { baseColorFactor: [skin.r, skin.g, skin.b, 1], metallicFactor: 0, roughnessFactor: 0.5 } }],
     animations: [{
       name: 'sway',
@@ -192,6 +200,7 @@ function writeGlb(): Uint8Array {
       { bufferView: 7, componentType: 5126, count: KEYS, type: 'SCALAR', min: [0], max: [PERIOD] },
       { bufferView: 8, componentType: 5126, count: KEYS, type: 'VEC4' },
       { bufferView: 9, componentType: 5126, count: KEYS, type: 'VEC4' },
+      ...(m.uv1 ? [{ bufferView: 10, componentType: 5126, count: nv, type: 'VEC2' }] : []),
     ],
     bufferViews, buffers: [{ byteLength: bin.byteLength }],
   };
@@ -206,9 +215,37 @@ function writeGlb(): Uint8Array {
   dv.setUint32(o, bin.length, true); dv.setUint32(o + 4, 0x004e4942, true); glb.set(bin, o + 8);
   return glb;
 }
-const glb = writeGlb();
+const glb = writeGlb({ positions, normals, uvs, joints, weights, indices });
 writeFileSync(join(out, 'character.glb'), glb);
 console.log(`character.glb : ${nv} sommets, ${indices.length / 3} triangles, ${(glb.length / 1024).toFixed(0)} Ko`);
+
+// --------------------------------------------------------------------------- UV repliées et atlas dédié (4.3)
+const uvVariant = process.argv.includes('--uv');
+let uvMesh: { positions: Float32Array; indices: Uint32Array; uv1: Float32Array; metersPerUV: number } | null = null;
+{
+  // u = angle × R : la moitié x < 0 (angle ∈ [π, 2π]) reprend en miroir les UV de la moitié x > 0
+  const uMid = Math.PI * R * UV_SCALE;
+  const folded = uvs.map((x, i) => (i % 2 === 0 ? uMid - Math.abs(x - uMid) : x));
+  const at = atlasChannel(positions, indices, 1024);
+  const pick = <T extends Float32Array | Uint8Array>(a: T, n: number): T => {
+    const o = new (a.constructor as new (k: number) => T)(at.remap.length * n);
+    for (let v = 0; v < at.remap.length; v++) for (let k = 0; k < n; k++) o[v * n + k] = a[at.remap[v] * n + k];
+    return o;
+  };
+  const m: MeshData = {
+    positions: pick(positions, 3), normals: pick(normals, 3), uvs: pick(folded, 2), uv1: at.uvs,
+    joints: pick(joints, 4), weights: pick(weights, 4), indices: at.indices,
+  };
+  const g = writeGlb(m);
+  writeFileSync(join(out, 'character-uv.glb'), g);
+  uvMesh = { positions: m.positions, indices: m.indices, uv1: at.uvs, metersPerUV: at.metersPerUV };
+  if (uvVariant) {
+    const show = (name: string, a: ReturnType<typeof auditUVs>) => console.log(`  ${name} : ${a.ok ? 'utilisables' : `refusées (${a.reasons.join(', ')})`}, chevauchement ${(a.overlap * 100).toFixed(2)} %, couverture ${(a.coverage * 100).toFixed(1)} %, coutures ${(a.seams * 100).toFixed(2)} %`);
+    console.log(`character-uv.glb : ${at.remap.length} sommets (${nv} avant dédoublement), ${at.charts} cartes, ${(g.length / 1024).toFixed(0)} Ko`);
+    show('UV0 repliées', auditUVs(buildProxy({ positions, indices, uvs: folded })));
+    show('UV1 (atlas)', auditUVs(buildProxy({ positions: m.positions, indices: m.indices, uvs: at.uvs })));
+  }
+}
 
 // ------------------------------------------------------------------------------------------------------- bake
 const masked = process.argv.includes('--mask');
@@ -216,15 +253,34 @@ const animated = process.argv.includes('--anim');
 const alignOnly = process.argv.includes('--align');
 const mask = new Float32Array(positions.length / 3);
 for (let v = 0; v < mask.length; v++) mask[v] = Math.min(1, Math.max(0, 0.5 + (positions[v * 3 + 1] - 0.42) / 0.04));
-const px = buildProxy({ positions, indices, uvs, ...(masked ? { mask } : {}) });
+const px = uvVariant
+  ? buildProxy({ positions: uvMesh!.positions, indices: uvMesh!.indices, uvs: uvMesh!.uv1 })
+  : buildProxy({ positions, indices, uvs, ...(masked ? { mask } : {}) });
 // budget de démonstration : le preset sature la capacité de la simulation (8 192 gouttes simultanées, fichier de
 // 39 Mo) ; ici 3 000 gouttes au plus et 4 000 sites/m² (15 000 dans le preset)
 const params = { ...PRESETS.sweat, siteDensity: 4000, maxDrops: 3000, seed: 1, gravity: [0, -9.81, 0] as [number, number, number] };
 if (!alignOnly) {
-  const { bytes, report } = bakeLoop(px, params, { wetRes: 512, metersPerUV, onProgress: (m) => console.log(m), ...(animated ? { pose: new SkinPose(swayPose(), px) } : {}) });
-  const name = masked ? 'character-sweat-mask.dsweat' : animated ? 'character-sweat-anim.dsweat' : 'character-sweat.dsweat';
+  const { bytes, report } = bakeLoop(px, params, {
+    wetRes: 512, metersPerUV: uvVariant ? uvMesh!.metersPerUV : metersPerUV, onProgress: (m) => console.log(m),
+    ...(animated ? { pose: new SkinPose(swayPose(), px) } : {}), ...(uvVariant ? { uvChannel: 1 as const } : {}),
+  });
+  const name = masked ? 'character-sweat-mask.dsweat' : animated ? 'character-sweat-anim.dsweat' : uvVariant ? 'character-sweat-uv.dsweat' : 'character-sweat.dsweat';
   writeFileSync(join(out, name), bytes);
   console.log(`${name} : ${(bytes.length / 1024).toFixed(0)} Ko, boucle ${report.kind}, ${(report.loopTicks / 120).toFixed(1)} s, ${(report.ms / 1000).toFixed(1)} s de bake${report.pose ? `, clip ${report.pose.clip} × ${report.pose.cycles}` : ''}`);
+}
+if (uvVariant && existsSync(join(out, 'character-sweat.dsweat'))) {
+  // le dédoublement aux coutures ne touche pas le proxy soudé : simulation identique au bit près au bake au repos
+  const A = decodeDsweat(new Uint8Array(readFileSync(join(out, 'character-sweat.dsweat'))));
+  const B = decodeDsweat(new Uint8Array(readFileSync(join(out, 'character-sweat-uv.dsweat'))));
+  const same = (x: object, y: object) => Object.keys(x).every((k) => {
+    const u = (x as any)[k], v = (y as any)[k];
+    if (!ArrayBuffer.isView(u)) return u === v;
+    const a = new Uint8Array(u.buffer, u.byteOffset, u.byteLength), b = new Uint8Array((v as ArrayBufferView).buffer, (v as ArrayBufferView).byteOffset, (v as ArrayBufferView).byteLength);
+    return a.length === b.length && a.every((q, i) => q === b[i]);
+  });
+  // les sommets soudés sont numérotés dans l'ordre des sommets source, qui change ; l'empreinte n'en dépend pas
+  const fp = (f: typeof A) => JSON.stringify(parseMeta(f).mesh);
+  console.log(`proxy ${fp(A) === fp(B) ? 'de même empreinte' : 'DIFFÉRENT'}, pistes ${same(A.tracks, B.tracks) ? 'identiques' : 'DIFFÉRENTES'}, clés ${same(A.keys, B.keys) ? 'identiques' : 'DIFFÉRENTES'}, arcs ${same(A.arcs, B.arcs) ? 'identiques' : 'DIFFÉRENTS'} à character-sweat.dsweat ; PXUV et WETM propres à l'atlas`);
 }
 
 // --------------------------------------------------------------------------------- alignement sur la gravité

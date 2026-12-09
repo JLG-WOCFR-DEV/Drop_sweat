@@ -164,6 +164,7 @@ bool DropSweatBindingBuilder::SampleMesh(UObject* MeshObject, int32 UVChannel, F
 		TVertexAttributesConstRef<FVector3f> Pos = Attr.GetVertexPositions();
 		TVertexInstanceAttributesConstRef<FVector2f> UV = Attr.GetVertexInstanceUVs();
 		const bool bUV = UV.IsValid() && UVChannel < UV.GetNumChannels();
+		Out.UVChannels = UV.IsValid() ? UV.GetNumChannels() : 0;
 		TMap<int32, int32> Compact;
 		for (const FVertexID V : MD->Vertices().GetElementIDs())
 		{
@@ -195,6 +196,7 @@ bool DropSweatBindingBuilder::SampleMesh(UObject* MeshObject, int32 UVChannel, F
 		TVertexInstanceAttributesConstRef<FVector2f> UV = Attr.GetVertexInstanceUVs();
 		FSkinWeightsVertexAttributesConstRef Skin = Attr.GetVertexSkinWeights();
 		const bool bUV = UV.IsValid() && UVChannel < UV.GetNumChannels();
+		Out.UVChannels = UV.IsValid() ? UV.GetNumChannels() : 0;
 		Out.NumBones = SK->GetRefSkeleton().GetRawBoneNum();
 		TMap<int32, int32> Compact;
 		for (const FVertexID V : MD->Vertices().GetElementIDs())
@@ -284,7 +286,15 @@ bool DropSweatBindingBuilder::Build(UDropSweatAsset* Asset, UObject* Mesh, UDrop
 	}
 	const FDropSweatFile& File = Asset->GetFile();
 	FDropSweatMeshSample Sample;
-	if (!SampleMesh(Mesh, 0, Sample, OutError)) return false;
+	// UV du canal de la carte (étape 4.3) : départagent les symétries ; le maillage doit porter l'atlas du bake
+	const int32 Channel = File.Meta.UVChannel;
+	if (!SampleMesh(Mesh, Channel, Sample, OutError)) return false;
+	if (Channel > 0 && Sample.UVChannels <= Channel)
+	{
+		OutError = FString::Printf(TEXT("la carte d'humidité est bakée dans le canal d'UV %d, absent du maillage (%d canal(aux)) : importer le glb exporté avec l'atlas du bake"),
+			Channel, Sample.UVChannels);
+		return false;
+	}
 	TArray<TArray<FVector2f, TInlineAllocator<2>>> ProxyUVs;
 	ProxyVertexUVs(File, ProxyUVs);
 
