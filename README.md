@@ -143,16 +143,19 @@ renderer.setAnimationLoop(() => {
   remplissage). `reset()` repart d'un support sec ; `paused` et le niveau de détail 2 gèlent le solveur.
 - Coût mesuré (`pnpm bench:live`, 60 images/s, 2 ticks par image) :
   - canette de l'exemple (1 024 triangles, 1 130 gouttes) : 1,9 ms par image ;
-  - tête de 17 700 triangles avec 3 600 gouttes : 4,4 ms, et 5,3 ms en skinné, au-dessus du budget de 4 ms.
+  - tête de 17 700 triangles avec 3 600 gouttes : 4,0 ms (1,7 ms par tick) depuis l'optimisation de la fusion
+    (étape 4.6), à la limite du budget de 4 ms ; 5,6 ms en skinné, au-dessus.
 
   Sur une tête, le mode live reste réservé aux plans rapprochés ou au solveur porté (étape 4.6).
 
 Exemple : `examples/minimal/live.html` (canette froide qui se balance ; Maj + glisser pour l'incliner, « secouer »
-pour l'inertie). `node tools/shots/live-perf.mjs [--webgl]` mesure son coût dans Chrome.
+pour l'inertie). `node tools/shots/live-perf.mjs [--webgl]` mesure son coût dans Chrome. Banc d'essai :
+`examples/minimal/demo.html` (canette, sphère ou nœud, les cinq presets, inclinaison, inertie, vitesse ; `#webgl`
+force WebGL 2).
 
 Paquet publié : `three@0.187.0` en dépendance pair. `@drop-sweat/format`, et pour le mode live `@drop-sweat/core` et
 `@drop-sweat/bake`, sont inclus dans le module (ils ne sont pas publiés). Les types utiles de format sont réexportés
-(`DsweatMeta`, `ImpactEvent`, …). Le module fait 159 Ko non minifié (50 Ko gzip). Grâce à `sideEffects: false`, une
+(`DsweatMeta`, `ImpactEvent`, …). Le module fait 162 Ko non minifié (51 Ko gzip). Grâce à `sideEffects: false`, une
 application qui n'importe que le lecteur n'embarque pas le solveur (44 Ko après élagage).
 
 ## Organisation
@@ -164,7 +167,7 @@ application qui n'importe que le lecteur n'embarque pas le solveur (44 Ko après
 | `packages/bake` | enregistrement de boucle, clés, carte de traînées |
 | `packages/three` | `@drop-sweat/three` : gouttes instanciées, matériau mouillé, lecteur, mode live |
 | `apps/studio` | outil d'édition web |
-| `examples/minimal` | exemple minimal du lecteur et du mode live (`live.html`), sur le paquet construit, en WebGPU et WebGL 2 |
+| `examples/minimal` | exemple minimal du lecteur et du mode live (`live.html`, banc d'essai `demo.html`), sur le paquet construit, en WebGPU et WebGL 2 |
 | `tools/shots` | captures automatiques |
 | `tools/bake-cli` | bake en ligne de commande d'un glTF / GLB (`@gltf-transform`, sans three) |
 | `unreal/` | projet hôte et plugin UE 5.9 |

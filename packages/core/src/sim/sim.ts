@@ -816,16 +816,20 @@ export class DropSim {
 
   // ---- 8. fusion (grille de hachage 3D en position de repos)
   private mergeKeys = new Int32Array(0);
-  private mergeNext = new Int32Array(0);
-  private mergeHead = new Int32Array(0);
-  private mergeHeadB = new Int32Array(0);
-  private mergeNextB = new Int32Array(0);
   private mergeKeysB = new Int32Array(0);
+  private mergeHash = new Int32Array(0);
   private mergePos = new Float64Array(0);
   private mergeRad = new Float64Array(0);
   private mergeId = new Int32Array(0);
+  private mergeTri = new Int32Array(0);
+  private mergeU = new Float64Array(0);
+  private mergeV = new Float64Array(0);
   private mergeCat = new Uint8Array(0);
+  private mergeRel = new Uint8Array(0);
   private readonly mergeHist = new Int32Array(64);
+  private readonly gridA = new MergeGrid();
+  private readonly gridB = new MergeGrid();
+  private readonly gridBM = new MergeGrid();
   /*
    * Recherche des paires à fusionner. Deux grilles de hachage :
    *  A (cellule 2·rRef, rRef = max(pinRadius, 90e centile des rayons)) : petites gouttes (R ≤ rRef), paires petite–petite ;
@@ -835,6 +839,20 @@ export class DropSim {
    * croissance, lente : elles sont examinées un tick sur STATIC_PHASE (phase = (i + tick) mod STATIC_PHASE).
    * Toute paire impliquant une goutte mobile est examinée à chaque tick. Chaque paire a un seul
    * « propriétaire » (voir les règles dans la boucle), d'où un ordre déterministe et aucune paire vue deux fois.
+   * Ordre de visite : propriétaires par indice croissant ; pour chacun, cellules voisines dans l'ordre (dx, dy, dz) ;
+   * dans une cellule, partenaires par indice croissant.
+   *
+   * Accélérations sans effet sur le résultat (étape 4.6, empreintes et hachages de référence inchangés) :
+   *  - grilles rangées par tri par comptage (tableaux contigus, positions et clés recopiées) au lieu de listes chaînées ;
+   *  - une grosse goutte immobile hors de sa phase parcourt la sous-grille B des seules gouttes mobiles ;
+   *  - position de repos recalculée seulement si (triangle, u, v) ou l'identifiant ont changé (le proxy est fixe) ;
+   *  - élagage : pour une goutte sans lien mère–perle, une tranche, une rangée ou une cellule voisine plus loin que la
+   *    plus grande portée de fusion possible, (R[i] + rayon maximal courant)·mergeFactor, ne contient aucune paire qui
+   *    fusionnerait ; elle est sautée. Les rayons maximaux courants suivent la croissance des survivantes pendant la
+   *    passe ; une région sautée n'a rien fusionné, la portée y est donc restée la même. Marge relative de 1e-6 contre
+   *    les arrondis des bornes de cellule. Une paire liée se défait quand elle est visitée sans contact : une goutte
+   *    liée parcourt toujours tout son voisinage ;
+   *  - préfiltre de tryMerge : hors de portée et sans lien, une paire ne fait rien.
    */
   private merge(): void {
     const p = this.p;
@@ -842,26 +860,38 @@ export class DropSim {
     if (this.mergePos.length < n * 3) {
       const c = this.cap;
       this.mergePos = new Float64Array(c * 3); this.mergeRad = new Float64Array(c);
-      this.mergeNext = new Int32Array(c); this.mergeKeys = new Int32Array(c * 3);
-      this.mergeNextB = new Int32Array(c); this.mergeKeysB = new Int32Array(c * 3);
-      this.mergeId = new Int32Array(c).fill(-1); this.mergeCat = new Uint8Array(c);
+      this.mergeKeys = new Int32Array(c * 3); this.mergeKeysB = new Int32Array(c * 3); this.mergeHash = new Int32Array(c);
+      this.mergeTri = new Int32Array(c); this.mergeU = new Float64Array(c); this.mergeV = new Float64Array(c);
+      this.mergeId = new Int32Array(c).fill(-1); this.mergeCat = new Uint8Array(c); this.mergeRel = new Uint8Array(c);
     }
-    const P = this.mergePos, R = this.mergeRad, ID = this.mergeId, C = this.mergeCat;
+    const P = this.mergePos, R = this.mergeRad, ID = this.mergeId, C = this.mergeCat, REL = this.mergeRel;
+    const state = this.state, parent = this.parent;
     const mf = p.mergeFactor;
     const tmp = this.tmpP;
+    // position de repos : fonction de (tri, u, v) seulement (le proxy ne change pas) ; recalculée si l'un d'eux a changé
+    const TRI = this.tri, U = this.u, V = this.v, IDS = this.id, MT = this.mergeTri, MU = this.mergeU, MV = this.mergeV;
     let rMax = 0, alive = 0;
     for (let i = 0; i < n; i++) {
-      if (this.state[i] === DEAD) continue;
-      this.position(i, tmp);
-      const o = i * 3;
-      const moved = ID[i] !== this.id[i] || P[o] !== tmp[0] || P[o + 1] !== tmp[1] || P[o + 2] !== tmp[2];
-      P[o] = tmp[0]; P[o + 1] = tmp[1]; P[o + 2] = tmp[2];
-      ID[i] = this.id[i];
+      REL[i] = 0;
+      if (state[i] === DEAD) continue;
+      const idv = IDS[i], t = TRI[i], uu = U[i], vv = V[i];
+      let moved = false;
+      if (ID[i] !== idv || MT[i] !== t || MU[i] !== uu || MV[i] !== vv) {
+        this.position(i, tmp);
+        const o = i * 3;
+        moved = ID[i] !== idv || P[o] !== tmp[0] || P[o + 1] !== tmp[1] || P[o + 2] !== tmp[2];
+        P[o] = tmp[0]; P[o + 1] = tmp[1]; P[o + 2] = tmp[2];
+        ID[i] = idv; MT[i] = t; MU[i] = uu; MV[i] = vv;
+      }
       const r = this.rad[i];
       R[i] = r;
       if (r > rMax) rMax = r;
       C[i] = moved ? CAT_MOVER : 0;
       alive++;
+    }
+    for (let i = 0; i < n; i++) {
+      const q = parent[i];
+      if (q >= 0 && state[i] !== DEAD) { REL[i] = 1; if (q < n) REL[q] = 1; }
     }
     // rayon de référence = max(pinRadius, 90e centile des rayons) : au plus ~10 % de grosses gouttes passent
     // par la grille B, les autres se contentent d'un voisinage de 3×3×3 petites cellules
@@ -869,7 +899,7 @@ export class DropSim {
     hist.fill(0);
     const HB = hist.length;
     if (rMax > 0) for (let i = 0; i < n; i++) {
-      if (this.state[i] === DEAD) continue;
+      if (state[i] === DEAD) continue;
       const b = Math.floor((R[i] / rMax) * HB);
       hist[b >= HB ? HB - 1 : b]++;
     }
@@ -879,41 +909,52 @@ export class DropSim {
     const rRef = Math.max(2e-4, p.pinRadius * 1e-3, ((hb + 1) / HB) * rMax);
     let nBig = 0;
     for (let i = 0; i < n; i++) {
-      if (this.state[i] === DEAD) continue;
+      if (state[i] === DEAD) continue;
       if (R[i] > rRef) { C[i] |= CAT_BIG; nBig++; }
     }
     if (rMax <= 0) return;
 
+    let hsize = 1; while (hsize < n * 2) hsize <<= 1;
+    const mask = hsize - 1;
     // grille A : petites gouttes seulement
     const cell = 2 * rRef;
-    let hsize = 1; while (hsize < n * 2) hsize <<= 1;
-    if (this.mergeHead.length < hsize) this.mergeHead = new Int32Array(hsize);
-    const head = this.mergeHead, next = this.mergeNext, K = this.mergeKeys;
-    head.fill(-1, 0, hsize);
-    const mask = hsize - 1;
-    for (let i = n - 1; i >= 0; i--) { // insertion décroissante : listes croissantes
-      if (this.state[i] === DEAD || (C[i] & CAT_BIG) !== 0) continue;
+    const K = this.mergeKeys, HS = this.mergeHash;
+    const A = this.gridA;
+    A.begin(hsize, this.cap);
+    for (let i = 0; i < n; i++) {
+      if (state[i] === DEAD || (C[i] & CAT_BIG) !== 0) { HS[i] = -1; continue; }
       const cx = Math.floor(P[i * 3] / cell), cy = Math.floor(P[i * 3 + 1] / cell), cz = Math.floor(P[i * 3 + 2] / cell);
       K[i * 3] = cx; K[i * 3 + 1] = cy; K[i * 3 + 2] = cz;
       const h = cellHash(cx, cy, cz) & mask;
-      next[i] = head[h]; head[h] = i;
+      HS[i] = h; A.start[h]++;
     }
+    A.fill(n, HS, K, P);
     // grille B : toutes les gouttes, cellule assez grande pour toute paire impliquant une grosse
     const cellB = Math.max(cell, 2 * rMax * mf);
-    if (this.mergeHeadB.length < hsize) this.mergeHeadB = new Int32Array(hsize);
-    const headB = this.mergeHeadB, nextB = this.mergeNextB, KB = this.mergeKeysB;
+    const KB = this.mergeKeysB;
+    const B = this.gridB, BM = this.gridBM;
     if (nBig > 0) {
-      headB.fill(-1, 0, hsize);
-      for (let i = n - 1; i >= 0; i--) {
-        if (this.state[i] === DEAD) continue;
+      B.begin(hsize, this.cap);
+      for (let i = 0; i < n; i++) {
+        if (state[i] === DEAD) { HS[i] = -1; continue; }
         const cx = Math.floor(P[i * 3] / cellB), cy = Math.floor(P[i * 3 + 1] / cellB), cz = Math.floor(P[i * 3 + 2] / cellB);
         KB[i * 3] = cx; KB[i * 3 + 1] = cy; KB[i * 3 + 2] = cz;
         const h = cellHash(cx, cy, cz) & mask;
-        nextB[i] = headB[h]; headB[h] = i;
+        HS[i] = h; B.start[h]++;
       }
+      B.fill(n, HS, KB, P);
+      // sous-grille B des seules gouttes mobiles, même cellule et même ordre : une grosse goutte immobile hors de sa
+      // phase n'a de paires qu'avec elles
+      BM.begin(hsize, this.cap);
+      for (let i = 0; i < n; i++) {
+        if (HS[i] < 0) continue;
+        if ((C[i] & CAT_MOVER) === 0) HS[i] = -1; else BM.start[HS[i]]++;
+      }
+      BM.fill(n, HS, KB, P);
     }
 
-    const state = this.state;
+    let rAll = rMax, rSmall = rRef;
+    const SAFE = mf * (1 + 1e-6);
     const tick = this.tick;
     const phaseMask = STATIC_PHASE - 1;
     for (let i = 0; i < n; i++) {
@@ -921,42 +962,64 @@ export class DropSim {
       const ci = C[i];
       const mv = (ci & CAT_MOVER) !== 0, big = (ci & CAT_BIG) !== 0;
       const inPhase = ((i + tick) & phaseMask) === 0;
-      if (big) {
-        // Grosse goutte : propriétaire de toutes ses paires (grille B, 27 cellules), à chaque tick ;
-        // paire grosse–grosse : plus petit indice ; paire immobile–immobile : seulement en phase.
-        const cx = KB[i * 3], cy = KB[i * 3 + 1], cz = KB[i * 3 + 2];
-        let dead = false;
-        for (let dx = -1; dx <= 1 && !dead; dx++) for (let dy = -1; dy <= 1 && !dead; dy++) for (let dz = -1; dz <= 1 && !dead; dz++) {
-          const h = cellHash(cx + dx, cy + dy, cz + dz) & mask;
-          for (let j = headB[h]; j >= 0; j = nextB[j]) {
-            if (j === i) continue;
-            const cj = C[j];
-            if ((cj & CAT_BIG) !== 0 && j < i) continue;
-            if (!mv && (cj & CAT_MOVER) === 0 && !inPhase) continue;
-            if (state[j] === DEAD) continue;
-            if (KB[j * 3] !== cx + dx || KB[j * 3 + 1] !== cy + dy || KB[j * 3 + 2] !== cz + dz) continue;
-            if (this.tryMerge(i, j, P, R, mf) === 2) { dead = true; break; }
-          }
-        }
-        continue;
-      }
+      if (!big && !mv && !inPhase) continue;
+      const rel = REL[i] !== 0;
+      const xi = P[i * 3], yi = P[i * 3 + 1], zi = P[i * 3 + 2];
+      // Grosse goutte : propriétaire de toutes ses paires (grille B, 27 cellules), à chaque tick ;
+      // paire grosse–grosse : plus petit indice ; paire immobile–immobile : seulement en phase.
       // Petite goutte : paires petite–petite seulement (grille A). Immobile : en phase, demi-voisinage,
       // partenaires immobiles ; mobile : à chaque tick, 27 cellules, immobiles quelconques et mobiles d'indice supérieur.
-      if (!mv && !inPhase) continue;
-      const cx = K[i * 3], cy = K[i * 3 + 1], cz = K[i * 3 + 2];
-      const half = !mv;
-      let dead = false;
-      for (let dx = half ? 0 : -1; dx <= 1 && !dead; dx++) for (let dy = half && dx === 0 ? 0 : -1; dy <= 1 && !dead; dy++) for (let dz = half && dx === 0 && dy === 0 ? 0 : -1; dz <= 1 && !dead; dz++) {
-        const sameCell = dx === 0 && dy === 0 && dz === 0;
-        const h = cellHash(cx + dx, cy + dy, cz + dz) & mask;
-        for (let j = head[h]; j >= 0; j = next[j]) {
-          if (j === i) continue;
-          const jm = (C[j] & CAT_MOVER) !== 0;
-          if (mv) { if (jm && j < i) continue; }
-          else { if (jm || (sameCell && j < i)) continue; }
-          if (state[j] === DEAD) continue;
-          if (K[j * 3] !== cx + dx || K[j * 3 + 1] !== cy + dy || K[j * 3 + 2] !== cz + dz) continue;
-          if (this.tryMerge(i, j, P, R, mf) === 2) { dead = true; break; }
+      const G = big ? (!mv && !inPhase ? BM : B) : A, KK = big ? KB : K, cs = big ? cellB : cell;
+      const SI = G.idx, SK = G.keys, SP = G.pos, ST = G.start;
+      const cx = KK[i * 3], cy = KK[i * 3 + 1], cz = KK[i * 3 + 2];
+      // carrés des distances aux faces de la cellule de i, diminuées de la marge
+      const tol = cs * 1e-9;
+      let g = xi - cx * cs - tol; const gx0 = g > 0 ? g * g : 0;
+      g = (cx + 1) * cs - xi - tol; const gx1 = g > 0 ? g * g : 0;
+      g = yi - cy * cs - tol; const gy0 = g > 0 ? g * g : 0;
+      g = (cy + 1) * cs - yi - tol; const gy1 = g > 0 ? g * g : 0;
+      g = zi - cz * cs - tol; const gz0 = g > 0 ? g * g : 0;
+      g = (cz + 1) * cs - zi - tol; const gz1 = g > 0 ? g * g : 0;
+      let reach2 = Infinity;
+      if (!rel) { const r = (R[i] + (big ? rAll : rSmall)) * SAFE; reach2 = r * r; }
+      const half = !big && !mv;
+      outer: for (let dx = half ? 0 : -1; dx <= 1; dx++) {
+        const sx = dx < 0 ? gx0 : dx > 0 ? gx1 : 0;
+        if (sx > reach2) continue;
+        for (let dy = half && dx === 0 ? 0 : -1; dy <= 1; dy++) {
+          const sxy = sx + (dy < 0 ? gy0 : dy > 0 ? gy1 : 0);
+          if (sxy > reach2) continue;
+          for (let dz = half && dx === 0 && dy === 0 ? 0 : -1; dz <= 1; dz++) {
+            if (sxy + (dz < 0 ? gz0 : dz > 0 ? gz1 : 0) > reach2) continue;
+            const sameCell = dx === 0 && dy === 0 && dz === 0;
+            const kx = cx + dx, ky = cy + dy, kz = cz + dz;
+            const h = cellHash(kx, ky, kz) & mask;
+            for (let q = ST[h], qe = ST[h + 1]; q < qe; q++) {
+              if (SK[q * 3] !== kx || SK[q * 3 + 1] !== ky || SK[q * 3 + 2] !== kz) continue;
+              const j = SI[q];
+              if (j === i) continue;
+              const cj = C[j];
+              if (big) {
+                if ((cj & CAT_BIG) !== 0 && j < i) continue;
+                if (!mv && (cj & CAT_MOVER) === 0 && !inPhase) continue;
+              } else {
+                const jm = (cj & CAT_MOVER) !== 0;
+                if (mv) { if (jm && j < i) continue; }
+                else { if (jm || (sameCell && j < i)) continue; }
+              }
+              if (state[j] === DEAD) continue;
+              const ex = SP[q * 3] - xi, ey = SP[q * 3 + 1] - yi, ez = SP[q * 3 + 2] - zi;
+              const lim = (R[i] + R[j]) * mf;
+              if (ex * ex + ey * ey + ez * ez >= lim * lim && (!rel || (parent[i] !== j && parent[j] !== i))) continue;
+              const res = this.tryMerge(i, j, P, R, mf);
+              if (res === 0) continue;
+              const sv = res === 1 ? i : j;
+              if (R[sv] > rAll) rAll = R[sv];
+              if ((C[sv] & CAT_BIG) === 0 && R[sv] > rSmall) rSmall = R[sv];
+              if (res === 2) break outer;
+              if (!rel) { const r = (R[i] + (big ? rAll : rSmall)) * SAFE; reach2 = r * r; }
+            }
+          }
         }
       }
     }
@@ -1098,6 +1161,38 @@ export function loopTicksOf(loopDuration: number): number {
 // Utilitaires
 // =====================================================================
 function sq(x: number): number { return x * x; }
+/**
+ * Grille de hachage rangée par tri par comptage (fusion) : l'alvéole h occupe [start[h], start[h + 1]), indices
+ * croissants, avec clés de cellule et positions recopiées pour un parcours contigu.
+ */
+class MergeGrid {
+  start = new Int32Array(0);
+  idx = new Int32Array(0);
+  keys = new Int32Array(0);
+  pos = new Float64Array(0);
+  private hsize = 0;
+  /** Remet les compteurs à zéro ; l'appelant compte ensuite ses gouttes dans start[h]. */
+  begin(hsize: number, cap: number): void {
+    if (this.start.length < hsize + 1) this.start = new Int32Array(hsize + 1);
+    if (this.idx.length < cap) { this.idx = new Int32Array(cap); this.keys = new Int32Array(cap * 3); this.pos = new Float64Array(cap * 3); }
+    this.start.fill(0, 0, hsize + 1);
+    this.hsize = hsize;
+  }
+  /** Range les gouttes i < n d'alvéole H[i] ≥ 0 (comptées dans start) avec leurs clés K et positions P. */
+  fill(n: number, H: Int32Array, K: Int32Array, P: Float64Array): void {
+    const st = this.start, hs = this.hsize, I = this.idx, SK = this.keys, SP = this.pos;
+    for (let h = 1; h <= hs; h++) st[h] += st[h - 1];
+    for (let i = n - 1; i >= 0; i--) {
+      const h = H[i];
+      if (h < 0) continue;
+      const q = --st[h];
+      I[q] = i;
+      SK[q * 3] = K[i * 3]; SK[q * 3 + 1] = K[i * 3 + 1]; SK[q * 3 + 2] = K[i * 3 + 2];
+      SP[q * 3] = P[i * 3]; SP[q * 3 + 1] = P[i * 3 + 1]; SP[q * 3 + 2] = P[i * 3 + 2];
+    }
+  }
+}
+
 /** hachage de cellule bon marché (grilles spatiales) */
 export function cellHash(x: number, y: number, z: number): number {
   // les bits bas de x·k ne dépendent que des bits bas de x : finaliseur (murmur3 fmix32) indispensable avant masquage

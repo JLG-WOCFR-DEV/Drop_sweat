@@ -12,7 +12,13 @@ export default defineConfig({
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 1200,
-    // deux pages : le lecteur de boucle (jalon 2.6) et le mode live (étape 4.5)
-    rolldownOptions: { input: { main: fileURLToPath(new URL('index.html', import.meta.url)), live: fileURLToPath(new URL('live.html', import.meta.url)) } },
+    // trois pages : le lecteur de boucle (jalon 2.6), le mode live (étape 4.5) et son banc d'essai
+    rolldownOptions: {
+      input: {
+        main: fileURLToPath(new URL('index.html', import.meta.url)),
+        live: fileURLToPath(new URL('live.html', import.meta.url)),
+        demo: fileURLToPath(new URL('demo.html', import.meta.url)),
+      },
+    },
   },
 });

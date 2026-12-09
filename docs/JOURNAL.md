@@ -1763,3 +1763,95 @@ pour mesurer le coût réel) :
   d'image diffèrent. Il l'est à pas d'image égaux et budget levé : c'est ce qu'utilisent les captures.
 - Pas de mode live côté Unreal : l'étape porte sur le jeu web. Un portage du solveur en C++ ou en Rust (étape 4.6)
   en serait la condition.
+
+## 2026-12-09 — Étape 4.6, premier volet : fusion optimisée en TypeScript
+
+Décision (utilisateur) : optimiser `merge` en TypeScript avant tout portage Rust, à résultat identique au bit près.
+Le critère du PLAN pour le portage (un bake de plus de 30 s sur un maillage réel) reste à réévaluer après coup.
+
+### Ce qui change dans `merge` (`packages/core/src/sim/sim.ts`)
+
+L'ordre des opérations est le contrat : propriétaires par indice croissant, cellules voisines dans l'ordre (dx, dy, dz),
+partenaires par indice croissant dans une cellule. Une fusion dépend de cet ordre (moyenne des vitesses, chaînes de
+fusions) et une paire mère–perle se défait quand elle est visitée sans contact. La taille des cellules et l'ensemble
+des paires visitées ne peuvent donc pas changer. Ce qui a changé, sans effet sur le résultat :
+
+- grilles rangées par tri par comptage dans des tableaux contigus (indices croissants par alvéole, clés et positions
+  recopiées) au lieu de listes chaînées ;
+- sous-grille B des seules gouttes mobiles : une grosse goutte immobile hors de sa phase (trois ticks sur quatre) n'a de
+  paires qu'avec elles et ne parcourt plus toutes les gouttes de ses 27 cellules ;
+- élagage par tranche, rangée et cellule : pour une goutte sans lien mère–perle, une région plus loin que
+  (R[i] + rayon maximal courant)·mergeFactor ne peut rien fusionner et n'est pas visitée. Les rayons maximaux courants
+  suivent la croissance des survivantes pendant la passe, et une région sautée n'a rien fusionné, donc la portée y est
+  restée la même. Marge relative de 1e-6 contre les arrondis des bornes de cellule. Une goutte liée parcourt tout son
+  voisinage ;
+- préfiltre de distance avant `tryMerge` (hors de portée et sans lien, une paire ne fait rien) ;
+- position de repos recalculée seulement si le triangle, (u, v) ou l'identifiant ont changé (le proxy est fixe ;
+  `setPose` ne touche que les normales de pose).
+
+### Vérification
+
+- `pnpm test` (69) et hachages de référence inchangés.
+- `pnpm bench:merge` (nouveau, `tools/bench-merge.ts`) : empreinte d'état après 1 200 à 3 600 ticks sur
+  LeePerrySmith (sueur, condensation, pluie légère, orage), identique avant et après.
+- Bakes en ligne de commande (boucle de 20 s, 2 048²) : sha256 identiques à ceux de l'étape 4.4 pour LeePerrySmith
+  (`effe9538…`), houdon (`2ef0f938…`) et la tête de Vitruve (`4358ceed…`).
+
+### Mesures
+
+La machine était chargée (environ 70 % de processeur pris par d'autres applications) : les durées d'une même version
+varient de 30 % d'un passage à l'autre. Les comparaisons ci-dessous alternent les versions, ou les font tourner pas à
+pas dans le même processus.
+
+| Mesure | Avant | Après |
+| --- | --- | --- |
+| `merge` seule, état figé, sueur à 3 600 ticks (3 121 gouttes) | 0,93 ms | 0,52 ms |
+| `merge` seule, état figé, condensation à 2 400 ticks (5 000 gouttes) | 1,71 ms | 0,88 ms |
+| tick complet, deux solveurs pas à pas dans le même processus, sueur | 1,69 ms (merge 0,80) | 1,57 ms (merge 0,67) |
+| tick complet, idem, condensation | 2,11 ms (merge 1,26) | 1,75 ms (merge 0,89) |
+| bake LeePerrySmith 20 s, deux passages alternés | 54,3 et 46,3 s | 35,6 et 32,5 s |
+| bake houdon 20 s, deux passages alternés | 107,8 et 95,0 s | 86,8 et 79,9 s |
+| live, Lee qui tourne, sueur (`pnpm bench:live`) | 2,10 ms par tick, image 4,83 ms | 1,69 ms par tick, image 3,99 ms |
+
+- Sur un état figé, la fusion va deux fois plus vite. Dans la vraie boucle, le gain tombe à 15–30 % : les autres étapes
+  du tick (déplacement, dépôts dans la grille d'humidité) vident les caches, et `merge` paie alors surtout des défauts de
+  cache. Le profil restant : parcours des cellules et des candidats (environ la moitié), construction des grilles, puis
+  le calcul des positions des gouttes qui ont bougé.
+- Variantes écartées, mesurées pas à pas dans le même processus :
+  - table des cellules occupées en adressage ouvert (sans collision à filtrer) ;
+  - tables plus grandes (quatre alvéoles par goutte) marquées par génération ;
+  - enregistrements entrelacés d'une ligne de cache.
+
+  Toutes plus rapides sur un état figé et caches chauds, toutes plus lentes ou égales dans la vraie boucle : leurs
+  tables plus grosses coûtent plus de défauts de cache qu'elles n'économisent de calcul.
+
+### Conséquences
+
+- Le bake de LeePerrySmith passe d'environ 46 s à environ 33 s : le critère de l'étape 4.6 (un bake de plus de 30 s sur
+  un maillage réel) reste atteint, de peu sur cette tête, nettement sur houdon (environ −17 %, de 88–108 s à 80–87 s). Le budget §11 (bake de 20 s en moins de
+  30 s) n'est toujours pas tenu sur ces têtes.
+- Le live sur une tête de 17 700 triangles revient sous le budget de 4 ms par image en rigide (3,99 ms mesuré sur la
+  machine chargée), pas en skinné (5,6 ms).
+- La suite logique de 4.6 est le portage Rust prévu au PLAN (même ordre d'opérations, f64, mêmes hachages), dont
+  `tools/bench-merge.ts` donne les empreintes de contrôle sur maillage réel. Il ne profiterait au live web que compilé
+  en WebAssembly.
+
+### Démo en ligne
+
+- `examples/minimal/demo.html` (`src/demo.ts`), troisième page de l'exemple : banc d'essai du mode live. On y choisit
+  l'objet (canette, sphère de 60 mm, nœud) et l'un des cinq presets, avec croissance accélérée pour la sueur, la
+  condensation et le visqueux. Commandes : balancement, inclinaison, inertie, vitesse (`timeScale`), intensité,
+  secousse et séchage. Le fragment `#webgl` force WebGL 2 : un fragment plutôt qu'un paramètre, pour une page servie
+  dans un cadre.
+- Publiée en artefact claude.ai privé (build de production, `--base ./`), avec le lecteur de boucle bakée en seconde
+  page. L'hôte ne sert pas les binaires : `ledge.glb` et `ledge-storm.dsweat` y sont publiés en base64, et un
+  intercepteur de `fetch` dans la page du lecteur les redécode. Ce montage n'est pas dans le dépôt.
+- Captures Playwright du dossier publié, servi en local, après 12 s :
+  - canette : 1 092 gouttes, solveur 1,0 ms par image ;
+  - sphère en sueur : 1 274 gouttes, 1,2 ms ;
+  - nœud sous l'orage : 731 gouttes, 2,3 ms ;
+  - WebGL 2 ;
+  - format téléphone (400 px) ;
+  - lecteur.
+
+  Gouttes, traînées et humidité sont visibles dans tous les cas, et les deux moteurs donnent des nombres voisins.
