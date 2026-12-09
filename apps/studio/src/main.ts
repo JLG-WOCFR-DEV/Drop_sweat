@@ -5,7 +5,8 @@ import { Pane } from 'tweakpane';
 import { DropField, DropSweatPlayer, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
 import { decodeDsweat, parseMeta } from '@drop-sweat/format';
 import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
-import { buildScene, supportMaterial, SCENES } from './scenes.ts';
+import { buildScene, supportMaterial, maskOverlay, SCENES } from './scenes.ts';
+import { MaskPainter } from './maskPaint.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, type LiveSim } from './simBridge.ts';
 
 const Q = new URLSearchParams(location.search);
@@ -60,6 +61,14 @@ const state = {
   source: qs('src', 'live'),
   stats: '',
   bake: 'aucun bake',
+  /** masque d'émission (étape 4.1) : pinceau actif (clic gauche peint, clic droit tourne la vue) */
+  paint: false,
+  brushMode: 'paint' as 'paint' | 'erase',
+  /** rayon du pinceau (mm) */
+  brushMm: qn('brush', 15),
+  brushStrength: 0.5,
+  showMask: Q.has('showmask'),
+  maskInfo: '',
 };
 let params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), seed: state.seed };
 
@@ -76,6 +85,7 @@ let player: DropSweatPlayer | null = null;
 let bakeStart = 0;
 let evalMs = 0;
 let ts = buildScene(state.scene, { tilt: state.tilt });
+let painter: MaskPainter | null = null;
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
 /** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
 const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0 };
@@ -90,6 +100,11 @@ function rebuildScene() {
   player = null; baked = null;
   if (host) { scene.remove(host); host.geometry.dispose(); field?.dispose(); }
   ts = buildScene(state.scene, { tilt: state.tilt });
+  // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
+  painter = new MaskPainter(ts.geometry, proxyFromGeometry(ts.geometry));
+  const maskSpec = Q.get('mask');
+  if (maskSpec) painter.procedural(maskSpec); else painter.load(state.scene);
+  updateMaskInfo();
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
   if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
@@ -106,8 +121,7 @@ function rebuildScene() {
 
 function rebuildSim() {
   if (!host) return;
-  const proxy = live?.proxy && live.proxy.nTris > 0 && (host as any).__proxy === live.proxy ? live.proxy : proxyFromGeometry(ts.geometry);
-  (host as any).__proxy = proxy;
+  const proxy = painter!.proxy; // masque lu par les sites et la pluie à la construction du solveur
   params.gravity = objectGravity();
   live = createLiveSim(ts, proxy, params, state.wetRes);
   const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
@@ -115,6 +129,7 @@ function rebuildSim() {
   liveWet = source;
   if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime, metersPerUV: ts.metersPerUV });
   applyWetSource();
+  wet.setMask(painter!.isFull() ? null : painter!.updateTexture(live.raster));
   wet.uniforms.dryTime.value = params.dryTime;
   wet.uniforms.metersPerUV.value = ts.metersPerUV;
   wet.uniforms.microDensity.value = qn('micro', MICRO[state.preset] ?? 0);
@@ -211,6 +226,17 @@ if (!shot) {
   fA.addBinding(wet!.uniforms.microDensity, 'value', { min: 0, max: 1, label: 'micro-condensation' });
   fA.addBinding(wet!.uniforms.regrowTime, 'value', { min: 0.5, max: 30, label: 'repousse (s)' });
   fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
+  const fM = pane.addFolder({ title: 'Masque', expanded: state.paint || state.showMask });
+  fM.addBinding(state, 'paint', { label: 'pinceau' }).on('change', () => setPaintMode());
+  fM.addBinding(state, 'brushMode', { options: { peindre: 'paint', effacer: 'erase' }, label: 'mode' });
+  fM.addBinding(state, 'brushMm', { min: 2, max: 80, step: 1, label: 'rayon (mm)' });
+  fM.addBinding(state, 'brushStrength', { min: 0.05, max: 1, label: 'force' });
+  fM.addBinding(state, 'showMask', { label: 'afficher' }).on('change', () => { maskOverlay.value = state.showMask ? 1 : 0; });
+  fM.addButton({ title: 'Tout émettre' }).on('click', () => { painter!.fill(1); commitMask(); });
+  fM.addButton({ title: 'Rien' }).on('click', () => { painter!.fill(0); commitMask(); });
+  fM.addButton({ title: 'Inverser' }).on('click', () => { painter!.invert(); commitMask(); });
+  fM.addBinding(state, 'maskInfo', { readonly: true, label: '' });
+
   const fB = pane.addFolder({ title: 'Bake' });
   fB.addButton({ title: 'Baker la boucle' }).on('click', () => startBake());
   fB.addBinding(state, 'bakeRes', { options: { '1024²': 1024, '2048²': 2048, '4096²': 4096 }, label: 'carte' });
@@ -222,6 +248,65 @@ if (!shot) {
   const fD = pane.addFolder({ title: 'Diagnostic' });
   fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 7, label: '' });
 }
+
+// ---------------------------------------------------------------- masque peint
+maskOverlay.value = state.showMask ? 1 : 0;
+// contrôle automatique du pinceau (tests Playwright) : part émettrice et réglages
+(window as any).__mask = { state, coverage: () => (painter ? +painter.coverage().toFixed(4) : null), setPaint: (on: boolean) => { state.paint = on; setPaintMode(); } };
+function updateMaskInfo() {
+  if (painter) state.maskInfo = painter.isFull() ? 'émet partout' : `émet sur ${(painter.coverage() * 100).toFixed(0)} % de la surface`;
+}
+/** fin de trait : mémoire du navigateur, solveur live reconstruit (sites et pluie suivent le masque) */
+function commitMask() {
+  painter!.save(state.scene);
+  updateMaskInfo();
+  rebuildSim();
+}
+const brush = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12), new THREE.MeshBasicNodeMaterial({ color: 0x66ccff, wireframe: true, transparent: true, opacity: 0.5, depthTest: false }));
+brush.visible = false;
+scene.add(brush);
+function setPaintMode() {
+  // clic gauche réservé au pinceau ; la vue tourne au clic droit, zoom à la molette
+  controls.mouseButtons = state.paint
+    ? { LEFT: -1 as any, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE }
+    : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+  if (state.paint && !state.showMask) { state.showMask = true; maskOverlay.value = 1; }
+  if (!state.paint) brush.visible = false;
+}
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hitLocal = new THREE.Vector3();
+let stroking = false, strokeTouched = 0;
+function pick(e: PointerEvent): boolean {
+  if (!host) return false;
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(host, false)[0];
+  if (!hit) { brush.visible = false; return false; }
+  brush.position.copy(hit.point);
+  brush.scale.setScalar(state.brushMm * 1e-3);
+  brush.visible = true;
+  hitLocal.copy(hit.point);
+  host.worldToLocal(hitLocal);
+  return true;
+}
+function dab() { strokeTouched += painter!.dab(hitLocal, state.brushMm * 1e-3, state.brushStrength, state.brushMode === 'erase'); }
+canvas.addEventListener('pointerdown', (e) => {
+  if (!state.paint || e.button !== 0 || !pick(e)) return;
+  stroking = true; strokeTouched = 0;
+  canvas.setPointerCapture(e.pointerId);
+  dab();
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!state.paint) return;
+  if (pick(e) && stroking) dab();
+});
+const endStroke = (e: PointerEvent) => {
+  if (!stroking) return;
+  stroking = false;
+  if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+  if (strokeTouched) commitMask();
+};
+canvas.addEventListener('pointerup', endStroke);
+canvas.addEventListener('pointercancel', endStroke);
 
 // ---------------------------------------------------------------- bake
 /** carte d'humidité affichée : live, ou celle du dernier bake si demandé */
@@ -241,6 +326,7 @@ function startBake() {
     indices: g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : null,
     uvs: g.getAttribute('uv') ? Float32Array.from(g.getAttribute('uv').array as Float32Array) : null,
     params: { ...params, gravity: objectGravity() }, wetRes: state.bakeRes, metersPerUV: ts.metersPerUV,
+    mask: painter!.isFull() ? null : painter!.toSource(),
   };
   const w = new Worker(new URL('./bakeWorker.ts', import.meta.url), { type: 'module' });
   const t0 = performance.now();
@@ -273,7 +359,7 @@ clés ${r.keys}
 ` +
       `simultanées max ${r.maxConcurrent}
 ` +
-      `fichier ${(r.bytes / 1e6).toFixed(2)} Mo
+      `fichier ${(r.bytes / 1e6).toFixed(2)} Mo${f.mask ? `, masque ${f.mask.width}²` : ''}
 ` +
       `durée ${((performance.now() - t0) / 1000).toFixed(1)} s`;
     (window as any).__bake = { ...r, hashes: undefined };
@@ -344,7 +430,7 @@ fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${eval
   renderer.render(scene, camera);
   if (++frames >= 3 && bakeDone && !(window as any).__ready) {
     const sim = live!.sim;
-    (window as any).__info = { backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
+    (window as any).__info = { mask: painter && !painter.isFull() ? +painter.coverage().toFixed(3) : null, backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
     (window as any).__ready = true;
   }
   pane?.refresh();

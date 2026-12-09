@@ -1,7 +1,9 @@
 // Personnage squelettique de démonstration (jalon 3.6) : tronc en gélule (rayon 12 cm, hauteur 74 cm), trois os
 // (racine, dos, poitrine) et un balancement de 2 s. Écrit tools/character/out/character.glb (maillage skinné et
 // animation) et character-sweat.dsweat (preset sweat baké sur la pose de repos), à partir des mêmes sommets.
-// Usage : pnpm character   (quelques minutes)
+// Usage : pnpm character [--mask]   (quelques minutes)
+// --mask : bake seulement la variante masquée character-sweat-mask.dsweat (étape 4.1) : seul le haut du tronc
+// transpire (masque peint par sommet, rampe de 4 cm autour de y = 0,42 m), bloc MASK écrit.
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -166,10 +168,14 @@ writeFileSync(join(out, 'character.glb'), glb);
 console.log(`character.glb : ${nv} sommets, ${indices.length / 3} triangles, ${(glb.length / 1024).toFixed(0)} Ko`);
 
 // ------------------------------------------------------------------------------------------------------- bake
-const px = buildProxy({ positions, indices, uvs });
+const masked = process.argv.includes('--mask');
+const mask = new Float32Array(positions.length / 3);
+for (let v = 0; v < mask.length; v++) mask[v] = Math.min(1, Math.max(0, 0.5 + (positions[v * 3 + 1] - 0.42) / 0.04));
+const px = buildProxy({ positions, indices, uvs, ...(masked ? { mask } : {}) });
 // budget de démonstration : le preset sature la capacité de la simulation (8 192 gouttes simultanées, fichier de
 // 39 Mo) ; ici 3 000 gouttes au plus et 4 000 sites/m² (15 000 dans le preset)
 const params = { ...PRESETS.sweat, siteDensity: 4000, maxDrops: 3000, seed: 1, gravity: [0, -9.81, 0] as [number, number, number] };
 const { bytes, report } = bakeLoop(px, params, { wetRes: 512, metersPerUV, onProgress: (m) => console.log(m) });
-writeFileSync(join(out, 'character-sweat.dsweat'), bytes);
-console.log(`character-sweat.dsweat : ${(bytes.length / 1024).toFixed(0)} Ko, boucle ${report.kind}, ${(report.loopTicks / 120).toFixed(1)} s`);
+const name = masked ? 'character-sweat-mask.dsweat' : 'character-sweat.dsweat';
+writeFileSync(join(out, name), bytes);
+console.log(`${name} : ${(bytes.length / 1024).toFixed(0)} Ko, boucle ${report.kind}, ${(report.loopTicks / 120).toFixed(1)} s`);

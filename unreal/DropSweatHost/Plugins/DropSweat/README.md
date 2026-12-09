@@ -17,13 +17,15 @@ Tout est généré par le commandlet (`unreal/build.ps1 -Content`), rien n'est f
 | `Materials/M_DropSweat_DemoHost` | exemple de matériau de support utilisant la fonction |
 | `Materials/MI_DropSweat_DropFalling` | instance de `M_DropSweat_Drop` pour les gouttes en vol (`DropSweat_Falling` = 1) |
 | `Textures/T_DropSweat_Dry` | carte d'humidité nulle, défaut du paramètre `DropSweat_WetMap` |
+| `Textures/T_DropSweat_FullMask` | masque d'émission plein (G8 255), défaut du paramètre `DropSweat_MaskMap` |
 | `Niagara/NS_DropSweat_Drops` | système d'exemple : gouttes dessinées par Niagara (mode Niagara seul) |
 | `Niagara/NS_DropSweat_Splash` | système d'exemple : éclaboussures sur les impacts (mode hybride) |
 
 ## Mise en place sur un maillage
 
-1. Importer le `.dsweat` (glisser le fichier dans le Content Browser) : on obtient un `UDropSweatAsset` et sa
-   carte d'humidité.
+1. Importer le `.dsweat` (glisser le fichier dans le Content Browser) : on obtient un `UDropSweatAsset`, sa carte
+   d'humidité (`_Wet`) et, si le fichier a un bloc `MASK` (masque peint dans le Studio), son masque d'émission
+   (`_Mask`, G8 filtré, `UDropSweatAsset::MaskTexture`).
 2. Créer la liaison (`UDropSweatBinding`) par `DropSweatBindingBuilder::Build` (module `DropSweatEditor`), comme le
    fait `-run=DropSweatBuild` pour la démonstration. La conversion de repère entre le bake et le maillage importé
    est cherchée automatiquement. Pas encore d'action dans le Content Browser. Sans liaison, le composant suppose la
@@ -195,11 +197,13 @@ Toutes les durées sont en ms. Le budget est celui du PLAN §11.
    `ClearCoatRoughness`. Sinon, l'humidité se limite à l'assombrissement, à la rugosité et au relief.
 5. La sortie `Wet` (0 à 1) sert à d'autres effets (spéculaire, émissif de débogage, etc.).
 
-Paramètres (groupe `DropSweat`) : le composant écrit `DropSweat_WetMap`, `DropSweat_LoopTime`,
+Paramètres (groupe `DropSweat`) : le composant écrit `DropSweat_WetMap`, `DropSweat_MaskMap` (masque de l'asset, ou
+défaut plein), `DropSweat_LoopTime`,
 `DropSweat_LoopSeconds`, `DropSweat_DryTime`, `DropSweat_MetersPerUV`, `DropSweat_Intensity` et
 `DropSweat_Dryness`. Les réglages de rendu restent dans l'instance de matériau : `DropSweat_Darken` (0,6),
 `DropSweat_Porosity` (0,5), `DropSweat_WetRoughness` (0,08), `DropSweat_FilmHeight` (1), micro-condensation
-(`DropSweat_MicroDensity`, `DropSweat_MicroRadiusMin`/`Max`, `DropSweat_MicroMask`, `DropSweat_RegrowTime`) et
+(`DropSweat_MicroDensity`, `DropSweat_MicroRadiusMin`/`Max`, `DropSweat_MicroMask`, `DropSweat_RegrowTime` ; elle est
+multipliée par `DropSweat_MaskMap`, lu à l'UV du support) et
 `DropSweat_WetOverride` (−1 : carte ; 0 à 1 : humidité imposée, pour régler le rendu).
 
 ## Matériau des gouttes

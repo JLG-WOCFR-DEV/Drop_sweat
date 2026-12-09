@@ -301,7 +301,8 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		UTexture2D* Dry = BuildDryTexture(R / TEXT("Textures/T_DropSweat_Dry"), Report);
 		UMaterial* Drop = BuildDropMaterial(R / TEXT("Materials/M_DropSweat_Drop"), bCompile, Report);
 		UMaterialInterface* Falling = BuildFallingDropInstance(R / TEXT("Materials/MI_DropSweat_DropFalling"), Drop, Report);
-		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, Report);
+		UTexture2D* FullMask = BuildFullMaskTexture(R / TEXT("Textures/T_DropSweat_FullMask"), Report);
+		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, FullMask, Report);
 		BuildDemoHostMaterial(R / TEXT("Materials/M_DropSweat_DemoHost"), Wetness, bCompile, Report);
 		// systèmes Niagara d'exemple (jalon 3.7) : recette du README construite par l'API de pile de l'éditeur
 		DropSweatNiagaraContent::bListInputs = FParse::Param(*Params, TEXT("NiagaraInputs"));
@@ -355,6 +356,7 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 	UE_LOG(LogDropSweatBuild, Display, TEXT("boucle : %s (%.1f s, %d pistes, %d arcs, carte %s)"), *Asset->GetPathName(), Asset->LoopDuration,
 		Asset->NumTracks, Asset->NumArcs, Asset->WetTexture ? *FString::Printf(TEXT("%dx%d"), int32(Asset->WetTexture->Source.GetSizeX()), int32(Asset->WetTexture->Source.GetSizeY())) : TEXT("aucune"));
 	if (Asset->WetTexture) Errors += SaveAsset(Asset->WetTexture) ? 0 : 1;
+	if (Asset->MaskTexture) Errors += SaveAsset(Asset->MaskTexture) ? 0 : 1;
 
 	Errors += BindAndSave(Asset, Mesh, Dest / TEXT("DSB_LedgeStorm"));
 
@@ -388,6 +390,7 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 			UE_LOG(LogDropSweatBuild, Display, TEXT("personnage : %s (%d os), animation %s (%.2f s), boucle %.1f s, %d pistes"), *Skel->GetPathName(),
 				Skel->GetRefSkeleton().GetRawBoneNum(), *Anim->GetPathName(), Anim->GetPlayLength(), CharAsset->LoopDuration, CharAsset->NumTracks);
 			if (CharAsset->WetTexture) Errors += SaveAsset(CharAsset->WetTexture) ? 0 : 1;
+			if (CharAsset->MaskTexture) Errors += SaveAsset(CharAsset->MaskTexture) ? 0 : 1;
 			Errors += BindAndSave(CharAsset, Skel, CharDest / TEXT("DSB_Character"));
 			CharBinding = LoadObject<UDropSweatBinding>(nullptr, *(CharDest / TEXT("DSB_Character.DSB_Character")));
 			CharAnim = Anim;
@@ -406,6 +409,27 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 			{
 				Errors += DisableNaniteWithoutUsage(CharStatic);
 				Errors += BindAndSave(CharAsset, CharStatic, CharDest / TEXT("DSB_CharacterStatic"));
+			}
+
+			// variante masquée (étape 4.1, « pnpm character --mask ») : seul le haut du tronc transpire ; même maillage
+			const FString CharMaskDsweat = RepoPath(TEXT("tools/character/out/character-sweat-mask.dsweat"));
+			if (FPaths::FileExists(CharMaskDsweat))
+			{
+				UDropSweatAsset* MaskAsset = FindFirst<UDropSweatAsset>(Import(CharMaskDsweat, CharDest, TEXT("DS_CharacterSweatMask")));
+				if (!MaskAsset || !MaskAsset->IsValidFile() || !MaskAsset->MaskTexture)
+				{
+					UE_LOG(LogDropSweatBuild, Error, TEXT("personnage masqué : boucle %s, masque %s"), *GetPathNameSafe(MaskAsset),
+						MaskAsset ? *GetPathNameSafe(MaskAsset->MaskTexture) : TEXT("-"));
+					++Errors;
+				}
+				else
+				{
+					UE_LOG(LogDropSweatBuild, Display, TEXT("personnage masqué : %d pistes, masque %dx%d"), MaskAsset->NumTracks,
+						int32(MaskAsset->MaskTexture->Source.GetSizeX()), int32(MaskAsset->MaskTexture->Source.GetSizeY()));
+					if (MaskAsset->WetTexture) Errors += SaveAsset(MaskAsset->WetTexture) ? 0 : 1;
+					Errors += SaveAsset(MaskAsset->MaskTexture) ? 0 : 1;
+					Errors += BindAndSave(MaskAsset, Skel, CharDest / TEXT("DSB_CharacterMask"));
+				}
 			}
 		}
 	}

@@ -1,0 +1,7 @@
+[
+  {"name":"41_sphere_sweat_mask_overlay","query":"scene=sphere&preset=sweat&t=20&cam=front&mask=y%2B&showmask"},
+  {"name":"41_sphere_sweat_mask_live","query":"scene=sphere&preset=sweat&t=20&cam=front&mask=y%2B"},
+  {"name":"41_sphere_sweat_nomask_live","query":"scene=sphere&preset=sweat&t=20&cam=front"},
+  {"name":"41_sphere_sweat_mask_file","query":"scene=sphere&preset=sweat&t=20&cam=front&mask=y%2B&bake&src=file&bakeres=1024","timeout":600000},
+  {"name":"41_ledge_rain_mask_live","query":"scene=ledge&preset=lightRain&t=15&cam=front&mask=x-"}
+]

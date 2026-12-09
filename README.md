@@ -12,6 +12,7 @@ pnpm dev        # Studio sur http://localhost:5177
 pnpm test       # tests unitaires (vitest)
 pnpm bench      # banc de mesure du solveur
 pnpm shots      # captures automatiques (Chrome + WebGPU) dans tools/shots/out
+pnpm shots:paint  # contrôle du pinceau de masque du Studio (Playwright)
 pnpm golden     # régénère tools/golden (hachages, sphere-sweat.dsweat + .eval.json ; changement voulu seulement)
 pnpm bench:player [fichier.dsweat]  # coût CPU du lecteur (statique, niveaux de détail, squelettique)
 pnpm bake sweat sphere out.dsweat   # bake de boucle en ligne de commande (preset, sphere|wall, sortie facultative)
@@ -22,7 +23,18 @@ pnpm --filter @drop-sweat/three build   # paquet : packages/three/dist (module E
 Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`), `cam` (`front`, `close`, `side`, `under`),
 `preset`, `seed`, `t` (secondes simulées avant la première image), `webgl=1` (repli WebGL2), `shot=1` (interface masquée),
 `bake=1` (bake de boucle au démarrage), `periodic=1` (forçage périodique du live, comme le bake), `src=file` (lecture du
-fichier baké au même instant que le live, via `DropSweatPlayer`).
+fichier baké au même instant que le live, via `DropSweatPlayer`), `mask=y+` (masque d'émission procédural pour les
+captures : rampe le long d'un axe `x`, `y` ou `z`, sens `+` ou `-`), `showmask` (affiche le masque).
+
+Masque d'émission (panneau **Masque** du Studio) : cocher **pinceau**, puis peindre au clic gauche. La vue tourne au
+clic droit et zoome à la molette. Le rayon et la force se règlent, le mode efface au besoin. L'affichage colore le
+support en bleu là où il émet et en rouge ailleurs.
+- Le masque est stocké par sommet du proxy soudé, donc sans couture d'UV.
+- Le solveur live est reconstruit à chaque fin de trait.
+- Le masque est gardé dans la mémoire du navigateur, par scène.
+- Au bake, il est rendu dans l'atlas (bloc `MASK`, `docs/FORMAT.md`). Les sites de sueur et la pluie n'apparaissent
+  que là où le masque est non nul ; la micro-condensation est bornée au masque, dans Three.js comme dans Unreal.
+- `pnpm character --mask` produit la variante masquée du personnage de démonstration.
 
 Lecteur Three.js :
 

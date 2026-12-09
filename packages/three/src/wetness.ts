@@ -1,4 +1,4 @@
-import { DataTexture, FloatType, UnsignedByteType, RGBAFormat, NearestFilter, ClampToEdgeWrapping, NoColorSpace, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
+import { DataTexture, FloatType, UnsignedByteType, RGBAFormat, RedFormat, NearestFilter, LinearFilter, ClampToEdgeWrapping, NoColorSpace, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
 // Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
 // on les désactive ici, les shaders sont vérifiés par les captures.
@@ -104,6 +104,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   const wetTex = texture(source.texture);
 
   const uvNode = uv(opts.uvChannel ?? 0);
+  // masque d'émission (bloc MASK, R8 filtré) : là où rien ne transpire, pas de micro-condensation. Blanc = partout.
+  const maskTex = texture(whiteMask(), uvNode);
 
   /** humidité et ancienneté d'un texel */
   const texelWet = Fn(([ix, iy]: any[]) => {
@@ -167,7 +169,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     const center = vec2(h0, h1).mul(float(1).sub(rC.mul(2))).add(rC);
     const d = length(fract(q).sub(center)).div(rC);
     const present = step(h3, u.microDensity)
-      .mul(saturate(ws.y.div(u.regrowTime))).mul(u.intensity).mul(float(1).sub(u.dryness)).mul(u.microMask);
+      .mul(saturate(ws.y.div(u.regrowTime))).mul(u.intensity).mul(float(1).sub(u.dryness)).mul(u.microMask).mul(maskTex.r);
     const dome = saturate(float(1).sub(d.mul(d))).mul(present);
     // calotte d'angle de contact ~60° : hauteur au centre ≈ 0,58 r
     return vec2(dome.mul(rM).mul(0.58), smoothstep(0, 0.15, dome));
@@ -203,6 +205,10 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
       u.loop.value = s.loop;
       (u.size as any).value = { x: s.width, y: s.height };
       mat.needsUpdate = true;
+    },
+    /** masque d'émission (texture R, voir `maskTextureFromImage`) ; `null` = partout */
+    setMask(t: Texture | null) {
+      maskTex.value = t ?? whiteMask();
     },
   };
 }
@@ -250,4 +256,26 @@ export function wetSourceFromImage(data: Uint8Array, width: number, height: numb
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return { source: { texture: tex, width, height, timeDecode: loopSeconds, loop: loopSeconds }, texture: tex };
+}
+
+let white: DataTexture | null = null;
+/** masque 1 × 1 plein : défaut quand le fichier n'a pas de bloc MASK */
+function whiteMask(): DataTexture {
+  if (!white) white = maskTextureFromImage(new Uint8Array([255]), 1, 1);
+  return white;
+}
+
+/**
+ * Masque d'émission d'un `.dsweat` (bloc MASK : R8, lignes de bas en haut, FORMAT.md), filtré bilinéairement comme
+ * une carte de matériau. Sert aussi à l'aperçu live du Studio (données mises à jour en place, `needsUpdate`).
+ */
+export function maskTextureFromImage(data: Uint8Array, width: number, height: number): DataTexture {
+  const tex = new DataTexture(data, width, height, RedFormat, UnsignedByteType);
+  tex.colorSpace = NoColorSpace;
+  tex.minFilter = tex.magFilter = LinearFilter;
+  tex.wrapS = tex.wrapT = ClampToEdgeWrapping;
+  tex.generateMipmaps = false;
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  return tex;
 }

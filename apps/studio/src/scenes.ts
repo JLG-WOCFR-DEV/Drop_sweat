@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { positionLocal, mx_noise_float, materialColor, float } from 'three/tsl';
+import { positionLocal, mx_noise_float, materialColor, float, attribute, uniform, mix, vec3 } from 'three/tsl';
 import { boxAtlas } from '@drop-sweat/core';
 
 export type SceneName = 'plane' | 'sphere' | 'uvsphere' | 'torus' | 'ledge' | 'can';
@@ -147,6 +147,9 @@ export function subdivideToEdge(g: THREE.BufferGeometry, maxEdge: number): THREE
   return ng;
 }
 
+/** affichage du masque d'émission peint (0..1) : bleu = émet, rouge = n'émet pas ; attribut `dsMask` par sommet */
+export const maskOverlay = uniform(0);
+
 /** Matériaux de support avec un peu de détail pour que la réfraction des gouttes se voie. */
 export function supportMaterial(kind: TestScene['material']): THREE.MeshPhysicalNodeMaterial {
   const m = new THREE.MeshPhysicalNodeMaterial();
@@ -161,6 +164,8 @@ export function supportMaterial(kind: TestScene['material']): THREE.MeshPhysical
   const amp = kind === 'stone' ? 0.9 : kind === 'skin' ? 0.35 : kind === 'paint' ? 0.25 : 0.2;
   const p = positionLocal;
   const g = mx_noise_float(p.mul(450)).mul(0.9).add(mx_noise_float(p.mul(2200).add(17.3)).mul(0.35));
-  m.colorNode = materialColor.mul(float(1).add(g.mul(amp)));
+  const base = materialColor.mul(float(1).add(g.mul(amp)));
+  const tint = mix(vec3(0.85, 0.18, 0.15), vec3(0.15, 0.55, 1.0), attribute('dsMask', 'float'));
+  m.colorNode = mix(base, tint, maskOverlay.mul(0.6));
   return m;
 }

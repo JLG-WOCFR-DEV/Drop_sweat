@@ -271,6 +271,10 @@ void UDropSweatComponent::UpdateMaterials()
 	{
 		if (!Mid) continue;
 		if (Asset->WetTexture) Mid->SetTextureParameterValue(TEXT("DropSweat_WetMap"), Asset->WetTexture);
+		// masque d'émission : micro-condensation limitée aux zones qui transpirent ; sans masque, défaut du parent (plein)
+		UTexture* MaskTex = Asset->MaskTexture;
+		if (!MaskTex && Mid->Parent) Mid->Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_MaskMap")), MaskTex);
+		if (MaskTex) Mid->SetTextureParameterValue(TEXT("DropSweat_MaskMap"), MaskTex);
 		Mid->SetScalarParameterValue(TEXT("DropSweat_LoopTime"), LoopTime);
 		Mid->SetScalarParameterValue(TEXT("DropSweat_LoopSeconds"), Evaluator ? float(Evaluator->GetLoopSeconds()) : Asset->LoopDuration);
 		if (Meta.DryTime > 0) Mid->SetScalarParameterValue(TEXT("DropSweat_DryTime"), float(Meta.DryTime));

@@ -28,6 +28,7 @@
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureObjectParameter.h"
+#include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionTransformPosition.h"
 #include "Materials/MaterialExpressionUtils.h"
@@ -241,6 +242,18 @@ UTexture2D* DropSweatContent::BuildDryTexture(const FString& Path, FReport& Repo
 	return Tex;
 }
 
+UTexture2D* DropSweatContent::BuildFullMaskTexture(const FString& Path, FReport& Report)
+{
+	UTexture2D* Tex = FindOrCreate<UTexture2D>(Path, Report);
+	if (!Tex) return nullptr;
+	FDropSweatImage Full;
+	Full.Width = Full.Height = 1;
+	Full.Data.Init(255, 1);
+	UDropSweatAssetFactory::FillMaskTexture(Tex, Full);
+	Report.Assets.Add(Tex);
+	return Tex;
+}
+
 UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompile, FReport& Report)
 {
 	UMaterial* M = FindOrCreate<UMaterial>(Path, Report);
@@ -321,7 +334,7 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	return M;
 }
 
-UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, UTexture2D* Dry, FReport& Report)
+UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, UTexture2D* Dry, UTexture2D* FullMask, FReport& Report)
 {
 	UMaterialFunction* F = FindOrCreate<UMaterialFunction>(Path, Report);
 	if (!F || !Dry) return nullptr;
@@ -376,6 +389,18 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	auto* Regrow = P(TEXT("DropSweat_RegrowTime"), 6.f);
 	auto* Override = P(TEXT("DropSweat_WetOverride"), -1.f);
 
+	// masque d'émission (bloc MASK, étape 4.1) : lu à l'UV du support, filtré, il multiplie la micro-condensation
+	// (PLAN §5.3.4 : présence = intensité × masque × repousse). Défaut : texture pleine.
+	auto* MaskMap = Node<UMaterialExpressionTextureSampleParameter2D>(F, -2000, Y);
+	MaskMap->ParameterName = TEXT("DropSweat_MaskMap");
+	MaskMap->Group = TEXT("DropSweat");
+	MaskMap->Texture = FullMask;
+	MaskMap->SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(FullMask);
+	MaskMap->Coordinates.Connect(0, InUV);
+	auto* MicroMasked = Node<UMaterialExpressionMultiply>(F, -1600, Y);
+	MicroMasked->A.Connect(0, MicroMask);
+	MicroMasked->B.Connect(1, MaskMap); // sortie R
+
 	auto* ToWorld = Node<UMaterialExpressionTransform>(F, -1600, -200);
 	ToWorld->TransformSourceType = TRANSFORMSOURCE_Tangent;
 	ToWorld->TransformType = TRANSFORM_World;
@@ -386,7 +411,7 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 		  { TEXT("Time"), FPin(Time) }, { TEXT("Loop"), FPin(Loop) }, { TEXT("DryTime"), FPin(DryTime) },
 		  { TEXT("Intensity"), FPin(Intensity) }, { TEXT("Dryness"), FPin(Dryness) }, { TEXT("FilmHeight"), FPin(Film) },
 		  { TEXT("MetersPerUV"), FPin(Mpu) }, { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MicroRMin"), FPin(MicroRMin) },
-		  { TEXT("MicroRMax"), FPin(MicroRMax) }, { TEXT("MicroMask"), FPin(MicroMask) }, { TEXT("RegrowTime"), FPin(Regrow) },
+		  { TEXT("MicroRMax"), FPin(MicroRMax) }, { TEXT("MicroMask"), FPin(MicroMasked) }, { TEXT("RegrowTime"), FPin(Regrow) },
 		  { TEXT("WetOverride"), FPin(Override) } },
 		{ { TEXT("WetNormal"), CMOT_Float3 } }, -1200, 0);
 

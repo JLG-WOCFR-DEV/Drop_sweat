@@ -4,7 +4,7 @@ import {
   type DsweatFile, type DsweatMeta, type SurfaceSampler, type InstanceBuffers, type ImpactEvent,
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
-import { applyWetness, wetSourceFromImage, type WetnessOptions } from './wetness.ts';
+import { applyWetness, wetSourceFromImage, maskTextureFromImage, type WetnessOptions } from './wetness.ts';
 
 /** Fichier `.dsweat` décodé, prêt pour un ou plusieurs lecteurs. */
 export interface DropSweatAsset {
@@ -210,6 +210,7 @@ export class DropSweatPlayer {
   private skinned: SkinnedSampler | null = null;
   private rootBones: Object3D[] = [];
   private disposeWetTexture: (() => void) | null = null;
+  private disposeMask: (() => void) | null = null;
 
   constructor(asset: DropSweatAsset, host: Mesh, opts: DropSweatPlayerOptions = {}) {
     this.asset = asset;
@@ -260,6 +261,12 @@ export class DropSweatPlayer {
       const ch = opts.uvChannel === undefined ? (opts.wetness?.uvChannel ?? 0) : opts.uvChannel === 'uv1' || opts.uvChannel === 1 ? 1 : 0;
       this.wet = applyWetness(host, source, { dryTime: params.dryTime, metersPerUV: meta.metersPerUV || undefined, ...(opts.wetness || {}), uvChannel: ch });
     } else this.wet = null;
+    // masque d'émission (bloc MASK) : borne la micro-condensation aux zones qui transpirent
+    if (this.wet && file.mask) {
+      const mt = maskTextureFromImage(file.mask.data, file.mask.width, file.mask.height);
+      this.wet.setMask(mt);
+      this.disposeMask = () => mt.dispose();
+    }
   }
 
   /** Direction de la lumière principale (repère monde) pour la fausse caustique des gouttes. */
@@ -351,5 +358,7 @@ export class DropSweatPlayer {
   dispose(): void {
     if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
     if (this.ownsWet) this.disposeWetTexture?.();
+    else if (this.disposeMask) this.wet?.setMask(null);
+    this.disposeMask?.();
   }
 }

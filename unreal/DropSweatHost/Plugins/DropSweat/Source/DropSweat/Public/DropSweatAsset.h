@@ -1,5 +1,5 @@
-// Boucle bakée importée d'un fichier .dsweat (PLAN §8.2). Le fichier est conservé tel quel, sans le bloc WETM :
-// la carte d'humidité est portée par WetTexture. Le contenu est décodé au chargement (GetFile).
+// Boucle bakée importée d'un fichier .dsweat (PLAN §8.2). Le fichier est conservé tel quel, sans les blocs WETM et
+// MASK : la carte d'humidité est portée par WetTexture, le masque d'émission par MaskTexture. Le contenu est décodé au chargement (GetFile).
 #pragma once
 
 #include "CoreMinimal.h"
@@ -19,6 +19,10 @@ public:
 	/** Carte d'humidité (RGBA8 : instants R, G ; forces B, A), filtrage au plus proche, sans mip ni sRGB. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "DropSweat")
 	TObjectPtr<UTexture2D> WetTexture;
+
+	/** Masque d'émission (bloc MASK, G8, filtrage bilinéaire) ; nul si le fichier émet partout. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "DropSweat")
+	TObjectPtr<UTexture2D> MaskTexture;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
 	float LoopDuration = 0.f;

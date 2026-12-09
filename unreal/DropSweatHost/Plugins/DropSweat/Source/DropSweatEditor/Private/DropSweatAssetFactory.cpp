@@ -49,6 +49,27 @@ void UDropSweatAssetFactory::FillWetTexture(UTexture2D* Tex, const FDropSweatIma
 	Tex->PostEditChange();
 }
 
+UTexture2D* UDropSweatAssetFactory::CreateMaskTexture(UObject* Outer, FName Name, EObjectFlags Flags, const FDropSweatImage& Image)
+{
+	if (!Image.IsValid()) return nullptr;
+	UTexture2D* Tex = NewObject<UTexture2D>(Outer, Name, Flags);
+	FillMaskTexture(Tex, Image);
+	return Tex;
+}
+
+void UDropSweatAssetFactory::FillMaskTexture(UTexture2D* Tex, const FDropSweatImage& Image)
+{
+	Tex->PreEditChange(nullptr);
+	Tex->Source.Init(Image.Width, Image.Height, 1, 1, TSF_G8, Image.Data.GetData());
+	Tex->SRGB = false;
+	Tex->CompressionSettings = TC_Grayscale;
+	Tex->MipGenSettings = TMGS_NoMipmaps;
+	Tex->Filter = TF_Bilinear;
+	Tex->AddressX = TA_Clamp;
+	Tex->AddressY = TA_Clamp;
+	Tex->PostEditChange();
+}
+
 UObject* UDropSweatAssetFactory::FactoryCreateBinary(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags, UObject* Context,
 	const TCHAR* Type, const uint8*& Buffer, const uint8* BufferEnd, FFeedbackContext* Warn)
 {
@@ -66,8 +87,10 @@ UObject* UDropSweatAssetFactory::FactoryCreateBinary(UClass* InClass, UObject* I
 	}
 
 	UDropSweatAsset* Asset = NewObject<UDropSweatAsset>(InParent, InClass, InName, Flags);
-	TArray<uint8> Stored;
-	FDropSweatFile::StripBlock(Bytes, "WETM", Stored);
+	// carte d'humidité et masque portés par des textures : retirés du fichier stocké
+	TArray<uint8> NoWet, Stored;
+	FDropSweatFile::StripBlock(Bytes, "WETM", NoWet);
+	FDropSweatFile::StripBlock(NoWet, "MASK", Stored);
 	if (!Asset->SetFileData(MoveTemp(Stored), Error))
 	{
 		Warn->Logf(ELogVerbosity::Error, TEXT("Import .dsweat : %s"), *Error);
@@ -75,22 +98,29 @@ UObject* UDropSweatAssetFactory::FactoryCreateBinary(UClass* InClass, UObject* I
 		return nullptr;
 	}
 
+	// textures dans leur propre paquet, à côté de l'asset (dans le paquet transitoire pour un import de test)
+	auto TexturePackage = [&](const FName TexName) -> UObject*
+	{
+		if (InParent == GetTransientPackage()) return InParent;
+		return CreatePackage(*(FPackageName::GetLongPackagePath(InParent->GetOutermost()->GetName()) / TexName.ToString()));
+	};
+	auto Register = [](UTexture2D* Tex)
+	{
+		if (!Tex || Tex->GetOutermost() == GetTransientPackage()) return;
+		FAssetRegistryModule::AssetCreated(Tex);
+		Tex->MarkPackageDirty();
+	};
 	if (File.WetMap.IsValid())
 	{
-		// Texture dans son propre paquet, à côté de l'asset (dans le paquet transitoire pour un import de test).
 		const FName TexName(*(InName.ToString() + TEXT("_Wet")));
-		UObject* TexOuter = InParent;
-		if (InParent != GetTransientPackage())
-		{
-			const FString PackagePath = FPackageName::GetLongPackagePath(InParent->GetOutermost()->GetName()) / TexName.ToString();
-			TexOuter = CreatePackage(*PackagePath);
-		}
-		Asset->WetTexture = CreateWetTexture(TexOuter, TexName, Flags | RF_Public | RF_Standalone, File.WetMap);
-		if (TexOuter != GetTransientPackage())
-		{
-			FAssetRegistryModule::AssetCreated(Asset->WetTexture);
-			TexOuter->MarkPackageDirty();
-		}
+		Asset->WetTexture = CreateWetTexture(TexturePackage(TexName), TexName, Flags | RF_Public | RF_Standalone, File.WetMap);
+		Register(Asset->WetTexture);
+	}
+	if (File.Mask.IsValid())
+	{
+		const FName TexName(*(InName.ToString() + TEXT("_Mask")));
+		Asset->MaskTexture = CreateMaskTexture(TexturePackage(TexName), TexName, Flags | RF_Public | RF_Standalone, File.Mask);
+		Register(Asset->MaskTexture);
 	}
 
 	if (Asset->AssetImportData) Asset->AssetImportData->Update(CurrentFilename);

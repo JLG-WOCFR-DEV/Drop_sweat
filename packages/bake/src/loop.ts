@@ -411,6 +411,8 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     const { image, mean } = encodeWetMap(raster, T / TICK_RATE, p.dryTime);
     wetMap = image; wetMean = mean;
   }
+  // masque d'émission (étape 4.1) : écrit seulement s'il n'est pas uniformément plein, aux dimensions de la carte
+  const mask = raster ? encodeMask(px, raster) : null;
 
   const fp = fingerprint(px);
   const meta = {
@@ -424,6 +426,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     counts: { tracks: tracks.count, keys: keys.count, arcs: arcs.count, maxConcurrent },
     mesh: { nVerts: px.nVerts, nTris: px.nTris, bboxMin: fp.bboxMin, bboxMax: fp.bboxMax, hash: fp.hash },
     wetMean,
+    ...(mask ? { maskMean: mask.mean } : {}),
     metersPerUV: opts.metersPerUV ?? 0,
     params: p,
     units: { length: 'm', radius: 'um', time: 'tick' },
@@ -434,7 +437,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     positions: Float32Array.from(px.pos),
     indices: Uint32Array.from(px.tri),
     cornerUV: px.cornerUV ? Float32Array.from(px.cornerUV) : null,
-    tracks, keys, arcs, wetMap, mask: null, extra: [],
+    tracks, keys, arcs, wetMap, mask: mask?.image ?? null, extra: [],
   };
   const bytes = encodeDsweat(file);
   const report: BakeReport = {
@@ -481,4 +484,21 @@ export function encodeWetMap(raster: WetMapRasterizer, loopSeconds: number, dryT
     }
   }
   return { image: { width, height, data }, mean: n ? sum / n : 0 };
+}
+
+/**
+ * Bloc MASK (FORMAT.md) : masque d'émission par sommet du proxy rendu en R8 dans l'atlas, mêmes texels et même marge
+ * que WETM, texels hors atlas à 0. `null` si le masque vaut 1 partout (fichier identique à un bake sans masque).
+ * `mean` : moyenne pondérée par l'aire des triangles.
+ */
+export function encodeMask(px: Proxy, raster: WetMapRasterizer): { image: { width: number; height: number; data: Uint8Array }; mean: number } | null {
+  let full = true;
+  for (let v = 0; v < px.nVerts; v++) if (!(px.mask[v] >= 1)) { full = false; break; }
+  if (full) return null;
+  const f = raster.sampleVertexField(px, px.mask, 0);
+  const data = new Uint8Array(f.length);
+  for (let i = 0; i < f.length; i++) { const q = Math.floor(f[i] * 255 + 0.5); data[i] = q < 0 ? 0 : q > 255 ? 255 : q; }
+  let sum = 0;
+  for (let t = 0; t < px.nTris; t++) sum += px.area[t] * (px.mask[px.tri[t * 3]] + px.mask[px.tri[t * 3 + 1]] + px.mask[px.tri[t * 3 + 2]]) / 3;
+  return { image: { width: raster.width, height: raster.height, data }, mean: px.totalArea > 0 ? sum / px.totalArea : 0 };
 }

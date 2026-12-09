@@ -27,4 +27,11 @@ public:
 
 	/** Remplit une texture existante avec la carte (mêmes réglages que CreateWetTexture). */
 	static void FillWetTexture(UTexture2D* Tex, const FDropSweatImage& Image);
+
+	/**
+	 * Texture du masque d'émission (bloc MASK, R8) : G8 (TC_Grayscale), sans sRGB, sans mip, filtrage bilinéaire, bords
+	 * bloqués, même orientation que la carte d'humidité.
+	 */
+	static UTexture2D* CreateMaskTexture(UObject* Outer, FName Name, EObjectFlags Flags, const FDropSweatImage& Image);
+	static void FillMaskTexture(UTexture2D* Tex, const FDropSweatImage& Image);
 };

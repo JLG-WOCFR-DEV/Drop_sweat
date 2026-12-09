@@ -143,7 +143,11 @@ void ADropSweatShotMode::StartPlay()
 		return;
 	}
 
-	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
+	// -DropSweatMasked : variante masquée du personnage (étape 4.1, seul le haut du tronc transpire)
+	const bool bMasked = bCharacter && FParse::Param(FCommandLine::Get(), TEXT("DropSweatMasked"));
+	if (bMasked) Prefix += TEXT("-mask");
+	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bMasked ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterMask.DSB_CharacterMask")
+		: bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
 		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
 	UAnimSequence* Anim = bCharacter ? LoadObject<UAnimSequence>(nullptr, TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim")) : nullptr;
@@ -187,6 +191,13 @@ void ADropSweatShotMode::StartPlay()
 		// personnage : instance à la couleur de peau générée par le commandlet
 		UMaterialInterface* Skin = bCharLook ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn) : nullptr;
 		HostMesh->SetMaterial(0, Skin ? Skin : Host);
+	}
+	// -DropSweatMicro=densité : micro-condensation du support (MID repris par le composant), pour voir le masque
+	float Micro = -1.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatMicro="), Micro) && Micro >= 0.f)
+	{
+		if (UMaterialInstanceDynamic* Mid = HostMesh->CreateAndSetMaterialInstanceDynamic(0)) Mid->SetScalarParameterValue(TEXT("DropSweat_MicroDensity"), Micro);
+		Prefix += FString::Printf(TEXT("-micro%02d"), FMath::RoundToInt(Micro * 100.f));
 	}
 	// lumière de l'exemple : soleil en (0,4 ; 0,8 ; 0,5) vers l'origine, glTF → Unreal (x, z, y)
 	const FDropSweatSpace Space = Binding->GetSpace();

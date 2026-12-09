@@ -36,6 +36,24 @@ export function goldenBake() {
   return bakeLoop(buildProxy(sphereOverFloor()), GOLDEN_PARAMS, { wetRes: GOLDEN_WET_RES });
 }
 
+/**
+ * Masque d'émission de référence (étape 4.1) : hémisphère haut de la sphère (rampe sur y ∈ [−8, +8] mm), sol exclu.
+ * Bloc MASK relu par le test C++ DropSweat.Import.Mask.
+ */
+export function goldenMask(m: RawMesh): Float32Array {
+  const n = m.positions.length / 3, out = new Float32Array(n);
+  for (let v = 0; v < n; v++) {
+    const y = m.positions[v * 3 + 1];
+    out[v] = y < -0.09 ? 0 : Math.min(1, Math.max(0, 0.5 + y / 0.016));
+  }
+  return out;
+}
+
+export function goldenMaskedBake() {
+  const m = sphereOverFloor();
+  return bakeLoop(buildProxy({ ...m, mask: goldenMask(m) }), GOLDEN_PARAMS, { wetRes: GOLDEN_WET_RES });
+}
+
 /** 20 instants sur 1,1 tour (le dernier franchit la boucle), hors grille des ticks. */
 export function goldenInstants(loopSeconds: number): number[] {
   return Array.from({ length: 20 }, (_, i) => 0.0371 + (i * 1.1 * loopSeconds) / 20);

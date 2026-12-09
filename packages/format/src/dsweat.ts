@@ -321,6 +321,8 @@ export interface DsweatMeta {
   counts: { tracks: number; keys: number; arcs: number; maxConcurrent: number };
   mesh: { nVerts: number; nTris: number; bboxMin: number[]; bboxMax: number[]; hash: number };
   wetMean: number;
+  /** part de la surface qui émet (bloc MASK présent) */
+  maskMean?: number;
   metersPerUV: number;
   params: Record<string, unknown>;
   units: { length: 'm'; radius: 'um'; time: 'tick' };

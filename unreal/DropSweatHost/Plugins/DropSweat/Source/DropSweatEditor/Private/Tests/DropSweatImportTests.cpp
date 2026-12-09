@@ -134,4 +134,62 @@ bool FDropSweatImportFactoryTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// Étape 4.1 : masque d'émission peint (bloc MASK, R8) écrit par le bake TypeScript, relu et importé en texture G8.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatImportMaskTest, "DropSweat.Import.Mask", TestFlags)
+bool FDropSweatImportMaskTest::RunTest(const FString& Parameters)
+{
+	TArray<uint8> Bytes;
+	if (!TestTrue(TEXT("sphere-sweat-mask.dsweat lu"), DropSweatTest::LoadGolden(TEXT("sphere-sweat-mask.dsweat"), Bytes))) return false;
+	FDropSweatFile F;
+	FString Error;
+	if (!TestTrue(TEXT("décodage"), FDropSweatFile::Decode(Bytes, F, Error))) return false;
+	if (!TestTrue(TEXT("bloc MASK présent"), F.Mask.IsValid())) return false;
+	TestEqual(TEXT("masque : largeur de WETM"), F.Mask.Width, F.WetMap.Width);
+	TestEqual(TEXT("masque : hauteur de WETM"), F.Mask.Height, F.WetMap.Height);
+	TestEqual(TEXT("masque : un octet par texel"), F.Mask.Data.Num(), F.Mask.Width * F.Mask.Height);
+	// atlas de référence : sphère à gauche (émet en partie), sol à droite (n'émet pas)
+	int64 Left = 0, Right = 0;
+	for (int32 Y = 0; Y < F.Mask.Height; ++Y)
+		for (int32 X = 0; X < F.Mask.Width; ++X) (X >= F.Mask.Width / 2 + 1 ? Right : Left) += F.Mask.Data[Y * F.Mask.Width + X];
+	TestEqual(TEXT("sol sans émission"), Right, int64(0));
+	TestTrue(TEXT("sphère en partie émettrice"), Left > 0);
+
+	UDropSweatAssetFactory* Factory = NewObject<UDropSweatAssetFactory>();
+	const uint8* Buffer = Bytes.GetData();
+	UDropSweatAsset* Asset = Cast<UDropSweatAsset>(Factory->FactoryCreateBinary(UDropSweatAsset::StaticClass(), GetTransientPackage(),
+		TEXT("DS_TestImportMask"), RF_Transient, nullptr, TEXT("dsweat"), Buffer, Bytes.GetData() + Bytes.Num(), GWarn));
+	if (!TestNotNull(TEXT("asset créé"), Asset)) return false;
+	TestTrue(TEXT("fichier décodé"), Asset->IsValidFile());
+	TestFalse(TEXT("MASK retiré du fichier stocké"), Asset->GetFile().Mask.IsValid());
+	TestFalse(TEXT("WETM retiré du fichier stocké"), Asset->GetFile().WetMap.IsValid());
+	TestEqual(TEXT("mêmes pistes"), Asset->NumTracks, F.Tracks.Num());
+
+	UTexture2D* Tex = Asset->MaskTexture;
+	if (!TestNotNull(TEXT("texture du masque"), Tex)) return false;
+	TestEqual(TEXT("largeur"), int32(Tex->Source.GetSizeX()), F.Mask.Width);
+	TestEqual(TEXT("hauteur"), int32(Tex->Source.GetSizeY()), F.Mask.Height);
+	TestEqual(TEXT("format source G8"), int32(Tex->Source.GetFormat()), int32(TSF_G8));
+	TestFalse(TEXT("sans sRGB"), bool(Tex->SRGB));
+	TestEqual(TEXT("compression"), int32(Tex->CompressionSettings), int32(TC_Grayscale));
+	TestEqual(TEXT("filtrage"), int32(Tex->Filter), int32(TF_Bilinear));
+	TArray64<uint8> Mip;
+	if (TestTrue(TEXT("lecture de la source"), Tex->Source.GetMipData(Mip, 0)))
+	{
+		int32 Mismatch = 0;
+		for (int32 I = 0; I < F.Mask.Data.Num(); ++I) Mismatch += Mip[I] != F.Mask.Data[I];
+		TestEqual(TEXT("texels identiques (ligne 0 = ligne 0)"), Mismatch, 0);
+	}
+
+	// sans bloc MASK : pas de texture (le matériau garde son défaut plein)
+	TArray<uint8> Plain;
+	if (TestTrue(TEXT("StripBlock MASK"), FDropSweatFile::StripBlock(Bytes, "MASK", Plain)))
+	{
+		const uint8* B2 = Plain.GetData();
+		UDropSweatAsset* NoMask = Cast<UDropSweatAsset>(Factory->FactoryCreateBinary(UDropSweatAsset::StaticClass(), GetTransientPackage(),
+			TEXT("DS_TestImportNoMask"), RF_Transient, nullptr, TEXT("dsweat"), B2, Plain.GetData() + Plain.Num(), GWarn));
+		if (TestNotNull(TEXT("asset sans masque"), NoMask)) TestNull(TEXT("pas de texture de masque"), NoMask->MaskTexture.Get());
+	}
+	return true;
+}
+
 #endif

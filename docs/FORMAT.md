@@ -49,6 +49,7 @@ Objet JSON. Champs :
 | `counts` | objet | `{ "tracks", "keys", "arcs", "maxConcurrent" }` |
 | `mesh` | objet | empreinte du proxy : `{ "nVerts", "nTris", "bboxMin": [x,y,z], "bboxMax": [x,y,z], "hash" }` |
 | `wetMean` | nombre | humidité moyenne de la carte sur la boucle (0..1), pour le niveau de détail 2 |
+| `maskMean` | nombre, optionnel | part de la surface qui émet (moyenne du masque pondérée par l'aire), présent si et seulement si le bloc `MASK` l'est |
 | `metersPerUV` | nombre | mètres par unité d'UV de la carte (densité de texels = largeur / `metersPerUV`) |
 | `params` | objet | paramètres complets du solveur (`DropParams`, unités du schéma `params.ts`) |
 | `units` | objet | rappel : `{ "length": "m", "radius": "um", "time": "tick" }` |
@@ -170,6 +171,15 @@ Les passages sont les dépôts des gouttes du fichier (mêmes lignées que les p
 4  u32  hauteur
 8  u8 × largeur × hauteur   R8, même orientation que WETM
 ```
+
+Poids d'émission (`octet / 255`) peint par sommet dans le Studio (étape 4.1), interpolé dans l'atlas aux mêmes texels
+que `WETM`, avec la même marge recopiée ; texels hors atlas à 0. Le bloc n'est écrit que si le masque n'est pas
+uniformément plein : un bake sans masque est identique octet pour octet à un bake au masque plein.
+
+- Bake : les sites de sueur et les points d'arrivée de la pluie sont tirés selon `aire × masque` ; la croissance d'une
+  goutte de sueur est multipliée par le masque du site. Les gouttes peuvent ensuite couler hors des zones masquées.
+- Lecture : la micro-condensation (dessinée dans le matériau) est multipliée par le masque, lu avec un filtrage
+  bilinéaire. Sans bloc, le masque vaut 1.
 
 ## Historique
 

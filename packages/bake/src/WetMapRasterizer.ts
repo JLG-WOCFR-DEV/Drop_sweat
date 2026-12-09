@@ -34,33 +34,17 @@ export class WetMapRasterizer {
     this.data = new Float32Array(width * height * 4);
     this.clear();
     if (!px.cornerUV) throw new Error('WetMapRasterizer : le proxy n\'a pas d\'UV');
-    const uv = px.cornerUV;
     const idx: number[] = [];
     const pos: number[] = [];
     const covered = new Int32Array(width * height).fill(-1);
-    for (let t = 0; t < px.nTris; t++) {
-      const ax = uv[t * 6] * width, ay = uv[t * 6 + 1] * height;
-      const bx = uv[t * 6 + 2] * width, by = uv[t * 6 + 3] * height;
-      const cx = uv[t * 6 + 4] * width, cy = uv[t * 6 + 5] * height;
-      const det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
-      if (Math.abs(det) < 1e-12) continue;
-      const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(width - 1, Math.ceil(Math.max(ax, bx, cx)));
-      const y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(height - 1, Math.ceil(Math.max(ay, by, cy)));
+    forEachUVTexel(px, width, height, (ti, t, u, v) => {
+      if (covered[ti] >= 0) return;
+      covered[ti] = idx.length;
       const a3 = px.tri[t * 3] * 3, b3 = px.tri[t * 3 + 1] * 3, c3 = px.tri[t * 3 + 2] * 3;
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-        const px_ = x + 0.5, py_ = y + 0.5;
-        const u = ((px_ - ax) * (cy - ay) - (cx - ax) * (py_ - ay)) / det;
-        const v = ((bx - ax) * (py_ - ay) - (px_ - ax) * (by - ay)) / det;
-        const e = -1e-4;
-        if (u < e || v < e || u + v > 1 - e) continue;
-        const ti = y * width + x;
-        if (covered[ti] >= 0) continue;
-        covered[ti] = idx.length;
-        const w = 1 - u - v;
-        idx.push(ti);
-        pos.push(w * px.pos[a3] + u * px.pos[b3] + v * px.pos[c3], w * px.pos[a3 + 1] + u * px.pos[b3 + 1] + v * px.pos[c3 + 1], w * px.pos[a3 + 2] + u * px.pos[b3 + 2] + v * px.pos[c3 + 2]);
-      }
-    }
+      const w = 1 - u - v;
+      idx.push(ti);
+      pos.push(w * px.pos[a3] + u * px.pos[b3] + v * px.pos[c3], w * px.pos[a3 + 1] + u * px.pos[b3 + 1] + v * px.pos[c3 + 1], w * px.pos[a3 + 2] + u * px.pos[b3 + 2] + v * px.pos[c3 + 2]);
+    });
     this.texIndex = Int32Array.from(idx);
     this.texPos = Float32Array.from(pos);
     // regroupement par cellule 3D (tri par clé de hachage)
@@ -100,6 +84,24 @@ export class WetMapRasterizer {
   }
 
   get coveredTexels(): number { return this.texIndex.length; }
+
+  /**
+   * Champ par sommet du proxy (ex. masque d'émission) rendu dans l'espace UV, mêmes texels couverts et même marge que
+   * la carte d'humidité : interpolation barycentrique, premier triangle gagnant, texels hors atlas à `outside`.
+   */
+  sampleVertexField(px: Proxy, field: ArrayLike<number>, outside = 0): Float32Array {
+    const { width, height } = this;
+    const out = new Float32Array(width * height).fill(outside);
+    const done = new Uint8Array(width * height);
+    forEachUVTexel(px, width, height, (ti, t, u, v) => {
+      if (done[ti]) return;
+      done[ti] = 1;
+      out[ti] = (1 - u - v) * field[px.tri[t * 3]] + u * field[px.tri[t * 3 + 1]] + v * field[px.tri[t * 3 + 2]];
+    });
+    const L = this.dilate;
+    for (let k = 0; k < L.length; k += 2) out[L[k]] = out[L[k + 1]];
+    return out;
+  }
 
   clear(): void {
     const d = this.data;
@@ -146,6 +148,33 @@ export class WetMapRasterizer {
     for (let k = 0; k < L.length; k += 2) {
       const o = L[k] * 4, s = L[k + 1] * 4;
       d[o] = d[s]; d[o + 1] = d[s + 1]; d[o + 2] = d[s + 2]; d[o + 3] = d[s + 3];
+    }
+  }
+}
+
+/**
+ * Parcourt les texels dont le centre tombe dans un triangle de l'atlas (tolérance 1e-4), triangle par triangle :
+ * `cb(indice du texel, triangle, u, v)` (barycentriques du proxy). Un texel partagé est visité une fois par triangle ;
+ * l'appelant garde le premier.
+ */
+export function forEachUVTexel(px: Proxy, width: number, height: number, cb: (ti: number, t: number, u: number, v: number) => void): void {
+  if (!px.cornerUV) throw new Error("WetMapRasterizer : le proxy n'a pas d'UV");
+  const uv = px.cornerUV;
+  for (let t = 0; t < px.nTris; t++) {
+    const ax = uv[t * 6] * width, ay = uv[t * 6 + 1] * height;
+    const bx = uv[t * 6 + 2] * width, by = uv[t * 6 + 3] * height;
+    const cx = uv[t * 6 + 4] * width, cy = uv[t * 6 + 5] * height;
+    const det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    if (Math.abs(det) < 1e-12) continue;
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(width - 1, Math.ceil(Math.max(ax, bx, cx)));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(height - 1, Math.ceil(Math.max(ay, by, cy)));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const px_ = x + 0.5, py_ = y + 0.5;
+      const u = ((px_ - ax) * (cy - ay) - (cx - ax) * (py_ - ay)) / det;
+      const v = ((bx - ax) * (py_ - ay) - (px_ - ax) * (by - ay)) / det;
+      const e = -1e-4;
+      if (u < e || v < e || u + v > 1 - e) continue;
+      cb(y * width + x, t, u, v);
     }
   }
 }

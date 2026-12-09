@@ -4,13 +4,15 @@ import { bakeLoop } from '@drop-sweat/bake';
 
 export interface BakeRequest {
   positions: Float32Array; indices: Uint32Array | null; uvs: Float32Array | null;
+  /** masque d'émission par sommet (étape 4.1) ; null = partout */
+  mask: Float32Array | null;
   params: DropParams; wetRes: number; metersPerUV: number;
 }
 
 self.onmessage = (e: MessageEvent<BakeRequest>) => {
   const r = e.data;
   try {
-    const px = buildProxy({ positions: r.positions, indices: r.indices ?? undefined, uvs: r.uvs ?? undefined });
+    const px = buildProxy({ positions: r.positions, indices: r.indices ?? undefined, uvs: r.uvs ?? undefined, mask: r.mask ?? undefined });
     const { bytes, report } = bakeLoop(px, r.params, {
       wetRes: r.wetRes, metersPerUV: r.metersPerUV,
       onProgress: (msg) => self.postMessage({ kind: 'progress', msg }),

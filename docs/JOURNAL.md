@@ -1101,3 +1101,108 @@ d'avant, sur 1 024 000 pixels :
 
 Section « Guide d'intégration en jeu » du README du plugin : réglages (intensité, sécheresse), niveaux de détail,
 ISM, Niagara ou hybride, `stat DropSweat` et minuteurs Insights, banc, balayage, coûts mesurés.
+
+## 2026-12-09 — Étape 4.1 (masque d'émission peint)
+
+### Studio
+
+- Le panneau **Masque** donne :
+  - un pinceau au clic gauche ; la vue tourne au clic droit et zoome à la molette ;
+  - un rayon en mm, une force, et un mode peindre ou effacer ;
+  - les boutons « Tout émettre », « Rien » et « Inverser » ;
+  - un affichage bleu là où le support émet, rouge ailleurs.
+- Le curseur est une sphère filaire du rayon du pinceau.
+- Le masque est stocké **par sommet du proxy soudé** (`proxy.mask`, déjà lu par les sites et la pluie, PLAN §4.2.5).
+  - Les coins d'un même point partagent la valeur, donc pas de couture d'UV.
+  - L'attribut `dsMask` des sommets de rendu ne sert qu'à l'affichage.
+- Touche de pinceau : poids `(1 − (d/r)²)² × force`, distance 3D en repère du support.
+- En fin de trait :
+  - le solveur live est reconstruit ;
+  - le masque rendu dans l'atlas borne la micro-condensation de l'aperçu ;
+  - le masque est gardé dans la mémoire du navigateur, par scène et par nombre de sommets. C'est un confort ; en
+    navigation privée, le masque reste en mémoire.
+- `?mask=y+` (axe `x`, `y` ou `z`, sens `+` ou `-`) donne un masque procédural pour les captures, `?showmask` l'affichage.
+
+### Bake et format
+
+- `WetMapRasterizer.sampleVertexField` rend un champ par sommet dans l'atlas :
+  - mêmes texels couverts que la carte d'humidité, par la boucle `forEachUVTexel` maintenant partagée ;
+  - même marge recopiée ;
+  - interpolation barycentrique.
+- `bakeLoop` écrit le bloc `MASK` (R8, dimensions de `WETM`) et `META.maskMean`, la part émettrice pondérée par
+  l'aire.
+- Masque uniformément plein : pas de bloc, et fichier **identique octet pour octet** à un bake sans masque. Les
+  hachages et fichiers de référence existants sont inchangés.
+- `docs/FORMAT.md` précise le sens du bloc. La version du format reste 1, puisque le bloc était déjà prévu.
+
+### Lecture
+
+- **Three.js** :
+  - `applyWetness` lit le masque (texture R8 filtrée, `maskTextureFromImage`, défaut blanc 1 × 1) et multiplie la
+    micro-condensation, comme le demande PLAN §5.3.4 (présence = intensité × masque × repousse) ;
+  - `setMask()` change de masque ;
+  - `DropSweatPlayer` applique le bloc `MASK` du fichier.
+- **Unreal** :
+  - la fabrique crée `<asset>_Mask` (G8, `TC_Grayscale`, bilinéaire, sans sRGB, sans mip) dans
+    `UDropSweatAsset::MaskTexture`, et retire `MASK` du fichier stocké, comme `WETM` ;
+  - `MF_DropSweat_Wetness` échantillonne `DropSweat_MaskMap` (défaut `T_DropSweat_FullMask`, G8 255) à l'UV du support
+    et multiplie l'entrée `MicroMask` du nœud Custom, sans changement du HLSL ;
+  - le composant écrit le paramètre : texture de l'asset, ou défaut du parent.
+- Les gouttes, elles, ne sont pas masquées à la lecture : le masque agit au bake. Une goutte peut couler hors de la
+  zone émettrice, ce qui est voulu (sueur du front qui coule sur la joue).
+
+### Tests
+
+- **Web**, 46 tests verts :
+  - `mask.test.ts` :
+    - champ affine reproduit à 1e-5 dans l'atlas ;
+    - marge remplie ;
+    - aucun site de sueur hors masque, et 1,7 fois moins de sites avec la moitié du support masquée ;
+    - bloc `MASK` aux dimensions de `WETM`, avec les valeurs attendues ;
+    - `maskMean` de 0,5 à ±0,05 près ;
+    - bake au masque plein identique au bit près ;
+  - nouveau fichier de référence `tools/golden/sphere-sweat-mask.dsweat` : bake masqué reproduit octet pour octet.
+- **Unreal**, 13 tests verts. `DropSweat.Import.Mask` relit le fichier masqué écrit par TypeScript :
+  - bloc décodé, sol sans émission ;
+  - texture G8 texel pour texel (ligne 0 = ligne 0) ;
+  - `MASK` retiré du fichier stocké ;
+  - pas de texture sans bloc.
+- **Pinceau** (`pnpm shots:paint`, Playwright sur le Studio réel, sans masque procédural) : « Rien » donne 0 %, un
+  trait de souris 2,0 %, le clic droit ne peint pas, le masque est retrouvé après rechargement, et l'effacement
+  donne 0,7 %.
+
+### Captures regardées
+
+- **Studio** (`tools/shots/mask41.json`, sorties `tools/shots/out/s41`) :
+  - sphère en sueur avec `mask=y+` : gouttes nées sur l'hémisphère haut seulement, rigoles qui descendent ensuite ;
+    1 466 instances contre 1 908 sans masque ;
+  - vue de diagnostic (micro-condensation en bleu, preset condensation) : la micro-condensation s'arrête à la
+    frontière, en live comme depuis le fichier baké ;
+  - pluie fine sur le rebord avec `mask=x-` : moins de pluie, donc pierre moins sombre ;
+  - trait de pinceau (`41_paint_stroke.png`) : bande bleue sur fond rouge.
+- **Unreal** (`build.ps1 -Shots -Scene character -Masked -Micro 0.6`, sorties `tools/shots/out/ue41`) :
+  - variante `pnpm character --mask`, où seul le haut du tronc transpire (rampe de 4 cm autour de y = 0,42 m) :
+    34 235 pistes, 16,6 Mo ;
+  - importée par le commandlet en `DS_CharacterSweatMask` + `DSB_CharacterMask` ;
+  - retard au squelette : 0 cm.
+  - À 1,3 m, la micro-condensation est trop fine pour l'œil. Elle est isolée par différence d'images (`-Micro 0.6`
+    contre `-Micro 0`). Pixels modifiés par bande de 100 px, du haut vers le bas :
+
+    | Variante | Bandes 1 à 8 |
+    | --- | --- |
+    | masquée | 178, 459, 586, 399, 78, 58, 56, 35 |
+    | complète | 158, 312, 518, 439, 305, 315, 319, 417 |
+
+    La micro-condensation reste sur le haut du tronc : l'orientation du masque dans Unreal est juste. Le reste des
+    bandes basses vient du bruit de l'anticrénelage temporel (halo autour de la silhouette dans la différence).
+- **Non-régression** (captures habituelles du rebord et du personnage contre les copies d'avant) : écart moyen de
+  0,08 à 0,39, dans le bruit de l'anticrénelage, comme au jalon 3.8.
+
+### Remarques
+
+- La régénération du contenu affiche parfois `T_DropSweat_Dry … contains no miplevels` : deux avertissements sur un
+  des deux lancements consécutifs. Le message vient de `UTexture2D::CreateResource` pendant le remplissage de la
+  texture 1 × 1 existante. Ce code n'a pas changé, et la nouvelle texture pleine du masque, remplie de la même façon,
+  n'en produit pas. Attendre la compilation (`FTextureCompilingManager::FinishCompilation`) ne le supprime pas ;
+  laissé tel quel. L'asset enregistré est correct : matériaux compilés sans erreur, captures identiques.
+- Le Studio ne relit pas le masque d'un `.dsweat` existant. Le masque se repeint, ou se garde dans le navigateur.
