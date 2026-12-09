@@ -165,6 +165,36 @@ export interface DropSweatPlayerOptions {
 
 const _v2 = new Vector2(), _c = new Vector3(), _q = new Quaternion(), _s = new Sphere();
 
+/** Pixels d'écran par millimètre au point de l'hôte le plus proche de la caméra (sphère englobante). */
+export function hostPxPerMm(host: Mesh, camera: Camera, renderer?: DropSweatPlayerOptions['renderer']): number {
+  const g = host.geometry;
+  if (!g.boundingSphere) g.computeBoundingSphere();
+  _s.copy(g.boundingSphere!).applyMatrix4(host.matrixWorld);
+  camera.getWorldPosition(_c);
+  const dist = Math.max(1e-3, _c.distanceTo(_s.center) - _s.radius);
+  const h = renderer ? renderer.getDrawingBufferSize(_v2).y : 1080;
+  const cam = camera as Camera & { isPerspectiveCamera?: boolean; fov?: number; zoom?: number; top?: number; bottom?: number };
+  let pxPerM: number;
+  if (cam.isPerspectiveCamera) pxPerM = h / (2 * dist * Math.tan(((cam.fov! * Math.PI) / 180) / 2)) * (cam.zoom ?? 1);
+  else pxPerM = (h * (cam.zoom ?? 1)) / Math.max(1e-6, (cam.top ?? 1) - (cam.bottom ?? -1));
+  return pxPerM * 1e-3;
+}
+
+/** Niveau suivant : entrée dans un niveau plus grossier sous le seuil, retour au-dessus du seuil × (1 + marge). */
+export function nextLod(lod: number, pxPerMm: number, o: Required<Omit<DropSweatLodOptions, 'force'>>): number {
+  const k = 1 + o.hysteresis;
+  if (lod === 0 && pxPerMm < o.lod1PxPerMm) lod = 1;
+  if (lod === 1 && pxPerMm >= o.lod1PxPerMm * k) lod = 0;
+  if (lod === 1 && pxPerMm < o.lod2PxPerMm) lod = 2;
+  if (lod === 2 && pxPerMm >= o.lod2PxPerMm * k) lod = pxPerMm >= o.lod1PxPerMm * k ? 0 : 1;
+  return lod;
+}
+
+/** Réglages des niveaux de détail, valeurs par défaut comprises (lecteur et mode live). */
+export function lodDefaults(L: DropSweatLodOptions = {}): Required<Omit<DropSweatLodOptions, 'force'>> & { force?: 0 | 1 | 2 } {
+  return { lod1PxPerMm: L.lod1PxPerMm ?? 4, lod2PxPerMm: L.lod2PxPerMm ?? 0.5, dropMinPixels: L.dropMinPixels ?? 1.5, hysteresis: L.hysteresis ?? 0.15, force: L.force };
+}
+
 /**
  * Lecteur d'une boucle bakée (PLAN §5.5). Les gouttes sont un `DropField` enfant de l'hôte (repère local) ; le
  * matériau de l'hôte reçoit l'humidité de la carte du fichier.
@@ -229,8 +259,7 @@ export class DropSweatPlayer {
     this.poseClock = poseClockOf(meta);
     this.renderer = opts.renderer;
     this.wetGain = opts.wetGain ?? 1.5;
-    const L = opts.lod ?? {};
-    this.lodOpts = { lod1PxPerMm: L.lod1PxPerMm ?? 4, lod2PxPerMm: L.lod2PxPerMm ?? 0.5, dropMinPixels: L.dropMinPixels ?? 1.5, hysteresis: L.hysteresis ?? 0.15, force: L.force };
+    this.lodOpts = lodDefaults(opts.lod);
 
     // rattachement
     const rest = ProxySampler.fromFile(file);
@@ -304,26 +333,9 @@ export class DropSweatPlayer {
     const o = this.lodOpts;
     if (o.force !== undefined) return o.force;
     if (!camera) return 0;
-    const g = this.host.geometry;
-    if (!g.boundingSphere) g.computeBoundingSphere();
-    _s.copy(g.boundingSphere!).applyMatrix4(this.host.matrixWorld);
-    camera.getWorldPosition(_c);
-    const dist = Math.max(1e-3, _c.distanceTo(_s.center) - _s.radius);
-    const h = this.renderer ? this.renderer.getDrawingBufferSize(_v2).y : 1080;
-    const cam = camera as Camera & { isPerspectiveCamera?: boolean; fov?: number; zoom?: number; top?: number; bottom?: number };
-    let pxPerM: number;
-    if (cam.isPerspectiveCamera) pxPerM = h / (2 * dist * Math.tan(((cam.fov! * Math.PI) / 180) / 2)) * (cam.zoom ?? 1);
-    else pxPerM = (h * (cam.zoom ?? 1)) / Math.max(1e-6, (cam.top ?? 1) - (cam.bottom ?? -1));
-    const pxPerMm = pxPerM * 1e-3;
+    const pxPerMm = hostPxPerMm(this.host, camera, this.renderer);
     this.stats.pxPerMm = pxPerMm;
-    const k = 1 + o.hysteresis;
-    let lod = this.lod;
-    // entrée dans un niveau plus grossier sous le seuil, retour au-dessus du seuil × (1 + marge)
-    if (lod === 0 && pxPerMm < o.lod1PxPerMm) lod = 1;
-    if (lod === 1 && pxPerMm >= o.lod1PxPerMm * k) lod = 0;
-    if (lod === 1 && pxPerMm < o.lod2PxPerMm) lod = 2;
-    if (lod === 2 && pxPerMm >= o.lod2PxPerMm * k) lod = pxPerMm >= o.lod1PxPerMm * k ? 0 : 1;
-    return lod;
+    return nextLod(this.lod, pxPerMm, o);
   }
 
   /** À chaque image : avance le temps, choisit le niveau de détail, évalue les pistes et met à jour l'humidité. */

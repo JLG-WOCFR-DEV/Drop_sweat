@@ -77,6 +77,12 @@ importers:
 
   packages/three:
     devDependencies:
+      '@drop-sweat/bake':
+        specifier: workspace:*
+        version: link:../bake
+      '@drop-sweat/core':
+        specifier: workspace:*
+        version: link:../core
       '@drop-sweat/format':
         specifier: workspace:*
         version: link:../format

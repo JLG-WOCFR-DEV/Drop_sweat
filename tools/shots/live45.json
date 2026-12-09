@@ -1,0 +1,7 @@
+[
+  { "name": "live-webgpu-a", "page": "live.html", "query": "t=6" },
+  { "name": "live-webgl-a", "page": "live.html", "query": "webgl=1&t=6" },
+  { "name": "live-webgpu-b", "page": "live.html", "query": "t=20" },
+  { "name": "live-webgl-b", "page": "live.html", "query": "webgl=1&t=20" },
+  { "name": "live-tilt", "page": "live.html", "query": "t=14&auto=0" }
+]

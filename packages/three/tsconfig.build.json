@@ -8,5 +8,5 @@
     "outDir": "dist/types",
     "types": []
   },
-  "include": ["src", "../format/src"]
+  "include": ["src", "../format/src", "../core/src", "../bake/src"]
 }

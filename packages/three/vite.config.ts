@@ -1,5 +1,5 @@
 // Build de bibliothèque de @drop-sweat/three (jalon 2.6) : un module ES, `three` reste externe (dépendance pair),
-// `@drop-sweat/format` (privé) est inclus dans le paquet.
+// `@drop-sweat/format`, `@drop-sweat/core` et `@drop-sweat/bake` (privés) sont inclus dans le paquet (mode live, étape 4.5).
 import { defineConfig } from 'vite';
 
 export default defineConfig({

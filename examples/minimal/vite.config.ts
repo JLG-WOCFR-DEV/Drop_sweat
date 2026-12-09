@@ -9,5 +9,10 @@ if (!existsSync(dist)) throw new Error('paquet non construit : lancer « pnpm --
 export default defineConfig({
   resolve: { alias: { '@drop-sweat/three': dist }, dedupe: ['three'] },
   // three/webgpu pèse à lui seul environ 1 Mo minifié
-  build: { target: 'es2022', chunkSizeWarningLimit: 1200 },
+  build: {
+    target: 'es2022',
+    chunkSizeWarningLimit: 1200,
+    // deux pages : le lecteur de boucle (jalon 2.6) et le mode live (étape 4.5)
+    rolldownOptions: { input: { main: fileURLToPath(new URL('index.html', import.meta.url)), live: fileURLToPath(new URL('live.html', import.meta.url)) } },
+  },
 });

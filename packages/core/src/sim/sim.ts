@@ -1141,9 +1141,15 @@ export function computeVertexNormals(px: Proxy): Float64Array {
 /** Exposition à la pluie par triangle (PLAN §4.2.6) : fraction de 4 rayons qui ne touchent rien. */
 export function computeExposure(px: Proxy, dx: number, dy: number, dz: number): Float64Array {
   const ex = new Float64Array(px.nTris);
+  computeExposureRange(px, dx, dy, dz, ex, 0, px.nTris);
+  return ex;
+}
+
+/** Exposition des triangles [t0, t1) seulement (calcul découpé sur plusieurs images, mode live). */
+export function computeExposureRange(px: Proxy, dx: number, dy: number, dz: number, ex: Float64Array, t0: number, t1: number): void {
   const offs = [[1 / 3, 1 / 3], [0.6, 0.2], [0.2, 0.6], [0.2, 0.2]];
   const P = [0, 0, 0];
-  for (let t = 0; t < px.nTris; t++) {
+  for (let t = t0; t < t1; t++) {
     let free = 0;
     for (const [u, v] of offs) {
       baryPos(px, t, u, v, P);
@@ -1153,7 +1159,6 @@ export function computeExposure(px: Proxy, dx: number, dy: number, dz: number): 
     }
     ex[t] = free / offs.length;
   }
-  return ex;
 }
 
 /** Table d'alias de Vose (déterministe). */

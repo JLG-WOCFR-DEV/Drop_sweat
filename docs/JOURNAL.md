@@ -1618,3 +1618,148 @@ le traverse en oblique (sans effet sur la mesure de durée).
   dans la chaîne d'un os, l'identité au bit près des bakes animés n'est pas garantie (aucun des fichiers testés n'en a).
 - Les captures du Studio passent les paramètres d'URL par un fichier JSON : sous Git Bash, un argument `…=/repo/…`
   est converti en chemin Windows (`MSYS_NO_PATHCONV=1`).
+
+## 2026-12-09 — Étape 4.5 (mode live en jeu web)
+
+### API
+
+- `DropSweatLive` (`packages/three/src/DropSweatLive.ts`, exporté par `@drop-sweat/three`) : le solveur `DropSim`
+  tourne dans le jeu et remplit un `DropField` enfant de l'hôte. Construit depuis le `Mesh` / `SkinnedMesh` lui-même :
+  positions, index et canal d'UV lus par `getComponent` (attributs entrelacés ou quantifiés compris), masque
+  d'émission par sommet en option.
+- Ordre d'une image (`update(dt, camera)`) :
+  1. niveau de détail ;
+  2. gravité ;
+  3. pose ;
+  4. pluie ;
+  5. ticks fixes ;
+  6. remplissage du champ ;
+  7. envoi de la carte d'humidité.
+
+  Le niveau de détail reprend les règles du lecteur, factorisées dans `hostPxPerMm`, `nextLod` et `lodDefaults` de
+  `DropSweatPlayer.ts`. Au niveau 2 (et en pause), le solveur est gelé et le temps en retard n'est pas rattrapé.
+- Gravité : `(worldGravity − inertia · a) · q⁻¹`, où `q` est la rotation monde de l'hôte (`getWorldQuaternion`) et
+  `a` son accélération monde. `a` est dérivée deux fois de la position, lissée sur 80 ms et bornée à 3 g ; un saut de
+  plus d'un mètre la remet à zéro. Elle est passée par `setGravity` avant `setPose`, qui y lit la gravité.
+- Support skinné : les sommets du proxy sont posés par les matrices d'os de l'image. Celles-ci sont composées une
+  fois par os (`bindMatrixInverse · os.matrixWorld · boneInverse · bindMatrix`) au lieu d'une fois par sommet et par
+  influence dans `applyBoneTransform`. Les os et l'inverse de liaison en mode attaché sont mis à jour sur place :
+  l'`AnimationMixer` doit avoir tourné avant `update`. Le solveur reçoit la pose (`setPose`) ; les gouttes sont
+  dessinées sur la surface déformée.
+- Ticks : 1/120 s, au plus `maxTicksPerFrame` (4) et `maxStepMs` (4 ms, la limite que le PLAN §7 fixe au live du Studio sur le fil principal, reprise pour le jeu) par
+  image. Le temps en retard au-delà est abandonné (`stats.dropped`) : la simulation ralentit au lieu de faire chuter
+  la cadence.
+- Humidité : `WetMapRasterizer` alimenté par `onDeposit`, dilaté et envoyé au GPU au plus toutes les 50 ms. Le
+  temps du matériau est le temps simulé ; la micro-condensation est réglée par preset comme dans le Studio
+  (sueur 0,12, condensation 0,6).
+- `PosedProxy` et `fillFromSim` passent du Studio (`simBridge.ts`) au paquet ; le Studio les réimporte. Un
+  changement en passant : une goutte immobile pointe vers la gravité projetée sur la surface, et non plus vers −Y de
+  l'objet (faux dès que l'hôte est tourné). La forme des gouttes posées change à peine (pas de capture à refaire).
+- Paquet : `@drop-sweat/core` et `@drop-sweat/bake` rejoignent `format` parmi les dépendances incluses. Le
+  `tsconfig.build.json` et `scripts/dts.mjs` réécrivent les trois chemins privés. Le module fait 159 Ko non minifié
+  (50 Ko gzip ; 49,8 Ko non minifié au jalon 2.6). Une application qui n'importe que `DropSweatPlayer` reste à 44 Ko après élagage (vérifié
+  par un build Vite, ni `DropSim` ni `WetMapRasterizer` dedans).
+
+### Pluie : direction relative
+
+`rainDir` est lu dans le repère de l'objet, et seulement par `buildRain`, qui garde l'exposition en cache. En live,
+un hôte qui tourne sous la pluie la recevrait donc de travers. `worldRainDirection` (défaut : `rainDir` des
+paramètres, lu comme direction monde) est ramenée dans le repère de l'hôte à la création. Ensuite, quand l'écart
+dépasse `rainUpdateAngle` (8°), l'exposition est recalculée.
+
+Un recalcul d'un bloc coûte 99 ms sur LeePerrySmith (4 rayons × 17 684 triangles) : c'est un à-coup inacceptable en
+jeu. Il est donc découpé :
+- `computeExposureRange` dans le cœur, et `computeExposure` l'appelle sur tout l'intervalle : même ordre
+  d'opérations, hachages de référence inchangés ;
+- tranches de 256 triangles, au moins une par image, jusqu'à `rainBudgetMs` (2 ms) ;
+- bascule d'un coup à la fin.
+
+Un calcul en cours n'est pas relancé par une nouvelle rotation, sinon un hôte qui tourne sans cesse ne verrait jamais
+la nouvelle direction. Le test vérifie que l'exposition découpée est égale à celle d'un bloc.
+
+### Tests (`packages/three/test/live.test.ts`, 8)
+
+- Hôte tourné (Euler 0,7 ; 0,2 ; −0,4), 240 ticks : gravité égale au bit près à `(0, −9,81, 0) · q⁻¹`, état des
+  gouttes égal au bit près (FNV sur tri, u, v, vol, vel) à un `DropSim` direct avec cette gravité. Les gouttes qui
+  coulent descendent dans le monde (cos > 0,8).
+- Rotation continue sur 360 images à 60 images/s : gravité exacte à chaque image, 720 ticks, 2 par image.
+- `SkinnedMesh` d'un os retourné de 180° et décalé : proxy posé égal à la transformation de l'os (< 1e-6). Dans le
+  repère de repos, les gouttes coulent vers +Y (cos > 0,8). Chaque instance est l'image par l'os de la position du
+  solveur.
+- Deux os, poids mélangés, hôte déplacé et tourné : pose égale à `SkinnedMesh.applyBoneTransform` (< 1e-7, positions
+  en Float32).
+- Plafond de 4 ticks (1 s demandée : 4 faits, 116 abandonnés), demi-tick gardé en réserve, pause et niveau 2 gelés.
+- Inertie : hôte accéléré à 5 m/s² → gravité objet (−5,0 ; −9,81 ; 0) ; téléportation de 10 m → accélération nulle.
+- Pluie : direction à la création sur un hôte déjà tourné, pas de recalcul sous 8°, recalcul après 90° en
+  ⌈3 008/256⌉ = 12 images (budget nul), exposition égale au calcul d'un bloc, seuls les triangles face à la pluie
+  tirés.
+- Humidité : texels mouillés après 2 s, temps du matériau = temps simulé, `reset` (tick 0, carte sèche).
+
+Les tests qui comptent les ticks fixent `maxStepMs` très haut : avec le budget par défaut, une machine chargée
+abandonnait un tick (719 au lieu de 720).
+
+Suite complète : 69 tests verts, hachages de référence inchangés. `shots:paint` vert (Studio sur le code déplacé).
+
+### Coût CPU
+
+`pnpm bench:live` (Node, un fil, 60 images/s soit 2 ticks par image, 20 s de chauffe puis 1 200 images, budget levé
+pour mesurer le coût réel) :
+
+| Cas | Triangles | Gouttes (coulent) | Image | p99 | Pose | Ticks (par tick) | Remplissage |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| canette, condensation, balancement | 1 024 | 1 133 (241) | 1,91 ms | 2,66 | 0,004 | 1,69 (0,85) | 0,22 |
+| Lee, sueur, tête qui tourne | 17 684 | 3 588 (241) | 4,44 ms | 5,69 | 0,001 | 3,86 (1,93) | 0,58 |
+| Lee, pluie légère, tête qui tourne | 17 684 | 1 381 (14) | 2,55 ms | 4,95 | 0,001 | 0,52 (0,26) | 0,25 |
+| Lee skinné (2 os), sueur, se penche | 17 684 | 3 471 (234) | 5,33 ms | 6,69 | 0,78 | 3,64 (1,82) | 0,90 |
+
+- Pluie sur la tête qui tourne : 21 recalculs d'exposition en 1 200 images (un toutes les 57), 1,79 ms par image en
+  moyenne, pic d'image 4,9 ms au lieu de 100 ms.
+- Pose skinnée : 1,37 ms avec `applyBoneTransform` par sommet, 0,78 ms avec les matrices composées une fois par os.
+  Le reste est `setPose` et les normales de la pose (17 684 triangles chacun).
+- Navigateur (`node tools/shots/live-perf.mjs`, Chrome sans interface, build de production, canette, 600 images
+  après 10 s) :
+  - WebGPU : 1,54 ms par image (max 3,1) à 127 images/s, soit 0,94 tick par image ;
+  - WebGL 2 : 1,73 ms (max 3,5) ;
+  - aucun tick abandonné.
+
+  Le tick y coûte environ 1,4 ms contre 0,85 sous Node, sur le même fil que le rendu.
+- **Budget de 4 ms par image (limite du live du Studio au PLAN §7, reprise pour le jeu ; pas de ligne au §11) : tenu sur la canette, dépassé sur une
+  tête de 17 700 triangles** : 4,4 ms en rigide (+11 %), 5,3 ms en skinné (+33 %). La cause est la même qu'au
+  bake : 1,9 ms par tick pour 3 600 gouttes, au-dessus des 1,5 ms du §11, dont `merge` fait plus de la moitié.
+  Avec le budget par défaut, les deux ticks passent quand même : le second démarre avant 4 ms. Une image coûte donc
+  environ 4,5 ms et la simulation reste en temps réel. L'optimisation de `merge` (étape 4.6) profite directement au
+  live.
+
+### Exemple et captures
+
+- `examples/minimal/live.html` (`src/live.ts`) : canette froide (profil de révolution de 66 × 122 mm, métal rouge),
+  preset condensation à croissance accélérée (`growthRate` 2,5e-9, sites en 3 s). Commandes :
+  - balancement scripté ;
+  - inclinaison au curseur ou Maj + glisser ;
+  - inertie 0,6 ;
+  - « secouer » (ressort amorti de 2,5 Hz) ;
+  - reset.
+
+  `?shot=1&t=…` simule t secondes à 60 images/s avec un budget levé, pour un même nombre de ticks sur toute machine.
+  Vite construit deux pages (`rolldownOptions.input`).
+- `tools/shots/shots.mjs` : champ `page` d'une capture. `tools/shots/live45.json` (`out/s45`), en développement et en
+  build de production, avec les mêmes nombres :
+  - à 6 s : 919 gouttes et 66 arcs, en WebGPU comme en WebGL 2 ;
+  - à 20 s : 1 126 gouttes et 25 arcs, identiques entre les deux moteurs ;
+  - `live-tilt` (14 s, debout) : traînées verticales.
+
+  Ce que montrent les images : gouttes et traînées sombres en biais, dans le sens de la pente du moment. Les gouttes
+  s'accumulent sous l'épaulement supérieur et sur le bord du couvercle, et des gouttes détachées tombent sous la
+  canette.
+- Exemple du lecteur (`example26.json`) inchangé sur le build à deux pages. Studio : `45_studio_glb_anim_live` et
+  `45_studio_plane_sweat` rendus comme avant.
+
+### Écarts et limites
+
+- La pluie suit la rotation de l'hôte, pas celle des os : sur un `SkinnedMesh`, l'exposition est calculée sur la
+  géométrie de repos.
+- Les gouttes détachées (arcs) ignorent le reste de la scène : elles traversent le sol de l'exemple.
+- Le mode live n'est pas déterministe d'une machine à l'autre dès que le budget abandonne des ticks, ou que les pas
+  d'image diffèrent. Il l'est à pas d'image égaux et budget levé : c'est ce qu'utilisent les captures.
+- Pas de mode live côté Unreal : l'étape porte sur le jeu web. Un portage du solveur en C++ ou en Rust (étape 4.6)
+  en serait la condition.

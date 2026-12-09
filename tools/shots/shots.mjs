@@ -2,7 +2,7 @@
 // Usage : node tools/shots/shots.mjs [liste.json | url-query ...] [--headed] [--out dir] [--root dir] [--preview]
 // --root : application Vite servie (défaut apps/studio ; examples/minimal pour l'exemple du jalon 2.6).
 // --preview : sert le build de production (dist/, à construire avant) au lieu du serveur de développement.
-// Sans argument : liste par défaut tools/shots/list.json.
+// Sans argument : liste par défaut tools/shots/list.json. Champ `page` d'une capture : page servie (ex. live.html).
 import { createServer, preview } from 'vite';
 import { chromium } from '@playwright/test';
 import { readFileSync, mkdirSync, existsSync } from 'node:fs';
@@ -45,7 +45,7 @@ page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') 
 page.on('pageerror', (e) => console.log(`[page error] ${e.message}`));
 let failed = 0;
 for (const s of shots) {
-  const url = `${base}?${s.query}${s.query.includes('shot=') ? '' : '&shot=1'}`;
+  const url = `${base}${s.page ?? ''}?${s.query}${s.query.includes('shot=') ? '' : '&shot=1'}`;
   const t0 = Date.now();
   try {
     await page.goto(url);

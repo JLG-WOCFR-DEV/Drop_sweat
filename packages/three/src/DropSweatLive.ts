@@ -1,0 +1,480 @@
+/**
+ * Mode live en jeu web (étape 4.5) : le solveur `DropSim` tourne dans le jeu et remplit un `DropField`, pour les
+ * supports dont la gravité relative change en continu (objet qu'on tourne, véhicule, personnage qui se penche), là
+ * où un fichier rejoué ne suit pas.
+ *
+ * À chaque image :
+ * - gravité monde (défaut −9,81 m/s² en y), moins l'accélération de l'hôte si `inertia` > 0, ramenée dans le repère
+ *   de l'hôte par sa rotation monde ;
+ * - support skinné : pose des sommets du proxy par les os de l'image (`applyBoneTransform`), passée au solveur
+ *   (`setPose`, la marche reste faite dans la géométrie de repos) et utilisée pour dessiner les gouttes ;
+ * - ticks fixes de 1/120 s, au plus `maxTicksPerFrame` et `maxStepMs` par image (le temps en retard est abandonné) ;
+ * - carte d'humidité rastérisée au fil des dépôts, envoyée au GPU au plus toutes les `wetUploadInterval` s.
+ *
+ * ```ts
+ * const live = new DropSweatLive(mesh, { preset: 'condensation', renderer });
+ * renderer.setAnimationLoop(() => { live.update(timer.getDelta(), camera); renderer.render(scene, camera); });
+ * ```
+ */
+import { Vector3, Quaternion, Matrix4, AttachedBindMode, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
+import { DropSim, buildProxy, computeExposureRange, hash32, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy } from '@drop-sweat/core';
+import { WetMapRasterizer, metersPerUVOf } from '@drop-sweat/bake';
+import { DropField, type DropQuality } from './DropField.ts';
+import { applyWetness, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
+import { hostPxPerMm, nextLod, lodDefaults, type DropSweatLodOptions, type DropSweatPlayerOptions } from './DropSweatPlayer.ts';
+
+type Attr = BufferAttribute | InterleavedBufferAttribute;
+
+/** Valeurs d'un attribut en flottants (attributs entrelacés et entiers normalisés compris). */
+function floats(a: Attr): Float32Array {
+  const n = a.count, k = a.itemSize, out = new Float32Array(n * k);
+  for (let i = 0; i < n; i++) for (let j = 0; j < k; j++) out[i * k + j] = a.getComponent(i, j);
+  return out;
+}
+
+/**
+ * Pose courante du proxy : le solveur reste dans la géométrie de repos, les gouttes sont dessinées sur la surface
+ * déformée (barycentre des sommets déformés, normales de sommet recalculées, direction de glisse portée par le
+ * repère déformé du triangle). Même règle que le lecteur.
+ */
+export class PosedProxy {
+  readonly pos: Float32Array;
+  readonly vn: Float64Array;
+  readonly px: Proxy;
+  constructor(px: Proxy) {
+    this.px = px;
+    this.pos = Float32Array.from(px.pos);
+    this.vn = new Float64Array(px.nVerts * 3);
+  }
+  /** à appeler après chaque écriture de `pos` */
+  update(): void {
+    const px = this.px, P = this.pos, N = this.vn;
+    N.fill(0);
+    for (let t = 0; t < px.nTris; t++) {
+      const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
+      const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+      const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; // pondérée par l'aire
+      N[a] += nx; N[a + 1] += ny; N[a + 2] += nz; N[b] += nx; N[b + 1] += ny; N[b + 2] += nz; N[c] += nx; N[c + 1] += ny; N[c + 2] += nz;
+    }
+    for (let v = 0; v < px.nVerts; v++) {
+      const l = Math.hypot(N[v * 3], N[v * 3 + 1], N[v * 3 + 2]) || 1;
+      N[v * 3] /= l; N[v * 3 + 1] /= l; N[v * 3 + 2] /= l;
+    }
+  }
+  /** vecteur tangent du repère de repos du triangle `t` → repère déformé */
+  tangent(t: number, x: number, y: number, z: number, out: number[]): void {
+    const px = this.px, P = this.pos, o = t * 3;
+    const ca = x * px.e1[o] + y * px.e1[o + 1] + z * px.e1[o + 2], cb = x * px.e2[o] + y * px.e2[o + 1] + z * px.e2[o + 2];
+    const a = px.tri[o] * 3, b = px.tri[o + 1] * 3, c = px.tri[o + 2] * 3;
+    let ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const ul = Math.hypot(ux, uy, uz) || 1, nl = Math.hypot(nx, ny, nz) || 1;
+    ux /= ul; uy /= ul; uz /= ul; nx /= nl; ny /= nl; nz /= nl;
+    const e2x = ny * uz - nz * uy, e2y = nz * ux - nx * uz, e2z = nx * uy - ny * ux;
+    out[0] = ca * ux + cb * e2x; out[1] = ca * uy + cb * e2y; out[2] = ca * uz + cb * e2z;
+  }
+  /** déplacement (déformé − repos) du point (t, u, v) */
+  offset(t: number, u: number, v: number, out: number[]): void {
+    const px = this.px, P = this.pos, R = px.pos, w = 1 - u - v;
+    const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
+    for (let k = 0; k < 3; k++) out[k] = w * (P[a + k] - R[a + k]) + u * (P[b + k] - R[b + k]) + v * (P[c + k] - R[c + k]);
+  }
+}
+
+const P_ = [0, 0, 0], A_ = [0, 0, 0], D_ = [0, 0, 0];
+/**
+ * Remplit le `DropField` à partir de l'état du solveur (sur la pose courante si `posed`) : gouttes de rang inférieur
+ * à `intensity`, puis arcs en vol. Renvoie le nombre d'instances.
+ */
+export function fillFromSim(sim: DropSim, field: DropField, intensity: number, posed: PosedProxy | null = null): number {
+  const px = sim.px, N = posed ? posed.vn : sim.vertexNormal;
+  let n = 0;
+  const max = field.maxInstances;
+  for (let i = 0; i < sim.used && n < max; i++) {
+    if (sim.state[i] === DEAD) continue;
+    const rank = sim.rank[i];
+    if (rank >= intensity) continue;
+    const fade = Math.min(1, (intensity - rank) / 0.05);
+    const t = sim.tri[i], u = sim.u[i], v = sim.v[i], w = 1 - u - v;
+    sim.position(i, P_);
+    if (posed) { posed.offset(t, u, v, D_); P_[0] += D_[0]; P_[1] += D_[1]; P_[2] += D_[2]; }
+    const a3 = px.tri[t * 3] * 3, b3 = px.tri[t * 3 + 1] * 3, c3 = px.tri[t * 3 + 2] * 3;
+    let nx = w * N[a3] + u * N[b3] + v * N[c3], ny = w * N[a3 + 1] + u * N[b3 + 1] + v * N[c3 + 1], nz = w * N[a3 + 2] + u * N[b3 + 2] + v * N[c3 + 2];
+    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    let vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
+    if (posed) { posed.tangent(t, vx, vy, vz, D_); vx = D_[0]; vy = D_[1]; vz = D_[2]; }
+    const sp = Math.hypot(vx, vy, vz);
+    let dx = vx, dy = vy, dz = vz;
+    if (sp < 1e-6) {
+      // goutte immobile : pointe vers la gravité projetée sur la surface (repère d'affichage), sinon −y
+      const g = sim.gravity, gn = g[0] * nx + g[1] * ny + g[2] * nz;
+      dx = g[0] - gn * nx; dy = g[1] - gn * ny; dz = g[2] - gn * nz;
+      if (Math.hypot(dx, dy, dz) < 1e-6) { dx = 0; dy = -1; dz = 0; }
+    }
+    const running = sim.state[i] === RUNNING;
+    const a = sim.radiusOf(sim.vol[i]);
+    const seed = (hash32(sim.id[i]) & 0xffff) / 65535;
+    field.set(n++, P_[0], P_[1], P_[2], a, nx, ny, nz, running ? 1 + Math.min(2.2, sp / 0.08) : 1, dx, dy, dz, sim.pend[i], fade, 0, seed, running ? Math.min(0.45, sp * 3) : 0);
+  }
+  for (let k = 0; k < sim.arcUsed && n < max; k++) {
+    if (!sim.arcAlive[k]) continue;
+    const rank = sim.arcRank[k];
+    if (rank >= intensity) continue;
+    sim.arcPosition(k, sim.tick + 1, P_);
+    sim.arcPosition(k, sim.tick, A_);
+    const vx = (P_[0] - A_[0]) * 120, vy = (P_[1] - A_[1]) * 120, vz = (P_[2] - A_[2]) * 120;
+    const sp = Math.hypot(vx, vy, vz) || 1;
+    const r = Math.cbrt((3 * sim.arcVol[k]) / (4 * Math.PI));
+    // arc : suit le déplacement de son triangle de départ (comme l'ancre d'un arc du fichier)
+    if (posed) { posed.offset(sim.arcTri[k], 1 / 3, 1 / 3, D_); A_[0] += D_[0]; A_[1] += D_[1]; A_[2] += D_[2]; }
+    field.set(n++, A_[0], A_[1], A_[2], r, vx / sp, vy / sp, vz / sp, 1 + Math.min(1.5, sp * 0.4), 1, 0, 0, 0, 1, 1, (hash32(sim.arcId[k]) & 0xffff) / 65535, 0);
+  }
+  field.commit(n);
+  return n;
+}
+
+export interface DropSweatLiveOptions {
+  /** preset de départ (défaut : sweat) */
+  preset?: string;
+  /** paramètres du solveur par-dessus le preset (repère, mètres, secondes ; la gravité est gérée à part) */
+  params?: Partial<DropParams>;
+  /** gravité monde (m/s²) ; défaut (0, −9,81, 0) */
+  worldGravity?: Vector3;
+  /**
+   * 0..1 : part de l'accélération de l'hôte retranchée à la gravité (un objet qu'on secoue ou qui freine). L'accélération
+   * est dérivée de la position monde, lissée sur `inertiaSmoothing` s et bornée à 3 g ; un saut de plus d'un mètre en
+   * une image (téléportation) la remet à zéro. Défaut 0.
+   */
+  inertia?: number;
+  inertiaSmoothing?: number;
+  /**
+   * Pluie (presets `lightRain`, `storm`) : direction de chute dans le repère monde ; défaut : `rainDir` des paramètres,
+   * lu comme direction monde. Quand l'hôte a tourné de plus de `rainUpdateAngle` degrés (défaut 8) par rapport à la
+   * direction en service, l'exposition (4 rayons par triangle, environ 100 ms sur 17 700 triangles) est recalculée par
+   * tranches de `rainBudgetMs` (défaut 2 ms) par image, puis la nouvelle direction remplace l'ancienne d'un coup.
+   */
+  worldRainDirection?: Vector3;
+  rainUpdateAngle?: number;
+  rainBudgetMs?: number;
+  /** ticks de 1/120 s au plus par image (défaut 4 : temps réel jusqu'à 30 images/s) */
+  maxTicksPerFrame?: number;
+  /** temps de calcul au plus par image (ms, défaut 4) ; au-delà, les ticks restants sont abandonnés */
+  maxStepMs?: number;
+  /** masque d'émission par sommet de l'hôte (0..1) ; défaut : partout */
+  mask?: Float32Array;
+  /** humidité du support : résolution de la carte live (défaut 512), options du matériau ; `false` = sans humidité */
+  wetness?: WetnessOptions | false;
+  wetRes?: number;
+  /** intervalle d'envoi de la carte au GPU (s, défaut 0,05) */
+  wetUploadInterval?: number;
+  /** force de l'humidité relative à l'intensité : uniforme = min(1, intensity × wetGain) */
+  wetGain?: number;
+  /** canal d'UV de la carte ; défaut : 0 si l'hôte a `uv`, sinon 1 */
+  uvChannel?: 0 | 1;
+  /** mètres par unité d'UV ; défaut : mesuré sur le canal */
+  metersPerUV?: number;
+  quality?: DropQuality;
+  maxInstances?: number;
+  renderer?: DropSweatPlayerOptions['renderer'];
+  /** niveaux de détail : 1 = sans micro-condensation, 2 = solveur gelé et gouttes masquées (défaut : comme le lecteur) */
+  lod?: DropSweatLodOptions;
+  /** reprend un champ de gouttes et un matériau mouillé existants */
+  field?: DropField;
+  wet?: ReturnType<typeof applyWetness>;
+  onWarning?: (msg: string) => void;
+}
+
+/** micro-condensation par défaut selon le preset (mêmes valeurs que le Studio) */
+const MICRO_DENSITY: Record<string, number> = { sweat: 0.12, condensation: 0.6 };
+
+const _q = new Quaternion(), _g = new Vector3(), _p = new Vector3(), _v = new Vector3(), _m = new Matrix4();
+
+export class DropSweatLive {
+  readonly host: Mesh;
+  readonly proxy: Proxy;
+  /** solveur courant (remplacé par `reset()`) */
+  get sim(): DropSim { return this._sim; }
+  private _sim: DropSim;
+  readonly field: DropField;
+  readonly wet: ReturnType<typeof applyWetness> | null;
+  readonly raster: WetMapRasterizer | null;
+  /** pose courante (support skinné), null pour un support rigide */
+  readonly posed: PosedProxy | null;
+  readonly worldGravity: Vector3;
+  /** 0..1 : part des gouttes visibles (rang) et force de l'humidité */
+  intensity = 1;
+  timeScale = 1;
+  /** 0..1 : séchage forcé de l'humidité (abri) */
+  dryness = 0;
+  inertia: number;
+  paused = false;
+  /**
+   * Dernière image : ticks simulés et abandonnés, durées (ms) de la pose, de la pluie, des ticks et du remplissage,
+   * instances, gouttes vivantes, arcs, niveau de détail ; `rainRebuilds` compte les recalculs d'exposition aboutis.
+   */
+  readonly stats = { ticks: 0, dropped: 0, stepMs: 0, poseMs: 0, rainMs: 0, fillMs: 0, instances: 0, alive: 0, arcs: 0, lod: 0, pxPerMm: 0, rainRebuilds: 0 };
+  /** direction de la pluie (repère monde), pour les modes pluie */
+  readonly worldRainDirection: Vector3;
+
+  private acc = 0;
+  private sinceUpload = 0;
+  private lod = 0;
+  private readonly opts: DropSweatLiveOptions;
+  private readonly lodOpts: ReturnType<typeof lodDefaults>;
+  private readonly ownsField: boolean;
+  private readonly ownsWet: boolean;
+  private readonly wetTexture: { needsUpdate: boolean; dispose(): void } | null = null;
+  private readonly restPos: Float32Array;
+  private readonly rootBones: Object3D[] = [];
+  // skinning du proxy : influences par sommet proxy (4) et matrices d'os de l'image (12 par os, repère de l'hôte)
+  private skinIdx: Uint16Array | null = null;
+  private skinW: Float32Array | null = null;
+  private boneM: Float64Array | null = null;
+  /** recalcul de l'exposition à la pluie en cours (par tranches) */
+  private rainJob: { dir: [number, number, number]; ex: Float64Array; next: number } | null = null;
+  // inertie : position, vitesse et accélération monde lissées
+  private lastPos: Vector3 | null = null;
+  private readonly vel = new Vector3();
+  private readonly accel = new Vector3();
+
+  constructor(host: Mesh, opts: DropSweatLiveOptions = {}) {
+    this.host = host;
+    this.opts = opts;
+    const warn = opts.onWarning ?? console.warn;
+    const g = host.geometry;
+    const pos = floats(g.getAttribute('position') as Attr);
+    this.restPos = pos;
+    const indices = g.index ? (g.index.array as ArrayLike<number>) : undefined;
+    const ch: 0 | 1 = opts.uvChannel ?? (g.getAttribute('uv') ? 0 : 1);
+    const uvAttr = g.getAttribute(ch ? 'uv1' : 'uv') as Attr | undefined;
+    const uvs = uvAttr ? floats(uvAttr) : undefined;
+    this.proxy = buildProxy({ positions: pos, indices, uvs, mask: opts.mask });
+    const params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[opts.preset ?? 'sweat'] ?? {}), ...(opts.params ?? {}) };
+    // pluie : direction monde, ramenée dans le repère de l'hôte tel qu'il est posé à la création
+    const rd = params.rainDir;
+    this.worldRainDirection = opts.worldRainDirection?.clone().normalize() ?? new Vector3(rd[0], rd[1], rd[2]).normalize();
+    _v.copy(this.worldRainDirection).applyQuaternion(host.getWorldQuaternion(_q).invert());
+    params.rainDir = [_v.x, _v.y, _v.z];
+    this._sim = new DropSim(this.proxy, params);
+    this.worldGravity = opts.worldGravity?.clone() ?? new Vector3(0, -9.81, 0);
+    this.inertia = opts.inertia ?? 0;
+    this.lodOpts = lodDefaults(opts.lod);
+
+    const sk = host as SkinnedMesh;
+    if (sk.isSkinnedMesh) {
+      this.posed = new PosedProxy(this.proxy);
+      this.rootBones = sk.skeleton.bones.filter((b) => !(b.parent as { isBone?: boolean } | null)?.isBone);
+      const si = floats(g.getAttribute('skinIndex') as Attr), sw = floats(g.getAttribute('skinWeight') as Attr);
+      const nv = this.proxy.nVerts, p2s = this.proxy.proxyToSource;
+      this.skinIdx = new Uint16Array(nv * 4); this.skinW = new Float32Array(nv * 4);
+      for (let v = 0; v < nv; v++) for (let j = 0; j < 4; j++) { this.skinIdx[v * 4 + j] = si[p2s[v] * 4 + j]; this.skinW[v * 4 + j] = sw[p2s[v] * 4 + j]; }
+      this.boneM = new Float64Array(sk.skeleton.bones.length * 12);
+    } else this.posed = null;
+
+    // gouttes
+    this.ownsField = !opts.field;
+    this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.min(this.sim.cap + this.sim.arcCap, 16384), quality: opts.quality ?? 'game', contactAngle: this.sim.p.contactAngle });
+    if (this.ownsField) host.add(this.field);
+
+    // humidité : carte rastérisée au fil des dépôts du solveur
+    if (opts.wet) { this.wet = opts.wet; this.raster = null; this.ownsWet = false; }
+    else if (opts.wetness !== false && uvs) {
+      const res = opts.wetRes ?? 512;
+      const raster = new WetMapRasterizer(this.proxy, res, res, 0.002);
+      this.raster = raster;
+      this.sim.listener = { onDeposit: (x, y, z, r, tick) => raster.deposit(x, y, z, r, tick * DT) };
+      const { source, texture } = wetSourceFromFloat(raster.data, res, res);
+      this.wetTexture = texture;
+      const mpu = opts.metersPerUV ?? metersPerUVOf(pos, indices, uvs);
+      const microDensity = MICRO_DENSITY[opts.preset ?? 'sweat'] ?? 0;
+      this.wet = applyWetness(host, source, { dryTime: this.sim.p.dryTime, metersPerUV: mpu, microDensity, ...(opts.wetness || {}), uvChannel: ch });
+      this.ownsWet = true;
+    } else {
+      if (opts.wetness !== false) warn(`DropSweatLive : pas d'UV dans le canal ${ch} (${ch ? 'uv1' : 'uv'}) : humidité du support désactivée`);
+      this.wet = null; this.raster = null; this.ownsWet = false;
+    }
+  }
+
+  /** Direction de la lumière principale (repère monde) pour la fausse caustique des gouttes. */
+  setLightDirection(worldDir: Vector3): void {
+    this.host.getWorldQuaternion(_q).invert();
+    this.field.material.dropUniforms.lightDir.value.copy(worldDir).normalize().applyQuaternion(_q);
+  }
+
+  /** Temps simulé (s). */
+  get time(): number { return this.sim.tick * DT; }
+
+  /** Avance la simulation de `deltaSeconds` (ticks fixes, bornés) et met à jour gouttes et humidité. */
+  update(deltaSeconds: number, camera?: Camera): void {
+    const st = this.stats;
+    const o = this.lodOpts;
+    if (o.force !== undefined) this.lod = o.force;
+    else if (camera) { st.pxPerMm = hostPxPerMm(this.host, camera, this.opts.renderer); this.lod = nextLod(this.lod, st.pxPerMm, o); }
+    st.lod = this.lod;
+    const dt = Math.max(0, deltaSeconds);
+    this.trackInertia(dt);
+    st.ticks = 0; st.dropped = 0; st.stepMs = 0; st.poseMs = 0; st.rainMs = 0; st.fillMs = 0;
+
+    const intensity = Math.min(1, Math.max(0, this.intensity));
+    if (this.wet) {
+      const u = this.wet.uniforms;
+      u.intensity.value = Math.min(1, intensity * (this.opts.wetGain ?? 1.5));
+      u.dryness.value = Math.min(1, Math.max(0, this.dryness));
+      u.microMask.value = this.lod === 0 ? 1 : 0;
+      u.wetOverride.value = -1;
+    }
+    if (this.lod === 2 || this.paused) {
+      // loin ou en pause : solveur gelé (le temps en retard n'est pas rattrapé)
+      this.acc = 0;
+      if (this.lod === 2) { this.field.commit(0); st.instances = 0; }
+      if (this.wet) this.wet.uniforms.time.value = this.time;
+      return;
+    }
+
+    // gravité et pose de l'image, dans le repère de l'hôte
+    const t0 = performance.now();
+    this.host.getWorldQuaternion(_q).invert();
+    _g.copy(this.worldGravity).addScaledVector(this.accel, -this.inertia).applyQuaternion(_q);
+    this.sim.setGravity(_g.x, _g.y, _g.z);
+    if (this.posed) {
+      this.poseProxy();
+      this.sim.setPose(this.posed.pos);
+    }
+    let t1 = performance.now();
+    st.poseMs = t1 - t0;
+    if (this.sim.p.mode !== 'sweat') { this.followRain(t1); const t = performance.now(); st.rainMs = t - t1; t1 = t; }
+
+    // ticks fixes
+    this.acc += dt * this.timeScale;
+    const maxTicks = this.opts.maxTicksPerFrame ?? 4, budget = this.opts.maxStepMs ?? 4;
+    let want = Math.floor(this.acc / DT + 1e-9);
+    while (want > 0 && st.ticks < maxTicks && performance.now() - t1 < budget) {
+      this.sim.step();
+      st.ticks++; want--;
+      this.acc -= DT;
+    }
+    if (want > 0) { st.dropped = want; this.acc -= want * DT; }
+    const t2 = performance.now();
+    st.stepMs = t2 - t1;
+
+    // gouttes
+    st.instances = fillFromSim(this.sim, this.field, intensity, this.posed);
+    st.alive = this.sim.alive; st.arcs = this.sim.arcCount;
+
+    // humidité
+    if (this.wet) this.wet.uniforms.time.value = this.time;
+    this.sinceUpload += dt;
+    if (this.raster && this.wetTexture && this.raster.dirty && this.sinceUpload >= (this.opts.wetUploadInterval ?? 0.05)) {
+      this.raster.applyDilation();
+      this.wetTexture.needsUpdate = true;
+      this.raster.dirty = false;
+      this.sinceUpload = 0;
+    }
+    st.fillMs = performance.now() - t2;
+  }
+
+  /**
+   * Pluie : direction de chute dans le repère de l'hôte (`_q` = inverse de sa rotation monde). Au-delà du seuil, un
+   * recalcul de l'exposition démarre ; il avance de `rainBudgetMs` par image et n'est pas relancé tant qu'il n'a pas
+   * abouti (sinon un hôte qui tourne sans cesse ne verrait jamais la nouvelle direction).
+   */
+  private followRain(t0: number): void {
+    const px = this.proxy, sim = this.sim;
+    if (!this.rainJob) {
+      _v.copy(this.worldRainDirection).applyQuaternion(_q);
+      const rd = sim.p.rainDir, rl = Math.hypot(rd[0], rd[1], rd[2]) || 1;
+      if ((_v.x * rd[0] + _v.y * rd[1] + _v.z * rd[2]) / rl >= Math.cos(((this.opts.rainUpdateAngle ?? 8) * Math.PI) / 180)) return;
+      _v.normalize();
+      this.rainJob = { dir: [_v.x, _v.y, _v.z], ex: new Float64Array(px.nTris), next: 0 };
+    }
+    const job = this.rainJob, budget = this.opts.rainBudgetMs ?? 2, CHUNK = 256;
+    const [dx, dy, dz] = job.dir;
+    do { // au moins une tranche par image
+      const end = Math.min(px.nTris, job.next + CHUNK);
+      computeExposureRange(px, dx, dy, dz, job.ex, job.next, end);
+      job.next = end;
+    } while (job.next < px.nTris && performance.now() - t0 < budget);
+    if (job.next < px.nTris) return;
+    sim.p.rainDir = job.dir;
+    sim.exposure = job.ex;
+    sim.buildRain();
+    this.rainJob = null;
+    this.stats.rainRebuilds++;
+  }
+
+  /**
+   * Sommets du proxy posés par les os de l'image (repère local de l'hôte). Même résultat que
+   * `SkinnedMesh.applyBoneTransform` (bindMatrixInverse · Σ wᵢ · os.matrixWorld · boneInverse · bindMatrix · v), avec la
+   * matrice de chaque os composée une fois par image au lieu d'une fois par sommet et par influence.
+   */
+  private poseProxy(): void {
+    const sk = this.host as SkinnedMesh, posed = this.posed!, px = this.proxy, R = this.restPos, P = posed.pos;
+    // matrices de l'image (après l'AnimationMixer) : os, puis inverse de liaison de l'hôte en mode attaché
+    // (ce que fait SkinnedMesh.updateMatrixWorld au rendu)
+    for (const b of this.rootBones) b.updateWorldMatrix(true, true);
+    sk.updateWorldMatrix(true, false);
+    if (sk.bindMode === AttachedBindMode) sk.bindMatrixInverse.copy(sk.matrixWorld).invert();
+    const bones = sk.skeleton.bones, inv = sk.skeleton.boneInverses, M = this.boneM!;
+    for (let b = 0; b < bones.length; b++) {
+      _m.multiplyMatrices(sk.bindMatrixInverse, bones[b].matrixWorld).multiply(inv[b]).multiply(sk.bindMatrix);
+      const e = _m.elements, o = b * 12; // colonnes : e[0..2], e[4..6], e[8..10], translation e[12..14]
+      M[o] = e[0]; M[o + 1] = e[1]; M[o + 2] = e[2]; M[o + 3] = e[4]; M[o + 4] = e[5]; M[o + 5] = e[6];
+      M[o + 6] = e[8]; M[o + 7] = e[9]; M[o + 8] = e[10]; M[o + 9] = e[12]; M[o + 10] = e[13]; M[o + 11] = e[14];
+    }
+    const I = this.skinIdx!, W = this.skinW!, p2s = px.proxyToSource;
+    for (let v = 0; v < px.nVerts; v++) {
+      const s = p2s[v] * 3, x = R[s], y = R[s + 1], z = R[s + 2];
+      let ox = 0, oy = 0, oz = 0;
+      for (let j = 0; j < 4; j++) {
+        const w = W[v * 4 + j];
+        if (w === 0) continue;
+        const o = I[v * 4 + j] * 12;
+        ox += w * (M[o] * x + M[o + 3] * y + M[o + 6] * z + M[o + 9]);
+        oy += w * (M[o + 1] * x + M[o + 4] * y + M[o + 7] * z + M[o + 10]);
+        oz += w * (M[o + 2] * x + M[o + 5] * y + M[o + 8] * z + M[o + 11]);
+      }
+      P[v * 3] = ox; P[v * 3 + 1] = oy; P[v * 3 + 2] = oz;
+    }
+    posed.update();
+  }
+
+  private trackInertia(dt: number): void {
+    if (this.inertia <= 0 || dt <= 0) return;
+    this.host.getWorldPosition(_p);
+    if (!this.lastPos || _p.distanceTo(this.lastPos) > 1) {
+      this.lastPos = _p.clone(); this.vel.set(0, 0, 0); this.accel.set(0, 0, 0);
+      return;
+    }
+    const k = Math.min(1, dt / Math.max(dt, this.opts.inertiaSmoothing ?? 0.08));
+    _v.copy(_p).sub(this.lastPos).divideScalar(dt);
+    const ax = (_v.x - this.vel.x) / dt, ay = (_v.y - this.vel.y) / dt, az = (_v.z - this.vel.z) / dt;
+    this.vel.copy(_v);
+    this.lastPos.copy(_p);
+    this.accel.x += (ax - this.accel.x) * k; this.accel.y += (ay - this.accel.y) * k; this.accel.z += (az - this.accel.z) * k;
+    const lim = 3 * this.worldGravity.length();
+    if (this.accel.length() > lim) this.accel.setLength(lim);
+  }
+
+  /** Accélération monde lissée de l'hôte (m/s²), utilisée si `inertia` > 0. */
+  get acceleration(): Vector3 { return this.accel; }
+
+  /** Repart de zéro : plus de gouttes, carte sèche, temps 0 (mêmes paramètres et même graine). */
+  reset(): void {
+    const g = this._sim.gravity;
+    this._sim = new DropSim(this.proxy, { ...this._sim.p, gravity: [g[0], g[1], g[2]] });
+    const r = this.raster;
+    if (r) { r.clear(); this._sim.listener = { onDeposit: (x, y, z, rr, tick) => r.deposit(x, y, z, rr, tick * DT) }; }
+    this.acc = 0;
+    this.rainJob = null;
+    this.lastPos = null; this.vel.set(0, 0, 0); this.accel.set(0, 0, 0);
+    this.field.commit(0);
+    this.stats.instances = 0;
+  }
+
+  dispose(): void {
+    if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
+    if (this.ownsWet) this.wetTexture?.dispose();
+  }
+}

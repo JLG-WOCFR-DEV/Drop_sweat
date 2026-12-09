@@ -1,7 +1,7 @@
 {
   "name": "@drop-sweat/three",
   "version": "0.1.0",
-  "description": "Lecteur Three.js (WebGPU / WebGL 2) des boucles de gouttes .dsweat : gouttes instanciées et support mouillé",
+  "description": "Lecteur Three.js (WebGPU / WebGL 2) des boucles de gouttes .dsweat et mode live (solveur en jeu) : gouttes instanciées et support mouillé",
   "type": "module",
   "sideEffects": false,
   "exports": { ".": "./src/index.ts" },
@@ -11,6 +11,6 @@
     "types": "./dist/index.d.ts"
   },
   "peerDependencies": { "three": "0.187.0" },
-  "devDependencies": { "@drop-sweat/format": "workspace:*", "three": "0.187.0", "@types/three": "0.187.0" },
+  "devDependencies": { "@drop-sweat/format": "workspace:*", "@drop-sweat/core": "workspace:*", "@drop-sweat/bake": "workspace:*", "three": "0.187.0", "@types/three": "0.187.0" },
   "scripts": { "build": "vite build && tsc -p tsconfig.build.json && node scripts/dts.mjs" }
 }

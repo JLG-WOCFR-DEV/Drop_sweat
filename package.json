@@ -10,6 +10,7 @@
     "test:watch": "vitest",
     "bench": "node --experimental-strip-types tools/bench.ts",
     "bench:player": "node --experimental-strip-types --no-warnings packages/three/bench/player.ts",
+    "bench:live": "node --experimental-strip-types --no-warnings packages/three/bench/live.ts",
     "shots": "node tools/shots/shots.mjs",
     "shots:paint": "node tools/shots/paint-check.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",

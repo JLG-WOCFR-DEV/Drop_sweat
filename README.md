@@ -115,8 +115,45 @@ et non sur ses sources. `pnpm example` construit le paquet et, s'ils manquent, g
 régénère (à faire après un changement du solveur ou du format). Le bake est fait dans le repère du maillage avec la
 gravité vers −Y : le support doit rester dans cette orientation.
 
-Paquet publié : `three@0.187.0` en dépendance pair ; `@drop-sweat/format` est inclus dans le module (il n'est pas
-publié) et ses types utiles sont réexportés (`DsweatMeta`, `ImpactEvent`, …).
+Mode live (`DropSweatLive`) : le solveur tourne dans le jeu, sans fichier. C'est pour les supports dont la gravité
+relative change en continu (objet qu'on tourne ou qu'on secoue, véhicule, personnage qui se penche), là où une boucle
+bakée coule toujours dans la direction du bake.
+
+```ts
+const live = new DropSweatLive(mesh, { preset: 'condensation', renderer, inertia: 0.6 });
+live.setLightDirection(sun.position);
+renderer.setAnimationLoop(() => {
+  mixer?.update(dt); // support skinné : la pose de l'image avant live.update
+  live.update(dt, camera);
+  renderer.render(scene, camera);
+});
+```
+
+- La gravité monde (`worldGravity`, défaut −9,81 en Y) est ramenée à chaque image dans le repère de l'hôte. Avec
+  `inertia` (0..1), l'accélération de l'hôte en est retranchée : une canette qu'on secoue fait glisser ses gouttes.
+  Un saut de plus d'un mètre en une image (téléportation) remet l'accélération à zéro.
+- Support skinné (`SkinnedMesh`) : la pose des os de l'image est appliquée au proxy, transmise au solveur, et les
+  gouttes sont dessinées sur la surface déformée.
+- Ticks fixes de 1/120 s, au plus `maxTicksPerFrame` (4) et `maxStepMs` (4 ms) par image : au-delà, le temps en
+  retard est abandonné et la simulation ralentit au lieu de faire chuter la cadence.
+- Pluie : `worldRainDirection` est une direction monde. Quand l'hôte a tourné de plus de `rainUpdateAngle` (8°),
+  l'exposition est recalculée par tranches de `rainBudgetMs` (2 ms) par image, puis remplace l'ancienne.
+- Humidité rastérisée au fil des dépôts, envoyée au GPU au plus toutes les 50 ms ; `wetness: false` la retire.
+- `stats` donne, pour la dernière image, les ticks simulés et abandonnés et les durées (pose, pluie, ticks,
+  remplissage). `reset()` repart d'un support sec ; `paused` et le niveau de détail 2 gèlent le solveur.
+- Coût mesuré (`pnpm bench:live`, 60 images/s, 2 ticks par image) :
+  - canette de l'exemple (1 024 triangles, 1 130 gouttes) : 1,9 ms par image ;
+  - tête de 17 700 triangles avec 3 600 gouttes : 4,4 ms, et 5,3 ms en skinné, au-dessus du budget de 4 ms.
+
+  Sur une tête, le mode live reste réservé aux plans rapprochés ou au solveur porté (étape 4.6).
+
+Exemple : `examples/minimal/live.html` (canette froide qui se balance ; Maj + glisser pour l'incliner, « secouer »
+pour l'inertie). `node tools/shots/live-perf.mjs [--webgl]` mesure son coût dans Chrome.
+
+Paquet publié : `three@0.187.0` en dépendance pair. `@drop-sweat/format`, et pour le mode live `@drop-sweat/core` et
+`@drop-sweat/bake`, sont inclus dans le module (ils ne sont pas publiés). Les types utiles de format sont réexportés
+(`DsweatMeta`, `ImpactEvent`, …). Le module fait 159 Ko non minifié (50 Ko gzip). Grâce à `sideEffects: false`, une
+application qui n'importe que le lecteur n'embarque pas le solveur (44 Ko après élagage).
 
 ## Organisation
 
@@ -125,9 +162,9 @@ publié) et ses types utiles sont réexportés (`DsweatMeta`, `ImpactEvent`, …
 | `packages/core` | maillage proxy, BVH, solveur déterministe, grille d'humidité (sans dépendance) |
 | `packages/format` | fichier `.dsweat` et évaluateur de référence (sans dépendance) |
 | `packages/bake` | enregistrement de boucle, clés, carte de traînées |
-| `packages/three` | `@drop-sweat/three` : gouttes instanciées, matériau mouillé, lecteur |
+| `packages/three` | `@drop-sweat/three` : gouttes instanciées, matériau mouillé, lecteur, mode live |
 | `apps/studio` | outil d'édition web |
-| `examples/minimal` | exemple minimal du lecteur (paquet construit, WebGPU et WebGL 2) |
+| `examples/minimal` | exemple minimal du lecteur et du mode live (`live.html`), sur le paquet construit, en WebGPU et WebGL 2 |
 | `tools/shots` | captures automatiques |
 | `tools/bake-cli` | bake en ligne de commande d'un glTF / GLB (`@gltf-transform`, sans three) |
 | `unreal/` | projet hôte et plugin UE 5.9 |
