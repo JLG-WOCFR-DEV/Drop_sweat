@@ -1,5 +1,5 @@
 # Commandes du plugin DropSweat (PLAN §8.6).
-#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x]]
+#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x] [-Posed] [-AnimSeconds x]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace]]
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
 # -NoHotReloadFromIDE (sinon « Unable to build while Live Coding is active »).
@@ -11,6 +11,8 @@ param(
     [switch]$LodSweep,
     [switch]$Masked,
     [double]$Micro = -1,
+    [switch]$Posed,
+    [double]$AnimSeconds = -1,
     [switch]$Bench,
     [switch]$NoTrace,
     [int]$BenchFrames = 600,
@@ -75,9 +77,12 @@ if ($Shots) {
     # -LodSweep (jalon 3.8) : caméra reculée puis rapprochée, niveaux de détail choisis par le composant (tools/shots/out/ue38)
     # -Masked (étape 4.1, -Scene character) : boucle masquée DS_CharacterSweatMask ; -Micro x : micro-condensation du
     # support à la densité x (tools/shots/out/ue41)
-    $out = Join-Path (Split-Path -Parent $root) $(if ($LodSweep) { 'tools\shots\out\ue38' } elseif ($Masked -or $Micro -ge 0) { 'tools\shots\out\ue41' } elseif ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
+    # -Posed (étape 4.2, -Scene character) : boucle bakée sur le balancement DS_CharacterSweatAnim, l'animation suit la
+    # boucle ; -AnimSeconds x : durée de la lecture avant la capture animée ; le journal donne l'écart des gouttes en
+    # glisse à la gravité (tools/shots/out/ue42 ; aussi pour la boucle au repos avec -AnimSeconds seul)
+    $out = Join-Path (Split-Path -Parent $root) $(if ($LodSweep) { 'tools\shots\out\ue38' } elseif ($Posed -or $AnimSeconds -ge 0) { 'tools\shots\out\ue42' } elseif ($Masked -or $Micro -ge 0) { 'tools\shots\out\ue41' } elseif ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
     New-Item -ItemType Directory -Force $out | Out-Null
-    $logName = $(if ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($Masked -or $Micro -ge 0) { "DropSweatShot-$Scene-41.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
+    $logName = $(if ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($Posed -or $AnimSeconds -ge 0) { "DropSweatShot-$Scene-42$(if ($Posed) { '-posed' }).log" } elseif ($Masked -or $Micro -ge 0) { "DropSweatShot-$Scene-41.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
     # -Scene map : carte de démonstration générée par -Content, ouverte telle quelle
     $map = $(if ($Scene -eq 'map') { '/Game/DropSweatDemo/L_DropSweat_Demo' } else { '/Engine/Maps/Entry' })
     $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-windowed',
@@ -86,6 +91,8 @@ if ($Shots) {
     if ($LodSweep) { $shotArgs += '-DropSweatLodSweep' }
     if ($Masked) { $shotArgs += '-DropSweatMasked' }
     if ($Micro -ge 0) { $shotArgs += "-DropSweatMicro=$($Micro.ToString([Globalization.CultureInfo]::InvariantCulture))" }
+    if ($Posed) { $shotArgs += '-DropSweatPosed' }
+    if ($AnimSeconds -ge 0) { $shotArgs += "-DropSweatAnimSeconds=$($AnimSeconds.ToString([Globalization.CultureInfo]::InvariantCulture))" }
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $shotArgs -PassThru -Wait
     Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
     if ($p.ExitCode -ne 0) { throw "captures : code $($p.ExitCode)" }

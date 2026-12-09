@@ -323,6 +323,11 @@ export interface DsweatMeta {
   wetMean: number;
   /** part de la surface qui émet (bloc MASK présent) */
   maskMean?: number;
+  /**
+   * support animé pendant le bake (étape 4.2) : clip joué `cycles` fois par période de forçage, instant du clip
+   * = frac(τ · tickRate / forcingPeriod · cycles) · duration. Le lecteur doit montrer la même pose au même τ.
+   */
+  pose?: { clip: string; duration: number; cycles: number };
   metersPerUV: number;
   params: Record<string, unknown>;
   units: { length: 'm'; radius: 'um'; time: 'tick' };

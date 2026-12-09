@@ -50,11 +50,25 @@ Objet JSON. Champs :
 | `mesh` | objet | empreinte du proxy : `{ "nVerts", "nTris", "bboxMin": [x,y,z], "bboxMax": [x,y,z], "hash" }` |
 | `wetMean` | nombre | humidité moyenne de la carte sur la boucle (0..1), pour le niveau de détail 2 |
 | `maskMean` | nombre, optionnel | part de la surface qui émet (moyenne du masque pondérée par l'aire), présent si et seulement si le bloc `MASK` l'est |
+| `pose` | objet, optionnel | support animé pendant le bake (étape 4.2) : `{ "clip": nom, "duration": s, "cycles": n }`, voir ci-dessous ; absent pour un support immobile |
 | `metersPerUV` | nombre | mètres par unité d'UV de la carte (densité de texels = largeur / `metersPerUV`) |
 | `params` | objet | paramètres complets du solveur (`DropParams`, unités du schéma `params.ts`) |
 | `units` | objet | rappel : `{ "length": "m", "radius": "um", "time": "tick" }` |
 
 Les champs inconnus sont ignorés. Le JSON est conservé tel quel par le décodeur (relecture octet pour octet).
+
+**Support animé (`pose`).** Le bake a joué le clip `cycles` fois par période de forçage. Avant chaque pas, la pose du
+tick lui a été appliquée (`DropSim.setPose` : la marche reste sur la géométrie de repos, la gravité est projetée dans
+le repère déformé de chaque triangle). Instant du clip à l'instant de boucle τ :
+`clip(τ) = frac(τ × tickRate / forcingPeriod × cycles) × duration`.
+- `cycles = max(1, round(forcingPeriod / tickRate / duration))`.
+- Si la période n'est pas un multiple de la durée du clip, le temps du clip est légèrement étiré pour rester périodique.
+
+Le lecteur doit montrer cette pose au même τ. Les pistes et les arcs se lisent comme pour un support immobile ; le
+calage ne touche que l'horloge. Deux façons de le tenir :
+- animer depuis les gouttes, avec `clip(τ)` ;
+- faire suivre aux gouttes l'horloge de l'animation : parmi les instants de boucle qui montrent l'instant du clip,
+  prendre le plus proche du précédent (`loopTimeFromClip`, `packages/format/src/pose.ts`).
 
 ## `PXPS` — positions du proxy
 

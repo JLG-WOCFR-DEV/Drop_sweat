@@ -4,6 +4,8 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/MeshComponent.h"
+#include "Animation/AnimSingleNodeInstance.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/SkinnedMeshComponent.h"
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
@@ -148,7 +150,63 @@ void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 void UDropSweatComponent::AdvanceTime(float DeltaSeconds)
 {
 	const double L = Evaluator ? Evaluator->GetLoopSeconds() : 0.0;
-	if (L > 0) LoopTime = float(FMath::Fmod(FMath::Fmod(double(LoopTime) + double(DeltaSeconds) * TimeScale, L) + L, L));
+	if (L <= 0) return;
+	// support animé : le temps suit l'horloge de l'animation (lecture en cours seulement ; Seek et Refresh gardent la main)
+	double Clip = 0.0;
+	if (DeltaSeconds != 0.f && bFollowAnimation && GetAnimationClipTime(Clip))
+	{
+		LoopTime = float(LoopTimeFromClip(Clip, LoopTime, Asset->PoseDuration, Asset->PoseCycles, GetForcingSeconds(), L));
+		return;
+	}
+	LoopTime = float(FMath::Fmod(FMath::Fmod(double(LoopTime) + double(DeltaSeconds) * TimeScale, L) + L, L));
+}
+
+double UDropSweatComponent::ClipTimeAt(double Tau, double ClipDuration, int32 Cycles, double ForcingSeconds)
+{
+	if (!(ClipDuration > 0) || Cycles < 1 || !(ForcingSeconds > 0)) return -1.0;
+	const double X = Tau / ForcingSeconds * Cycles;
+	return (X - FMath::FloorToDouble(X)) * ClipDuration;
+}
+
+double UDropSweatComponent::LoopTimeFromClip(double Clip, double Previous, double ClipDuration, int32 Cycles, double ForcingSeconds, double LoopSeconds)
+{
+	if (!(ClipDuration > 0) || Cycles < 1 || !(ForcingSeconds > 0) || !(LoopSeconds > 0)) return Previous;
+	// le clip revient toutes les ForcingSeconds / Cycles secondes de boucle : copie la plus proche de l'instant précédent
+	const double S = ForcingSeconds / Cycles;
+	const double T0 = FMath::Clamp(Clip, 0.0, ClipDuration) / ClipDuration * S;
+	const double K = FMath::FloorToDouble((Previous - T0) / S + 0.5); // Math.round de TypeScript
+	const double T = T0 + K * S;
+	return FMath::Fmod(FMath::Fmod(T, LoopSeconds) + LoopSeconds, LoopSeconds);
+}
+
+double UDropSweatComponent::GetForcingSeconds() const
+{
+	if (!Asset || !Asset->IsValidFile()) return 0.0;
+	const FDropSweatMeta& M = Asset->GetFile().Meta;
+	return M.TickRate > 0 ? double(M.ForcingPeriod > 0 ? M.ForcingPeriod : M.LoopTicks) / M.TickRate : 0.0;
+}
+
+bool UDropSweatComponent::GetAnimationClipTime(double& OutClip) const
+{
+	if (!Asset || Asset->PoseCycles < 1 || !(Asset->PoseDuration > 0)) return false;
+	const USkeletalMeshComponent* SK = Cast<USkeletalMeshComponent>(GetTargetMeshComponent());
+	const UAnimSingleNodeInstance* Single = SK && SK->GetAnimationMode() == EAnimationMode::AnimationSingleNode ? SK->GetSingleNodeInstance() : nullptr;
+	if (!Single) return false;
+	OutClip = Single->GetCurrentTime();
+	return true;
+}
+
+float UDropSweatComponent::GetClipTime() const
+{
+	if (!Asset || Asset->PoseCycles < 1) return -1.f;
+	return float(ClipTimeAt(LoopTime, Asset->PoseDuration, Asset->PoseCycles, GetForcingSeconds()));
+}
+
+void UDropSweatComponent::SyncToClipTime(float ClipSeconds)
+{
+	const double L = Evaluator ? Evaluator->GetLoopSeconds() : (Asset ? Asset->LoopDuration : 0.0);
+	if (!Asset || Asset->PoseCycles < 1 || !(L > 0)) return;
+	LoopTime = float(LoopTimeFromClip(ClipSeconds, LoopTime, Asset->PoseDuration, Asset->PoseCycles, GetForcingSeconds(), L));
 }
 
 int32 UDropSweatComponent::SelectLod(double PxPerMm, int32 Current, double Lod1, double Lod2, double Hysteresis)

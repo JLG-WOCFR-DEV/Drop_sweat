@@ -19,6 +19,7 @@ import {
   quantRadius, quantBary, quantUnit8, quantStretch, type DsweatFile,
 } from '@drop-sweat/format';
 import { WetMapRasterizer } from './WetMapRasterizer.ts';
+import { poseTiming, poseTimeAt, type PoseSource } from './pose.ts';
 
 export interface BakeOptions {
   /** résolution de la carte d'humidité (0 = pas de carte) */
@@ -28,6 +29,8 @@ export interface BakeOptions {
   /** limite de durée d'une piste en boucle exacte, en périodes (au-delà : coupée) */
   maxTrackPeriods?: number;
   onProgress?: (msg: string) => void;
+  /** support animé (étape 4.2) : pose lue avant chaque tick, clip calé sur la période de forçage (voir pose.ts) */
+  pose?: PoseSource;
 }
 
 export interface BakeReport {
@@ -47,6 +50,8 @@ export interface BakeReport {
   bytes: number;
   ms: number;
   hashes: number[];
+  /** support animé : nom du clip, durée (s), nombre de clips par période, étirement du temps du clip */
+  pose?: { clip: string; duration: number; cycles: number; stretch: number };
 }
 
 export interface BakeResult {
@@ -65,6 +70,14 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   const p = sim.p;
   const P = loopTicksOf(p.loopDuration); // période du forçage
   const keyInterval = Math.max(1, Math.floor(TICK_RATE / p.keyRate + 0.5));
+  // support animé : pose de l'instant `tick` (début du pas) appliquée avant chaque `step()`
+  const pose = opts.pose ?? null;
+  const timing = pose ? poseTiming(pose.duration, P / TICK_RATE) : null;
+  const poseBuf = pose ? new Float32Array(px.nVerts * 3) : null;
+  const step = pose
+    ? () => { pose.sample(poseTimeAt(sim.tick, P, timing!.cycles, pose.duration), poseBuf!); sim.setPose(poseBuf); sim.step(); }
+    : () => sim.step();
+  if (pose && timing!.stretch !== 1) log(`clip « ${pose.name} » : ${timing!.cycles} × ${pose.duration.toFixed(3)} s par période, temps étiré de ${((timing!.stretch - 1) * 100).toFixed(2)} %`);
 
   // ---------------------------------------------------------------- 1. convergence
   // L'état détermine la suite : si le hachage de fin de période n égale celui de la période n − m, la dynamique
@@ -77,7 +90,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   let cycle = 1;
   for (; periods < p.maxPeriods; periods++) {
     sim.resetForcing();
-    for (let k = 0; k < P; k++) sim.step();
+    for (let k = 0; k < P; k++) step();
     const h = sim.loopHash();
     hashes.push(h);
     log(`période ${periods + 1} : ${h.toString(16)} (${sim.alive} gouttes)`);
@@ -244,7 +257,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   for (let k = 0; ; k++) {
     if (k % P === 0) sim.resetForcing(); // forçage périodique, y compris au-delà de T
     if (k === T) recording = false;
-    sim.step();
+    step();
     const now = sim.tick - start;
     // échantillons et clés
     for (let i = 0; i < sim.used; i++) {
@@ -427,6 +440,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     mesh: { nVerts: px.nVerts, nTris: px.nTris, bboxMin: fp.bboxMin, bboxMax: fp.bboxMax, hash: fp.hash },
     wetMean,
     ...(mask ? { maskMean: mask.mean } : {}),
+    ...(pose ? { pose: { clip: pose.name, duration: pose.duration, cycles: timing!.cycles } } : {}),
     metersPerUV: opts.metersPerUV ?? 0,
     params: p,
     units: { length: 'm', radius: 'um', time: 'tick' },
@@ -444,6 +458,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     kind: exact ? 'exact' : 'approx', periods, cycle, stitched, looped, loopTicks: T,
     tracks: tracks.count, keys: keys.count, arcs: arcs.count, maxConcurrent, bytes: bytes.length,
     ms: performance.now() - t0ms, hashes,
+    ...(pose ? { pose: { clip: pose.name, duration: pose.duration, cycles: timing!.cycles, stretch: timing!.stretch } } : {}),
   };
   log(`boucle ${report.kind}${exact ? ` (cycle de ${cycle} période${cycle > 1 ? 's' : ''})` : ''} après ${periods} périodes : ${report.tracks} pistes, ${report.keys} clés, ${report.arcs} arcs, ${(bytes.length / 1e6).toFixed(2)} Mo`);
   return { file, bytes, report, raster, trackOffset, arcOffset };

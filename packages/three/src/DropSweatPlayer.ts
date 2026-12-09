@@ -1,6 +1,6 @@
 import { Vector2, Vector3, Vector4, Quaternion, Sphere, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
 import {
-  decodeDsweat, parseMeta, TrackEvaluator, ProxySampler,
+  decodeDsweat, parseMeta, TrackEvaluator, ProxySampler, poseClockOf, clipTimeAt, loopTimeFromClip, type PoseClock,
   type DsweatFile, type DsweatMeta, type SurfaceSampler, type InstanceBuffers, type ImpactEvent,
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
@@ -186,6 +186,14 @@ export class DropSweatPlayer {
   readonly loopSeconds: number;
   /** écart maximal proxy / hôte au rattachement (m) */
   readonly bindGap: number;
+  /** support animé pendant le bake (META.pose) : calage du clip sur la boucle ; null pour un support immobile */
+  readonly poseClock: PoseClock | null;
+  /**
+   * Horloge d'animation à suivre (support animé) : si définie, `update()` place la boucle à l'instant qui montre
+   * l'instant du clip renvoyé (copie la plus proche), au lieu d'avancer de `deltaSeconds`. Exemple :
+   * `player.followClip = () => action.time`.
+   */
+  followClip: (() => number) | null = null;
 
   /** 0..1 : part des gouttes visibles (rang) et force de l'humidité */
   intensity = 1;
@@ -218,6 +226,7 @@ export class DropSweatPlayer {
     const { file, meta } = asset;
     this.evaluator = new TrackEvaluator(file);
     this.loopSeconds = this.evaluator.loopTicks / this.evaluator.tickRate;
+    this.poseClock = poseClockOf(meta);
     this.renderer = opts.renderer;
     this.wetGain = opts.wetGain ?? 1.5;
     const L = opts.lod ?? {};
@@ -275,6 +284,12 @@ export class DropSweatPlayer {
     this.field.material.dropUniforms.lightDir.value.copy(worldDir).normalize().applyQuaternion(_q);
   }
 
+  /**
+   * Instant du clip que le bake a joué à l'instant de boucle courant (support animé), pour animer l'hôte depuis les
+   * gouttes : `mixer.setTime(player.clipTime)`. Null pour un support immobile.
+   */
+  get clipTime(): number | null { return this.poseClock ? clipTimeAt(this.time, this.poseClock) : null; }
+
   /** Place la lecture à l'instant `t` (s) sans remonter d'impacts. */
   seek(t: number): void {
     const L = this.loopSeconds;
@@ -312,8 +327,12 @@ export class DropSweatPlayer {
   update(deltaSeconds: number, camera?: Camera): void {
     const L = this.loopSeconds;
     const prev = this.time;
-    const adv = deltaSeconds * this.timeScale;
-    this.time = (((prev + adv) % L) + L) % L;
+    let adv = deltaSeconds * this.timeScale;
+    if (this.followClip && this.poseClock) {
+      // les gouttes suivent l'horloge de l'animation ; avance signée la plus courte (impacts remontés si positive)
+      this.time = loopTimeFromClip(this.followClip(), prev, this.poseClock);
+      adv = ((((this.time - prev) % L) + 1.5 * L) % L) - 0.5 * L;
+    } else this.time = (((prev + adv) % L) + L) % L;
     this.impacts.length = 0;
     this.lod = this.computeLod(camera);
     this.stats.lod = this.lod;

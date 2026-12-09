@@ -91,6 +91,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat")
 	bool bAutoPlay = true;
 
+	/**
+	 * Support animé pendant le bake (étape 4.2, asset avec PoseClip) : le temps de boucle suit l'horloge de l'animation
+	 * du maillage cible (mode « Use Animation Asset », instance à nœud unique) ; la goutte est alors montrée sur la pose
+	 * que le bake a utilisée. Sans instance à nœud unique (Animation Blueprint), régler le temps par SyncToClipTime ou
+	 * animer depuis GetClipTime.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat")
+	bool bFollowAnimation = true;
+
 	/** dessine les gouttes par maillages instanciés (désactiver pour un rendu par Niagara seul) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat")
 	bool bRenderWithInstancedMesh = true;
@@ -135,6 +144,20 @@ public:
 	/** Place la lecture à l'instant `Seconds` (sans remonter d'impacts). */
 	UFUNCTION(BlueprintCallable, Category = "DropSweat")
 	void Seek(float Seconds);
+
+	/** Instant du clip joué par le bake à l'instant de boucle courant (support animé) ; −1 sans clip. */
+	UFUNCTION(BlueprintPure, Category = "DropSweat")
+	float GetClipTime() const;
+
+	/** Place la boucle à l'instant qui montre l'instant `ClipSeconds` du clip, au plus près de l'instant courant. */
+	UFUNCTION(BlueprintCallable, Category = "DropSweat")
+	void SyncToClipTime(float ClipSeconds);
+
+	/** instant du clip à l'instant de boucle `Tau` (packages/format/src/pose.ts, clipTimeAt) */
+	static double ClipTimeAt(double Tau, double ClipDuration, int32 Cycles, double ForcingSeconds);
+
+	/** instant de boucle qui montre l'instant `Clip` du clip, copie la plus proche de `Previous` (loopTimeFromClip) */
+	static double LoopTimeFromClip(double Clip, double Previous, double ClipDuration, int32 Cycles, double ForcingSeconds, double LoopSeconds);
 
 	/** Évalue et met à jour le rendu pour l'instant courant, sans avancer le temps. */
 	UFUNCTION(BlueprintCallable, Category = "DropSweat")
@@ -188,6 +211,10 @@ public:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
+	/** horloge du clip (s) du maillage cible s'il joue un asset d'animation (nœud unique) et que l'asset a un clip */
+	bool GetAnimationClipTime(double& OutClip) const;
+	/** période de forçage (s) de l'asset */
+	double GetForcingSeconds() const;
 	bool EnsureEvaluator();
 	void EnsureRenderComponents();
 	void DestroyRenderComponents();

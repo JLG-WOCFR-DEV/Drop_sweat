@@ -83,6 +83,15 @@ private:
 	double EvalMsSum = 0;
 	double EvalMsMax = 0;
 	double UpdateMsSum = 0;
+	// étape 4.2 : boucle bakée sur le personnage animé (-DropSweatPosed), écart des gouttes en glisse à la gravité
+	// pendant la lecture (même mesure que « pnpm character --align »)
+	bool bPosed = false;
+	int64 AlignCount = 0;
+	int64 AlignOver20 = 0;
+	double AlignSum = 0;
+	/** écart max (s) entre l'instant du clip montré par les gouttes et la position de l'animation, après les ticks */
+	double MaxClipGap = 0;
+	void MeasureAlignment();
 	void PostActorTick(UWorld* InWorld, ELevelTick TickType, float DeltaSeconds);
 
 	// Niagara seul : particules contre poses du rendu ISM, après tous les ticks (Niagara tique en dernier)

@@ -102,6 +102,13 @@ struct FDropSweatMeta
 	/** params.contactAngle (degrés) et params.dryTime (s), lus par le rendu */
 	double ContactAngle = 70.0;
 	double DryTime = 6.0;
+	/**
+	 * support animé pendant le bake (étape 4.2, META.pose) : clip joué PoseCycles fois par période de forçage ;
+	 * instant du clip = frac(τ · TickRate / ForcingPeriod · PoseCycles) · PoseDuration. PoseCycles = 0 sans clip.
+	 */
+	FString PoseClip;
+	double PoseDuration = 0.0;
+	int32 PoseCycles = 0;
 };
 
 /** Contenu décodé d'un fichier .dsweat. */

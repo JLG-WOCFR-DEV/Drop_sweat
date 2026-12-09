@@ -20,11 +20,23 @@ pnpm example    # exemple minimal hors Studio sur http://localhost:5179 (ajouter
 pnpm --filter @drop-sweat/three build   # paquet : packages/three/dist (module ES + déclarations de types)
 ```
 
-Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`), `cam` (`front`, `close`, `side`, `under`),
+Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`, `glb`), `cam` (`front`, `close`, `side`, `under`),
 `preset`, `seed`, `t` (secondes simulées avant la première image), `webgl=1` (repli WebGL2), `shot=1` (interface masquée),
 `bake=1` (bake de boucle au démarrage), `periodic=1` (forçage périodique du live, comme le bake), `src=file` (lecture du
 fichier baké au même instant que le live, via `DropSweatPlayer`), `mask=y+` (masque d'émission procédural pour les
-captures : rampe le long d'un axe `x`, `y` ou `z`, sens `+` ou `-`), `showmask` (affiche le masque).
+captures : rampe le long d'un axe `x`, `y` ou `z`, sens `+` ou `-`), `showmask` (affiche le masque), `glb=<url>` (fichier
+de la scène `glb` ; défaut `/repo/tools/character/out/character.glb`, le serveur de développement sert le dépôt sous
+`/repo/`), `clip=<nom>` (clip joué, défaut le premier), `anim=0` (support au repos), `campos=x,y,z` (caméra libre).
+
+Scène `glb` : choisir `glb`, ou glisser-déposer un fichier `.glb` sur la page.
+- Le support est le premier maillage skinné du fichier, sinon le plus grand. Il doit être en mètres : une échelle de
+  nœud différente de 1 est signalée. Sans UV, un atlas est généré.
+- Support animé (étape 4.2) : le premier clip est joué pendant le live et pendant le bake.
+  - Avant chaque tick, la pose du clip, issue du skinning linéaire des sommets du proxy, est appliquée au solveur
+    (`setPose`).
+  - Le clip est calé sur la période de forçage : il est joué un nombre entier de fois, avec un temps légèrement étiré
+    si la durée de boucle n'en est pas un multiple. Le panneau **Scène** l'indique.
+  - Les gouttes live sont dessinées sur la pose courante. Le fichier porte `META.pose`.
 
 Masque d'émission (panneau **Masque** du Studio) : cocher **pinceau**, puis peindre au clic gauche. La vue tourne au
 clic droit et zoome à la molette. Le rayon et la force se règlent, le mode efface au besoin. L'affichage colore le
@@ -36,6 +48,13 @@ support en bleu là où il émet et en rouge ailleurs.
   que là où le masque est non nul ; la micro-condensation est bornée au masque, dans Three.js comme dans Unreal.
 - `pnpm character --mask` produit la variante masquée du personnage de démonstration.
 
+Support animé pendant le bake (étape 4.2) :
+- `pnpm character --anim` bake le personnage pendant son balancement (`character-sweat-anim.dsweat`).
+- Il mesure ensuite l'écart des gouttes qui glissent à la gravité, le personnage étant joué en balancement, pour le
+  bake au repos et pour le bake animé. `pnpm character --align` refait cette mesure seule.
+- En code : `bakeLoop(px, params, { pose: new SkinPose(data, px) })`, avec les matrices d'os du clip en repère objet ;
+  toute source qui implémente `PoseSource` convient.
+
 Lecteur Three.js :
 
 ```ts
@@ -43,6 +62,11 @@ const player = new DropSweatPlayer(await loadDropSweat(url), mesh, { renderer })
 player.intensity = 0.6; player.dryness = 0; player.timeScale = 1;
 renderer.setAnimationLoop(() => { player.update(timer.getDelta(), camera); renderer.render(scene, camera); });
 ```
+
+Fichier baké sur un support animé (`META.pose`) : l'animation de l'hôte doit montrer, à chaque instant de boucle, la
+pose du bake. Deux possibilités :
+- animer depuis les gouttes : `mixer.setTime(player.clipTime)` ;
+- faire suivre aux gouttes l'horloge de l'animation : `player.followClip = () => action.time`.
 
 Exemple minimal (`examples/minimal`) : une page, un GLB, un `.dsweat`, sur le paquet construit (`packages/three/dist`)
 et non sur ses sources. `pnpm example` construit le paquet et, s'ils manquent, génère `public/ledge.glb` et

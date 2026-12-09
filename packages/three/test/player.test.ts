@@ -110,6 +110,31 @@ describe('DropSweatPlayer', () => {
     expect(worst).toBeLessThan(0.04);
   });
 
+  it("support animé (META.pose) : instant du clip et suivi de l'horloge d'animation", () => {
+    // boucle de 5 s, clip de 1 s joué 5 fois par période : un même instant du clip revient toutes les secondes
+    const posedAsset = { ...asset, meta: { ...asset.meta, pose: { clip: 'sway', duration: 1, cycles: 5 } } };
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    const p = new DropSweatPlayer(posedAsset, host, { wetness: false, lod: { force: 0 } });
+    expect(p.poseClock).toEqual({ duration: 1, cycles: 5, forcing: 5, loop: 5 });
+    p.seek(2.25);
+    expect(p.clipTime).toBeCloseTo(0.25, 12);
+    // l'horloge d'animation commande : copie la plus proche du temps précédent, retour de boucle compris
+    let clip = 0.1;
+    p.followClip = () => clip;
+    p.seek(2.9); p.update(0.016);
+    expect(p.time).toBeCloseTo(3.1, 12);
+    clip = 0.95; p.update(0.016);
+    expect(p.time).toBeCloseTo(2.95, 12);
+    p.seek(4.95); clip = 0.05; p.update(0.016);
+    expect(p.time).toBeCloseTo(0.05, 12);
+    expect(p.clipTime).toBeCloseTo(0.05, 12);
+    // support immobile : pas d'horloge de clip, followClip sans effet
+    const still = new DropSweatPlayer(asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { wetness: false, lod: { force: 0 } });
+    expect(still.clipTime).toBeNull();
+    still.followClip = () => 0.5; still.update(0.25);
+    expect(still.time).toBeCloseTo(0.25, 12);
+  });
+
   it('SkinnedMesh : les gouttes suivent l\'os sans retard', () => {
     const g = hostGeometry();
     const nV = g.getAttribute('position').count;

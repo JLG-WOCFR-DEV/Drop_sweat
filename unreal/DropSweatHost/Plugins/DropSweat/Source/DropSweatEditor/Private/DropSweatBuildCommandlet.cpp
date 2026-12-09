@@ -431,6 +431,26 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 					Errors += BindAndSave(MaskAsset, Skel, CharDest / TEXT("DSB_CharacterMask"));
 				}
 			}
+
+			// variante animée (étape 4.2, « pnpm character --anim ») : balancement joué pendant le bake ; le composant suit
+			// l'horloge de l'animation (bFollowAnimation) pour montrer chaque goutte sur la pose du bake
+			const FString CharAnimDsweat = RepoPath(TEXT("tools/character/out/character-sweat-anim.dsweat"));
+			if (FPaths::FileExists(CharAnimDsweat))
+			{
+				UDropSweatAsset* AnimAsset = FindFirst<UDropSweatAsset>(Import(CharAnimDsweat, CharDest, TEXT("DS_CharacterSweatAnim")));
+				if (!AnimAsset || !AnimAsset->IsValidFile() || AnimAsset->PoseCycles < 1)
+				{
+					UE_LOG(LogDropSweatBuild, Error, TEXT("personnage animé : boucle %s sans clip (PoseCycles %d)"), *GetPathNameSafe(AnimAsset), AnimAsset ? AnimAsset->PoseCycles : -1);
+					++Errors;
+				}
+				else
+				{
+					UE_LOG(LogDropSweatBuild, Display, TEXT("personnage animé : %d pistes, clip « %s » %.2f s × %d par période"), AnimAsset->NumTracks,
+						*AnimAsset->PoseClip, AnimAsset->PoseDuration, AnimAsset->PoseCycles);
+					if (AnimAsset->WetTexture) Errors += SaveAsset(AnimAsset->WetTexture) ? 0 : 1;
+					Errors += BindAndSave(AnimAsset, Skel, CharDest / TEXT("DSB_CharacterAnim"));
+				}
+			}
 		}
 	}
 

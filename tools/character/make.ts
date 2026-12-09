@@ -1,14 +1,19 @@
 // Personnage squelettique de démonstration (jalon 3.6) : tronc en gélule (rayon 12 cm, hauteur 74 cm), trois os
 // (racine, dos, poitrine) et un balancement de 2 s. Écrit tools/character/out/character.glb (maillage skinné et
 // animation) et character-sweat.dsweat (preset sweat baké sur la pose de repos), à partir des mêmes sommets.
-// Usage : pnpm character [--mask]   (quelques minutes)
+// Usage : pnpm character [--mask | --anim | --align]   (quelques minutes)
 // --mask : bake seulement la variante masquée character-sweat-mask.dsweat (étape 4.1) : seul le haut du tronc
 // transpire (masque peint par sommet, rampe de 4 cm autour de y = 0,42 m), bloc MASK écrit.
-import { writeFileSync, mkdirSync } from 'node:fs';
+// --anim : bake seulement la variante animée character-sweat-anim.dsweat (étape 4.2) : le balancement est joué
+// pendant la simulation (SkinPose), puis mesure l'alignement des gouttes sur la gravité (comme --align).
+// --align : mesure seule, sur les fichiers existants : angle entre la direction des gouttes qui glissent et la
+// gravité projetée sur la surface, le personnage joué en balancement, pour le bake au repos et le bake animé.
+import { writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildProxy, PRESETS } from '../../packages/core/src/index.ts';
-import { bakeLoop } from '../../packages/bake/src/index.ts';
+import { buildProxy, PRESETS, TICK_RATE } from '../../packages/core/src/index.ts';
+import { bakeLoop, SkinPose, poseTimeAt, type SkinPoseData } from '../../packages/bake/src/index.ts';
+import { decodeDsweat, parseMeta, TrackEvaluator, ProxySampler, createInstanceBuffers } from '../../packages/format/src/index.ts';
 
 const out = join(dirname(fileURLToPath(import.meta.url)), 'out');
 mkdirSync(out, { recursive: true });
@@ -93,6 +98,44 @@ for (let k = 0; k < KEYS; k++) {
 const ibm = new Float32Array(3 * 16);
 for (let j = 0; j < 3; j++) ibm.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -JOINT_Y[j], 0, 1], j * 16);
 
+// matrices d'os du clip en repère objet (étape 4.2) : monde(os) · inverse de liaison, rotations interpolées comme
+// l'échantillonneur LINEAR de glTF (slerp entre clés), à 120 Hz ; nœud du maillage à l'identité (bindMatrix = I)
+function slerpKey(q: Float32Array, t: number, out: number[]) {
+  const x = (t / PERIOD) * (KEYS - 1), k0 = Math.min(KEYS - 2, Math.floor(x)), f = x - k0;
+  const a = Array.from(q.subarray(k0 * 4, k0 * 4 + 4)), b = Array.from(q.subarray(k0 * 4 + 4, k0 * 4 + 8));
+  let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  if (d < 0) { d = -d; for (let i = 0; i < 4; i++) b[i] = -b[i]; }
+  let wa = 1 - f, wb = f;
+  if (d < 0.9995) { const th = Math.acos(d), sn = Math.sin(th); wa = Math.sin((1 - f) * th) / sn; wb = Math.sin(f * th) / sn; }
+  for (let i = 0; i < 4; i++) out[i] = wa * a[i] + wb * b[i];
+  const l = Math.hypot(out[0], out[1], out[2], out[3]); for (let i = 0; i < 4; i++) out[i] /= l;
+}
+/** matrice (colonnes) rotation q puis translation t */
+function trs(q: number[], t: number[]): number[] {
+  const [x, y, z, w] = q;
+  return [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0,
+    2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0,
+    2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0, t[0], t[1], t[2], 1];
+}
+function mul(a: number[], b: number[]): number[] {
+  const o = new Array(16).fill(0);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k];
+  return o;
+}
+function swayPose(): SkinPoseData {
+  const RATE = 120, S = PERIOD * RATE + 1, mats = new Float32Array(S * 3 * 16);
+  const qs = [0, 0, 0, 1], qc = [0, 0, 0, 1];
+  for (let k = 0; k < S; k++) {
+    const t = Math.min(k / RATE, PERIOD);
+    slerpKey(rotSpine, t, qs); slerpKey(rotChest, t, qc);
+    const W = [trs([0, 0, 0, 1], [0, 0, 0])];
+    W.push(mul(W[0], trs(qs, [0, JOINT_Y[1], 0])));
+    W.push(mul(W[1], trs(qc, [0, JOINT_Y[2] - JOINT_Y[1], 0])));
+    for (let j = 0; j < 3; j++) mats.set(mul(W[j], Array.from(ibm.subarray(j * 16, j * 16 + 16))), (k * 3 + j) * 16);
+  }
+  return { name: 'sway', duration: PERIOD, sampleRate: RATE, boneCount: 3, matrices: mats, joints, weights };
+}
+
 // ------------------------------------------------------------------------------------------------------- GLB
 function writeGlb(): Uint8Array {
   const views: { data: Uint8Array; target?: number }[] = [
@@ -169,13 +212,64 @@ console.log(`character.glb : ${nv} sommets, ${indices.length / 3} triangles, ${(
 
 // ------------------------------------------------------------------------------------------------------- bake
 const masked = process.argv.includes('--mask');
+const animated = process.argv.includes('--anim');
+const alignOnly = process.argv.includes('--align');
 const mask = new Float32Array(positions.length / 3);
 for (let v = 0; v < mask.length; v++) mask[v] = Math.min(1, Math.max(0, 0.5 + (positions[v * 3 + 1] - 0.42) / 0.04));
 const px = buildProxy({ positions, indices, uvs, ...(masked ? { mask } : {}) });
 // budget de démonstration : le preset sature la capacité de la simulation (8 192 gouttes simultanées, fichier de
 // 39 Mo) ; ici 3 000 gouttes au plus et 4 000 sites/m² (15 000 dans le preset)
 const params = { ...PRESETS.sweat, siteDensity: 4000, maxDrops: 3000, seed: 1, gravity: [0, -9.81, 0] as [number, number, number] };
-const { bytes, report } = bakeLoop(px, params, { wetRes: 512, metersPerUV, onProgress: (m) => console.log(m) });
-const name = masked ? 'character-sweat-mask.dsweat' : 'character-sweat.dsweat';
-writeFileSync(join(out, name), bytes);
-console.log(`${name} : ${(bytes.length / 1024).toFixed(0)} Ko, boucle ${report.kind}, ${(report.loopTicks / 120).toFixed(1)} s`);
+if (!alignOnly) {
+  const { bytes, report } = bakeLoop(px, params, { wetRes: 512, metersPerUV, onProgress: (m) => console.log(m), ...(animated ? { pose: new SkinPose(swayPose(), px) } : {}) });
+  const name = masked ? 'character-sweat-mask.dsweat' : animated ? 'character-sweat-anim.dsweat' : 'character-sweat.dsweat';
+  writeFileSync(join(out, name), bytes);
+  console.log(`${name} : ${(bytes.length / 1024).toFixed(0)} Ko, boucle ${report.kind}, ${(report.loopTicks / 120).toFixed(1)} s, ${(report.ms / 1000).toFixed(1)} s de bake${report.pose ? `, clip ${report.pose.clip} × ${report.pose.cycles}` : ''}`);
+}
+
+// --------------------------------------------------------------------------------- alignement sur la gravité
+// Le personnage est joué en balancement ; à chaque instant, pour chaque goutte qui glisse (étirement > 1,3) sur le
+// haut du corps (y de repos > 0,3 m, là où le tronc s'incline), angle entre sa direction (surface déformée) et la
+// gravité projetée sur le plan tangent. Le bake au repos fait couler les gouttes le long de l'axe du corps ; le bake
+// animé, selon la gravité de la pose de chaque instant.
+if (animated || alignOnly) {
+  const sway = swayPose();
+  const pose = new SkinPose(sway, px);
+  // inclinaison de la poitrine (axe y de l'os) à l'instant t du clip
+  const leanAt = (t: number) => (Math.acos(Math.min(1, sway.matrices[(Math.round(t * sway.sampleRate) * 3 + 2) * 16 + 5])) * 180) / Math.PI;
+  const posed = new Float32Array(px.nVerts * 3);
+  // plancher : bake au repos joué au repos (écart dû à la seule sinuosité des gouttes, wanderAmp, wetAttract)
+  for (const [name, still] of [['character-sweat.dsweat', true], ['character-sweat.dsweat', false], ['character-sweat-anim.dsweat', false]] as const) {
+    const path = join(out, name);
+    if (!existsSync(path)) { console.log(`${name} : absent`); continue; }
+    const f = decodeDsweat(new Uint8Array(readFileSync(path)));
+    const meta = parseMeta(f);
+    const ev = new TrackEvaluator(f);
+    const buf = createInstanceBuffers(8192);
+    const P = meta.forcingPeriod ?? meta.loopTicks, cycles = Math.max(1, Math.round(P / TICK_RATE / PERIOD));
+    let n = 0, sum = 0, over20 = 0, nL = 0, sumL = 0, over20L = 0;
+    for (let tau = 0; tau < meta.loopDuration; tau += 0.1) {
+      const ct = poseTimeAt(Math.round(tau * TICK_RATE), P, cycles, PERIOD), leaning = leanAt(ct) > 20;
+      if (still) posed.set(px.pos); else pose.sample(ct, posed);
+      const sampler = new ProxySampler(posed, f.indices);
+      const k = ev.evaluate(tau, 1, sampler, buf);
+      for (let i = 0; i < k; i++) {
+        if (buf.kind[i] !== 0 || buf.normalStretch[i * 4 + 3] < 1.3) continue;
+        const nx = buf.normalStretch[i * 4], ny = buf.normalStretch[i * 4 + 1], nz = buf.normalStretch[i * 4 + 2];
+        // gravité projetée sur le plan tangent
+        let gx = -nx * -ny, gy = -1 - ny * -ny, gz = -nz * -ny;
+        const gl = Math.hypot(gx, gy, gz);
+        if (gl < 0.3) continue; // surface presque horizontale : direction de pente mal définie
+        gx /= gl; gy /= gl; gz /= gl;
+        // haut du corps : hauteur sur la pose jouée (le tronc reste à moins de 25° de la verticale)
+        if (buf.posRadius[i * 4 + 1] < 0.3) continue;
+        const d = buf.dirPend[i * 4] * gx + buf.dirPend[i * 4 + 1] * gy + buf.dirPend[i * 4 + 2] * gz;
+        const ang = (Math.acos(Math.min(1, Math.max(-1, d))) * 180) / Math.PI;
+        sum += ang; n++; if (ang > 20) over20++;
+        if (leaning) { sumL += ang; nL++; if (ang > 20) over20L++; }
+      }
+    }
+    console.log(`${name}${still ? ' (joué au repos)' : ''} : ${n} échantillons de gouttes en glisse (haut du corps), écart moyen à la gravité ${(sum / n).toFixed(1)}°, au-delà de 20° : ${((100 * over20) / n).toFixed(1)} %`);
+    console.log(`  poitrine inclinée de plus de 20° : ${nL} échantillons, écart moyen ${(sumL / nL).toFixed(1)}°, au-delà de 20° : ${((100 * over20L) / nL).toFixed(1)} %`);
+  }
+}

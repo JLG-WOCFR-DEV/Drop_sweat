@@ -1,0 +1,6 @@
+[
+  {"name":"42_glb_rest_live","query":"scene=glb&preset=sweat&t=25.5&campos=0.05,0.5,0.42&anim=0"},
+  {"name":"42_glb_anim_live","query":"scene=glb&preset=sweat&t=25.5&campos=0.05,0.5,0.42"},
+  {"name":"42_glb_anim_live_wide","query":"scene=glb&preset=sweat&t=25.5&cam=close"},
+  {"name":"42_glb_anim_file","query":"scene=glb&preset=sweat&t=25.5&campos=0.05,0.5,0.42&bake&src=file&bakeres=1024","timeout":900000}
+]

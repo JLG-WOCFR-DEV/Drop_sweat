@@ -60,6 +60,18 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
 	float DryTime = 0.f;
 
+	/** support animé pendant le bake (étape 4.2) : clip joué, vide pour un support immobile */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	FString PoseClip;
+
+	/** durée du clip (s) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	float PoseDuration = 0.f;
+
+	/** lectures du clip par période de forçage (0 sans clip) */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	int32 PoseCycles = 0;
+
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(VisibleAnywhere, Instanced, Category = "ImportSettings")
 	TObjectPtr<UAssetImportData> AssetImportData;

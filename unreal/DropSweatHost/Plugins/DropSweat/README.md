@@ -57,6 +57,20 @@ donc les gouttes n'ont pas une image de retard.
   `ForceAllMeshAsType = IFMT_SkeletalMesh` et coupe la création du physics asset, qui échoue en commandlet faute
   de rendu squelettique.
 
+### Boucle bakée sur un support animé (étape 4.2)
+
+Le Studio et `bakeLoop` peuvent jouer un clip pendant le bake. Le fichier porte alors `META.pose`, que l'asset expose
+(`PoseClip`, `PoseDuration`, `PoseCycles`). Les gouttes y coulent selon la gravité de la pose de chaque instant, et
+non selon l'axe du corps au repos. L'animation de l'hôte doit montrer, à chaque instant de boucle, la pose du bake.
+- `bFollowAnimation` (vrai par défaut) : si la cible joue un asset d'animation (mode *Use Animation Asset*), le temps
+  de boucle suit l'horloge de l'animation. Le composant prend l'instant de boucle qui montre la position du clip, au
+  plus près du précédent.
+  - Écart mesuré entre l'instant du clip des gouttes et la position de l'animation : 1e-6 s (`build.ps1 -Shots
+    -Scene character -Posed`).
+- Avec un Animation Blueprint : `SyncToClipTime(ClipSeconds)` à chaque image. À l'inverse, `GetClipTime()` donne
+  l'instant du clip à montrer pour le temps de boucle courant.
+- Un asset sans `pose` n'est pas concerné : son temps avance de `DeltaTime × TimeScale`.
+
 ## Démonstration
 
 `unreal/build.ps1 -Content` génère `/Game/DropSweatDemo` :

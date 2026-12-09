@@ -146,7 +146,13 @@ void ADropSweatShotMode::StartPlay()
 	// -DropSweatMasked : variante masquée du personnage (étape 4.1, seul le haut du tronc transpire)
 	const bool bMasked = bCharacter && FParse::Param(FCommandLine::Get(), TEXT("DropSweatMasked"));
 	if (bMasked) Prefix += TEXT("-mask");
-	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bMasked ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterMask.DSB_CharacterMask")
+	// -DropSweatPosed : variante animée (étape 4.2, balancement joué pendant le bake) ; -DropSweatAnimSeconds=x : durée
+	// de la lecture avant la capture animée (mesure d'alignement sur plusieurs balancements)
+	bPosed = bCharacter && !bMasked && FParse::Param(FCommandLine::Get(), TEXT("DropSweatPosed"));
+	if (bPosed) Prefix += TEXT("-posed");
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatAnimSeconds="), AnimSeconds);
+	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bPosed ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterAnim.DSB_CharacterAnim")
+		: bMasked ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterMask.DSB_CharacterMask")
 		: bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
 		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
@@ -378,6 +384,8 @@ void ADropSweatShotMode::Begin(int32 Index)
 	{
 		// lecture : depuis le premier instant, capture 1 s plus tard (gouttes en mouvement, vecteurs de mouvement)
 		Drops->Seek(Times[0]);
+		// boucle bakée sur le clip : l'animation part de la pose du bake à cet instant, puis le composant suit son horloge
+		if (Body && Drops->GetClipTime() >= 0.f) Body->SetPosition(Drops->GetClipTime(), false);
 		Drops->bAutoPlay = true;
 		if (Body) Body->SetPlayRate(1.f);
 		bAnimRunning = true;
@@ -391,8 +399,10 @@ void ADropSweatShotMode::Begin(int32 Index)
 		return;
 	}
 	Drops->Seek(Times[Shot]);
+	// boucle bakée sur le clip : pose figée à l'instant du clip de τ (sinon l'écart maximal du balancement)
+	if (Body && Drops->GetClipTime() >= 0.f) Body->SetPosition(Drops->GetClipTime(), false);
 	Drops->Refresh();
-	if (Body) UE_LOG(LogDropSweatShot, Display, TEXT("pose %.2f s, gouttes sur le squelette : %s"), Body->GetPosition(), Drops->IsFollowingSkeleton() ? TEXT("oui") : TEXT("non"));
+	if (Body) UE_LOG(LogDropSweatShot, Display, TEXT("pose %.2f s (clip du bake %.2f s), gouttes sur le squelette : %s"), Body->GetPosition(), Drops->GetClipTime(), Drops->IsFollowingSkeleton() ? TEXT("oui") : TEXT("non"));
 	UE_LOG(LogDropSweatShot, Display, TEXT("τ %.2f s : %d gouttes"), Drops->LoopTime, Drops->GetStatInstances());
 }
 
@@ -431,6 +441,7 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 		IFileManager::Get().Delete(*File, false, true, true);
 		FScreenshotRequest::RequestScreenshot(File, false, false);
 		bRequested = true;
+		Frames = 0; // délai d'attente de l'écriture, compté depuis la demande (la lecture a pu durer plusieurs secondes)
 		UE_LOG(LogDropSweatShot, Display, TEXT("capture %s (%d gouttes)"), *File, Drops->GetStatInstances());
 	}
 	else if (bRequested && ((!FScreenshotRequest::IsScreenshotRequested() && IFileManager::Get().FileSize(*File) > 0) || Frames > MaxWaitFrames))
@@ -447,6 +458,9 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 				UE_LOG(LogDropSweatShot, Display, TEXT("lecture : %d images (%.1f ms en moyenne), gouttes sur le squelette %d ; retard max %.3g cm, pour un déplacement max du sommet de la tête de %.3g cm par image (%.3g cm à 60 i/s) ; évaluation %.3f ms en moyenne (max %.3f), instances %.3f ms"),
 					LagFrames, MeanDt * 1e3, SkinnedFrames, MaxLag, MaxStep, MeanDt > 0 ? MaxStep / (MeanDt * 60.0) : 0.0,
 					LagFrames ? EvalMsSum / LagFrames : 0.0, EvalMsMax, LagFrames ? UpdateMsSum / LagFrames : 0.0);
+				UE_LOG(LogDropSweatShot, Display, TEXT("alignement (%s) : %lld échantillons de gouttes en glisse (haut du corps), écart moyen à la gravité %.1f°, au-delà de 20° : %.1f %% ; écart max entre le clip des gouttes et la pose %.3g s"),
+					*GetPathNameSafe(Drops->Asset), AlignCount, AlignCount ? AlignSum / AlignCount : 0.0, AlignCount ? 100.0 * AlignOver20 / AlignCount : 0.0,
+					Drops->GetClipTime() >= 0.f ? MaxClipGap : -1.0);
 			}
 			FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
 			return;
@@ -475,6 +489,13 @@ void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaS
 	EvalMsMax = FMath::Max(EvalMsMax, Drops->GetStatEvalMs());
 	UpdateMsSum += Drops->GetStatUpdateMs();
 	DeltaSum += DeltaSeconds;
+	MeasureAlignment();
+	// support animé pendant le bake : l'instant du clip des gouttes doit être celui de l'animation (écart circulaire)
+	if (Drops->GetClipTime() >= 0.f && Drops->Asset && LagFrames > 2)
+	{
+		const double D = Drops->Asset->PoseDuration, Gap = FMath::Abs(double(Drops->GetClipTime()) - double(Body->GetPosition()));
+		MaxClipGap = FMath::Max(MaxClipGap, FMath::Min(Gap, D - Gap));
+	}
 	// ordre de grandeur d'un retard d'une image : déplacement, d'une image à l'autre, du sommet de la tête (pôle haut de
 	// la capsule au repos), porté par le dernier os
 	const TArray<FTransform>& Pose = Body->GetComponentSpaceTransforms();
@@ -483,9 +504,31 @@ void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaS
 	{
 		const int32 Top = RefInv.Num() - 1;
 		const FVector Head = (FMatrix(RefInv[Top]) * Pose[Top].ToMatrixWithScale()).TransformPosition(Body->GetSkinnedAsset()->GetBounds().GetBox().Max * FVector(0, 0, 1));
-		if (bHasPrevHead) MaxStep = FMath::Max(MaxStep, FVector::Dist(Head, PrevHead));
+		// les deux premières images suivent la pose de départ imposée (SetPosition) : pas de déplacement d'animation
+		if (bHasPrevHead && LagFrames > 2) MaxStep = FMath::Max(MaxStep, FVector::Dist(Head, PrevHead));
 		PrevHead = Head;
 		bHasPrevHead = true;
+	}
+}
+
+void ADropSweatShotMode::MeasureAlignment()
+{
+	// gouttes en glisse (étirement > 1,3) du haut du corps (plus de 30 cm au-dessus du pied de la capsule) : angle entre
+	// leur direction et la gravité projetée sur le plan tangent, repère du maillage (acteur à l'origine, z vers le haut)
+	const FDropSweatFrame& F = Drops->GetCurrentFrame();
+	for (int32 I = 0; I < F.Num; ++I)
+	{
+		if (F.Kind[I] != 0 || F.NormalStretch[I].W < 1.3f || F.PosRadius[I].Z < 30.f) continue;
+		const FVector3d N(F.NormalStretch[I].X, F.NormalStretch[I].Y, F.NormalStretch[I].Z);
+		FVector3d G = FVector3d(0, 0, -1) - N * (-N.Z);
+		const double Gl = G.Length();
+		if (Gl < 0.3) continue;
+		G /= Gl;
+		const double D = FVector3d(F.DirPend[I].X, F.DirPend[I].Y, F.DirPend[I].Z).Dot(G);
+		const double Ang = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(D, -1.0, 1.0)));
+		AlignSum += Ang;
+		++AlignCount;
+		AlignOver20 += Ang > 20.0 ? 1 : 0;
 	}
 }
 

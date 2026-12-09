@@ -5,9 +5,11 @@ import { Pane } from 'tweakpane';
 import { DropField, DropSweatPlayer, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
 import { decodeDsweat, parseMeta } from '@drop-sweat/format';
 import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
-import { buildScene, supportMaterial, maskOverlay, SCENES } from './scenes.ts';
+import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
+import { buildScene, supportMaterial, maskOverlay, SCENES, type TestScene } from './scenes.ts';
 import { MaskPainter } from './maskPaint.ts';
-import { proxyFromGeometry, createLiveSim, fillFromSim, type LiveSim } from './simBridge.ts';
+import { proxyFromGeometry, createLiveSim, fillFromSim, PosedProxy, type LiveSim } from './simBridge.ts';
+import { loadGlbScene, sampleSkinPose, type GlbScene } from './glbScene.ts';
 
 const Q = new URLSearchParams(location.search);
 const qs = (k: string, d: string) => Q.get(k) ?? d;
@@ -69,6 +71,12 @@ const state = {
   brushStrength: 0.5,
   showMask: Q.has('showmask'),
   maskInfo: '',
+  /** scène glb : fichier (url ; un fichier glissé-déposé le remplace), clip choisi, état du clip */
+  glb: qs('glb', '/repo/tools/character/out/character.glb'),
+  clip: qs('clip', ''),
+  /** support animé : joue le clip dans le live et le bake (0 = pose de repos) */
+  animate: Q.get('anim') !== '0',
+  glbInfo: '',
 };
 let params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), seed: state.seed };
 
@@ -84,34 +92,63 @@ let liveWet: WetSource | null = null;
 let player: DropSweatPlayer | null = null;
 let bakeStart = 0;
 let evalMs = 0;
-let ts = buildScene(state.scene, { tilt: state.tilt });
+let ts: TestScene = state.scene === 'glb' ? buildScene('sphere') : buildScene(state.scene, { tilt: state.tilt });
 let painter: MaskPainter | null = null;
+/** scène glb chargée, contenu d'un fichier glissé-déposé (remplace l'url) */
+let glb: GlbScene | null = null;
+let dropped: { name: string; data: ArrayBuffer } | null = null;
+/** support animé (étape 4.2) : matrices du clip, source de pose du live, pose affichée */
+let poseData: SkinPoseData | null = null;
+let poseSrc: SkinPose | null = null;
+let posed: PosedProxy | null = null;
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
 /** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
 const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0 };
 
 function objectGravity(): [number, number, number] {
-  const q = new THREE.Quaternion().setFromEuler(ts.rotation).invert();
+  // repère du support : rotation monde de l'hôte (nœuds du glb compris)
+  const q = host ? host.getWorldQuaternion(new THREE.Quaternion()).invert() : new THREE.Quaternion().setFromEuler(ts.rotation).invert();
   const g = new THREE.Vector3(0, -9.81, 0).applyQuaternion(q);
   return [g.x, g.y, g.z];
 }
 
-function rebuildScene() {
+/** clé du masque mémorisé : scène, ou fichier pour la scène glb */
+const maskKey = () => (state.scene === 'glb' && glb ? `glb:${glb.file}` : state.scene);
+async function rebuildScene() {
   player = null; baked = null;
-  if (host) { scene.remove(host); host.geometry.dispose(); field?.dispose(); }
-  ts = buildScene(state.scene, { tilt: state.tilt });
+  if (host) {
+    if (field) { host.remove(field); field.dispose(); }
+    if (glb && host === glb.mesh) scene.remove(glb.root); else scene.remove(host);
+    host.geometry.dispose();
+    host = null;
+  }
+  glb = null; poseData = null;
+  if (state.scene === 'glb') {
+    const src = dropped ? dropped.data.slice(0) : state.glb;
+    const name = dropped ? dropped.name : state.glb.split('/').pop()!;
+    glb = await loadGlbScene(src, name, state.clip || null);
+    ts = glb;
+    poseData = sampleSkinPose(glb);
+  } else ts = buildScene(state.scene, { tilt: state.tilt });
   // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
   painter = new MaskPainter(ts.geometry, proxyFromGeometry(ts.geometry));
   const maskSpec = Q.get('mask');
-  if (maskSpec) painter.procedural(maskSpec); else painter.load(state.scene);
+  if (maskSpec) painter.procedural(maskSpec); else painter.load(maskKey());
   updateMaskInfo();
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
   if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
   const mat = supportMaterial(ts.material);
-  host = new THREE.Mesh(ts.geometry, mat);
-  host.rotation.copy(ts.rotation);
-  scene.add(host);
+  if (glb) {
+    host = glb.mesh;
+    host.material = mat;
+    scene.add(glb.root);
+    glb.root.updateMatrixWorld(true);
+  } else {
+    host = new THREE.Mesh(ts.geometry, mat);
+    host.rotation.copy(ts.rotation);
+    scene.add(host);
+  }
   field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000 });
   host.add(field);
   wet = null;
@@ -124,6 +161,10 @@ function rebuildSim() {
   const proxy = painter!.proxy; // masque lu par les sites et la pluie à la construction du solveur
   params.gravity = objectGravity();
   live = createLiveSim(ts, proxy, params, state.wetRes);
+  // support animé : pose lue avant chaque tick (comme bakeLoop), gouttes affichées sur la pose courante
+  poseSrc = poseData && state.animate ? new SkinPose(poseData, proxy) : null;
+  posed = poseSrc ? new PosedProxy(proxy) : null;
+  updateGlbInfo();
   const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
   wetTex = texture;
   liveWet = source;
@@ -147,16 +188,57 @@ function setCam(name: string) {
   controls.update();
 }
 
+/** instant du clip au tick `tick` (calage du clip sur la période de forçage, comme bakeLoop) */
+function clipTimeAt(tick: number): number {
+  if (!poseSrc) return 0;
+  const P = loopTicksOf(params.loopDuration);
+  return poseTimeAt(tick, P, poseTiming(poseSrc.duration, P / 120).cycles, poseSrc.duration);
+}
 function stepSim(n: number) {
   if (!live) return;
   const sim = live.sim, P = loopTicksOf(params.loopDuration);
   for (let k = 0; k < n; k++) {
     if (state.periodic && sim.tick % P === 0) sim.resetForcing(); // comme bakeLoop
+    if (poseSrc && posed) { poseSrc.sample(clipTimeAt(sim.tick), posed.pos); sim.setPose(posed.pos); }
     sim.step();
   }
 }
+function updateGlbInfo() {
+  if (!glb) { state.glbInfo = ''; return; }
+  const lines = [`${glb.file} : ${live?.proxy.nTris ?? 0} triangles`, ...glb.notes];
+  if (poseSrc) {
+    const t = poseTiming(poseSrc.duration, loopTicksOf(params.loopDuration) / 120);
+    lines.push(`${t.cycles} clip${t.cycles > 1 ? 's' : ''} par boucle de ${params.loopDuration} s${t.stretch !== 1 ? `, temps étiré de ${((t.stretch - 1) * 100).toFixed(1)} %` : ''}`);
+  } else if (poseData) lines.push('pose de repos (animation coupée)');
+  state.glbInfo = lines.join('\n');
+}
+/** pose affichée au tick courant : squelette (rendu) et proxy déformé (gouttes live) au même instant du clip */
+function applyDisplayPose() {
+  if (!glb || !live) return;
+  const sk = glb.mesh as THREE.SkinnedMesh;
+  if (!poseSrc || !glb.mixer) {
+    // support immobile : pose de liaison (celle de la géométrie du solveur), pas l'instant 0 du clip
+    if (sk.isSkinnedMesh) { sk.skeleton.pose(); glb.root.updateMatrixWorld(true); }
+    return;
+  }
+  const t = clipTimeAt(live.sim.tick);
+  glb.mixer.setTime(t);
+  glb.root.updateMatrixWorld(true);
+  if (poseSrc && posed) { poseSrc.sample(t, posed.pos); posed.update(); }
+}
 
-rebuildScene();
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', async (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files?.[0];
+  if (!f || !/\.(glb|gltf)$/i.test(f.name)) return;
+  dropped = { name: f.name, data: await f.arrayBuffer() };
+  state.scene = 'glb';
+  await rebuildScene();
+  pane?.refresh();
+});
+
+await rebuildScene();
 
 // avance initiale (captures reproductibles)
 const t0 = performance.now();
@@ -168,7 +250,9 @@ let pane: any = null;
 if (!shot) {
   pane = new Pane({ title: 'Drop_sweat Studio' }) as any;
   const fScene = pane.addFolder({ title: 'Scène' });
-  fScene.addBinding(state, 'scene', { options: Object.fromEntries(SCENES.map((s) => [s, s])) }).on('change', () => rebuildScene());
+  fScene.addBinding(state, 'scene', { options: Object.fromEntries([...SCENES, 'glb'].map((s) => [s, s])) }).on('change', () => rebuildScene());
+  fScene.addBinding(state, 'animate', { label: 'animation (glb)' }).on('change', () => { rebuildSim(); });
+  fScene.addBinding(state, 'glbInfo', { readonly: true, multiline: true, rows: 3, label: 'glb' });
   fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under', seam: 'seam', pole: 'pole' } }).on('change', () => setCam(state.cam));
   fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison plan' }).on('change', () => { if (state.scene === 'plane') rebuildScene(); });
   fScene.addBinding(sun.position, 'x', { min: -1, max: 1, label: 'soleil x' });
@@ -258,7 +342,7 @@ function updateMaskInfo() {
 }
 /** fin de trait : mémoire du navigateur, solveur live reconstruit (sites et pluie suivent le masque) */
 function commitMask() {
-  painter!.save(state.scene);
+  painter!.save(maskKey());
   updateMaskInfo();
   rebuildSim();
 }
@@ -280,12 +364,16 @@ function pick(e: PointerEvent): boolean {
   ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   ray.setFromCamera(ndc, camera);
   const hit = ray.intersectObject(host, false)[0];
-  if (!hit) { brush.visible = false; return false; }
+  if (!hit || !hit.face || !hit.barycoord) { brush.visible = false; return false; }
   brush.position.copy(hit.point);
   brush.scale.setScalar(state.brushMm * 1e-3);
   brush.visible = true;
-  hitLocal.copy(hit.point);
-  host.worldToLocal(hitLocal);
+  // point de repos sous le pinceau (le masque est défini sur la géométrie de repos, même si le support est posé)
+  const P = host.geometry.getAttribute('position'), b = hit.barycoord, f = hit.face;
+  hitLocal.set(0, 0, 0)
+    .addScaledVector(new THREE.Vector3().fromBufferAttribute(P, f.a), b.x)
+    .addScaledVector(new THREE.Vector3().fromBufferAttribute(P, f.b), b.y)
+    .addScaledVector(new THREE.Vector3().fromBufferAttribute(P, f.c), b.z);
   return true;
 }
 function dab() { strokeTouched += painter!.dab(hitLocal, state.brushMm * 1e-3, state.brushStrength, state.brushMode === 'erase'); }
@@ -327,6 +415,7 @@ function startBake() {
     uvs: g.getAttribute('uv') ? Float32Array.from(g.getAttribute('uv').array as Float32Array) : null,
     params: { ...params, gravity: objectGravity() }, wetRes: state.bakeRes, metersPerUV: ts.metersPerUV,
     mask: painter!.isFull() ? null : painter!.toSource(),
+    pose: poseSrc ? poseData : null,
   };
   const w = new Worker(new URL('./bakeWorker.ts', import.meta.url), { type: 'module' });
   const t0 = performance.now();
@@ -359,6 +448,8 @@ clés ${r.keys}
 ` +
       `simultanées max ${r.maxConcurrent}
 ` +
+      (r.pose ? `clip « ${r.pose.clip} » × ${r.pose.cycles}${r.pose.stretch !== 1 ? ` (étiré ${((r.pose.stretch - 1) * 100).toFixed(1)} %)` : ''}
+` : '') +
       `fichier ${(r.bytes / 1e6).toFixed(2)} Mo${f.mask ? `, masque ${f.mask.width}²` : ''}
 ` +
       `durée ${((performance.now() - t0) / 1000).toFixed(1)} s`;
@@ -393,13 +484,14 @@ renderer.setAnimationLoop(() => {
   }
   if (live && field && wet && wetTex) {
     const sim = live.sim;
+    applyDisplayPose();
     if (state.source === 'file' && player) {
       // même instant que le live : τ = (tick − début de l'enregistrement) modulo la boucle
       player.intensity = state.intensity;
       player.seek((sim.tick - bakeStart) / 120);
       player.update(0, camera);
       evalMs = evalMs * 0.9 + player.stats.evalMs * 0.1;
-    } else fillFromSim(sim, field, state.intensity);
+    } else fillFromSim(sim, field, state.intensity, posed);
     // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant)
     const ld = field.material.dropUniforms.lightDir.value;
     ld.copy(sun.position).normalize().applyQuaternion(host!.quaternion.clone().invert());
@@ -430,7 +522,7 @@ fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${eval
   renderer.render(scene, camera);
   if (++frames >= 3 && bakeDone && !(window as any).__ready) {
     const sim = live!.sim;
-    (window as any).__info = { mask: painter && !painter.isFull() ? +painter.coverage().toFixed(3) : null, backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
+    (window as any).__info = { clip: poseSrc ? { name: poseSrc.name, t: +clipTimeAt(sim.tick).toFixed(3) } : null, mask: painter && !painter.isFull() ? +painter.coverage().toFixed(3) : null, backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
     (window as any).__ready = true;
   }
   pane?.refresh();

@@ -1206,3 +1206,147 @@ ISM, Niagara ou hybride, `stat DropSweat` et minuteurs Insights, banc, balayage,
   n'en produit pas. Attendre la compilation (`FTextureCompilingManager::FinishCompilation`) ne le supprime pas ;
   laissé tel quel. L'asset enregistré est correct : matériaux compilés sans erreur, captures identiques.
 - Le Studio ne relit pas le masque d'un `.dsweat` existant. Le masque se repeint, ou se garde dans le navigateur.
+
+## 2026-12-09 — Étape 4.2 (support animé pendant le bake)
+
+### Bake
+
+- `packages/bake/src/pose.ts` :
+  - `PoseSource` : nom, durée, `sample(t, out)` qui donne les positions déformées des sommets du proxy ;
+  - `SkinPose` : skinning linéaire, quatre influences, poids renormalisés. Les matrices d'os sont en repère objet,
+    `bindMatrixInverse · monde(os) · inverse(os) · bindMatrix`, la composition de `SkinnedMesh.applyBoneTransform`
+    vérifiée dans les sources de three r187. Elles sont échantillonnées sur le clip et interpolées linéairement entre
+    échantillons.
+- `bakeLoop(px, params, { pose })` applique `sim.setPose(pose(t))` avant chaque pas, avec la pose du tick de début du
+  pas (PLAN §4.2 : la marche reste sur la géométrie de repos, seule la gravité est projetée dans le repère déformé).
+- **Calage du clip.**
+  - Le clip est joué `cycles = max(1, round(T / durée))` fois par période de forçage.
+  - Instant du clip : `frac((tick mod P) / P × cycles) × durée`. La pose est donc exactement périodique de période P,
+    et la boucle peut converger, même quand la durée du clip ne tombe pas sur un nombre entier de ticks.
+  - Si la période n'est pas un multiple du clip, le temps du clip est étiré. L'étirement est dans le rapport de bake
+    et le panneau du Studio.
+- `META.pose = { clip, duration, cycles }`, écrit seulement avec une pose. Les fichiers sans pose sont inchangés : les
+  goldens sont reproduits, et le bake au repos du personnage refait est identique octet pour octet.
+- **Limites (v1, conformes au PLAN)** :
+  - pas de force d'inertie : l'accélération du support n'entre pas dans la gravité effective ;
+  - les arcs volent et atterrissent sur la géométrie de repos (BVH non remis à jour) ; à la lecture, ils suivent
+    l'ancre déformée, comme avant.
+
+### Lecture
+
+- `packages/format/src/pose.ts` :
+  - `poseClockOf(meta)` ;
+  - `clipTimeAt(τ)` : instant du clip à montrer ;
+  - `loopTimeFromClip(clip, précédent)` : instant de boucle qui montre l'instant du clip, copie la plus proche du
+    précédent, ce qui suppose une image de moins d'une demi-durée de clip.
+- `DropSweatPlayer` :
+  - `poseClock` ;
+  - `clipTime`, pour animer l'hôte depuis les gouttes : `mixer.setTime(player.clipTime)` ;
+  - `followClip`, pour que les gouttes suivent l'horloge de l'animation : `player.followClip = () => action.time`.
+    Les impacts sont remontés sur l'avance signée.
+- **Unreal** :
+  - `FDropSweatMeta.PoseClip/PoseDuration/PoseCycles` ; l'asset expose ces champs ;
+  - `UDropSweatComponent::bFollowAnimation`, vrai par défaut. Le temps de boucle suit
+    `UAnimSingleNodeInstance::GetCurrentTime()` de la cible ; API vérifiée dans `AnimSingleNodeInstance.h` et
+    `SkeletalMeshComponent.cpp:4387`. `GetPosition()` est évité, car il avertit en mode Animation Blueprint ;
+  - `GetClipTime()` et `SyncToClipTime()` pour un Animation Blueprint ;
+  - `ClipTimeAt` et `LoopTimeFromClip`, portages ligne à ligne de `pose.ts`. L'arrondi est `Floor(x + 0,5)`, comme
+    `Math.round`.
+
+### Studio : scène `glb` (PLAN §7.1, restée à faire depuis l'étape 1)
+
+- Chargement par glisser-déposer, ou par `?glb=<url>`. Le serveur de développement sert le dépôt sous `/repo/`, par
+  un intergiciel Vite limité aux extensions de modèles et d'images. Défaut : le personnage de `pnpm character`.
+- Support choisi : le premier maillage skinné, sinon le plus grand.
+  - Une échelle de nœud différente de 1 est signalée : le solveur travaille en mètres dans le repère du maillage.
+  - Sans UV, un atlas en boîte est généré, en attendant l'étape 4.3.
+  - `metersPerUV` est tiré du rapport des aires 3D et UV.
+- Le premier clip (ou `?clip=`) est échantillonné à 60 Hz ou plus, puis joué dans le live : `setPose` à chaque tick,
+  sur l'horloge calée du bake. Il est aussi transmis au worker de bake.
+- Le squelette affiché est réglé au même instant du clip. `?anim=0` ou la case « animation » donnent le support au
+  repos, en pose de liaison (`skeleton.pose()`, et non l'instant 0 du clip).
+- Gouttes live sur la pose courante (`PosedProxy`) :
+  - barycentre des sommets déformés ;
+  - normales de sommet recalculées ;
+  - direction portée par le repère déformé du triangle ;
+  - arcs décalés du déplacement de leur triangle de départ.
+- Le pinceau du masque convertit le point visé en point de repos par `face` et `barycoord`. Il peint donc juste sur un
+  support posé.
+- La gravité du support vient maintenant de la rotation monde de l'hôte, nœuds du glb compris ; elle est identique
+  pour les scènes intégrées.
+
+### Tests
+
+- **Web**, 52 tests verts. `pose.test.ts` (5 tests) :
+  - `SkinPose` exact (1e-7) en repos, en rotation d'os et à mi-chemin entre échantillons ;
+  - **gravité projetée** : un plan vertical tourné de 30° puis de −50° dans son plan fait glisser ses gouttes à
+    −θ ± 6° dans le repère de repos (mesuré −33,8° pour 30°), et couché face au ciel il ne fait rien glisser ;
+  - calage du clip : périodicité, étirement ;
+  - aller-retour de l'horloge, mêmes valeurs que le test C++ ;
+  - bake animé : déterministe, `META.pose`, pistes balayées latéralement (étendue en x plus de 1,5 fois celle du bake
+    au repos).
+- `player.test.ts` : `clipTime` et `followClip`, y compris le retour de boucle et la copie la plus proche en arrière.
+- **Unreal**, 14 tests verts : `DropSweat.Pose.Clock` (lecture de `META.pose`, absent, durée nulle, mêmes valeurs que
+  TS, aller-retour).
+
+### Mesure sur le personnage
+
+`pnpm character --anim` : boucle approchée de 60 s, 30 020 pistes, 23,9 Mo, clip `sway` joué 30 fois.
+
+| Bake | Durée |
+| --- | --- |
+| animé | 95,0 s |
+| au repos, refait | 92,1 s |
+
+La pose coûte 3 % de temps de bake. Les deux dépassent l'objectif de 60 s du §11, qui vise une boucle de 20 s et non
+huit périodes de 60 s ; c'est déjà le cas au jalon 3.6.
+
+**Écart à la gravité** (`--align`) : angle entre la direction des gouttes qui glissent sur le haut du corps et la
+gravité projetée sur la surface, tous les 0,1 s de la boucle.
+
+| Fichier, lecture | Écart moyen | Au-delà de 20° | Poitrine penchée de plus de 20° |
+| --- | --- | --- | --- |
+| au repos, joué au repos (plancher : sinuosité des gouttes) | 12,6° | 22,7 % | 12,6° |
+| au repos, joué en balancement | 16,9° | 35,0 % | 17,9° |
+| animé, joué en balancement | 14,2° | 28,0 % | 14,3° |
+
+- Le bake animé ramène l'écart dû à la pose de +5,3° à +1,7° au-dessus du plancher.
+- Le reste vient sans doute de l'inertie de la vitesse (`velTau`) pendant que la pose tourne, et des clés à 30 Hz.
+
+### Captures regardées
+
+- **Studio** (`tools/shots/pose42.json`, `tools/shots/out/s42`) :
+  - personnage live au repos : rigoles le long de l'axe du corps ;
+  - animé, au même instant : le haut du tronc est penché et les rigoles y descendent vers le bas du monde ;
+  - fichier rejoué sur le `SkinnedMesh` : gouttes sur la surface affichée, au même instant que le live.
+  - Le bake de la scène dans le Studio (preset `sweat` tel quel, environ 8 000 gouttes) dure environ 220 s.
+- **Unreal** (`build.ps1 -Shots -Scene character -Posed -AnimSeconds 8`, sorties dans `tools/shots/out/ue42`) :
+  - captures fixes prises à l'instant du clip de τ ;
+  - en lecture, 2 890 images, le composant suivant l'animation :
+
+    | Mesure | Valeur |
+    | --- | --- |
+    | écart max entre l'instant du clip des gouttes et la pose | 9,5e-7 s |
+    | retard au squelette | 0 cm |
+    | écart moyen à la gravité, bake animé | **14,1°**, 27,8 % au-delà de 20° (TS : 14,2°) |
+    | écart moyen à la gravité, bake au repos | **16,8°**, 34,7 % (TS : 16,9°) |
+
+  - Même mesure dans les deux moteurs, au dixième de degré : le calage clip / boucle et la lecture sont les mêmes.
+- **Non-régression** :
+  - captures du masque (`mask41.json`) : instances identiques à l'étape 4.1 (1 466, 1 908, 172) ;
+  - `pnpm shots:paint` vert ;
+  - captures fixes du personnage au repos inchangées : un asset sans `pose` ne suit pas l'animation.
+
+### Corrections du mode capture Unreal
+
+- Le délai d'écriture d'une capture en lecture est maintenant compté depuis la demande. Avant, une lecture longue
+  (`-AnimSeconds 8`) déclenchait un faux « délai dépassé ».
+- Les deux premières images après la pose de départ imposée sont exclues du déplacement de la tête : le saut de
+  `SetPosition` comptait pour 17 cm.
+
+### Remarques
+
+- Une erreur 404 apparaît au premier chargement d'une série de captures. Elle ne se reproduit pas sur une page
+  chargée seule, n'a pas d'effet sur les images, et la ressource n'est pas identifiée (probablement l'icône).
+- L'avertissement `T_DropSweat_Dry … contains no miplevels` réapparaît à la régénération du contenu, comme à l'étape
+  4.1.

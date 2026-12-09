@@ -56,6 +56,9 @@ bool UDropSweatAsset::DecodeFileData(FString& OutError)
 	WetMean = float(M.WetMean);
 	MetersPerUV = float(M.MetersPerUV);
 	DryTime = float(M.DryTime);
+	PoseClip = M.PoseClip;
+	PoseDuration = float(M.PoseDuration);
+	PoseCycles = M.PoseCycles;
 	return true;
 }
 

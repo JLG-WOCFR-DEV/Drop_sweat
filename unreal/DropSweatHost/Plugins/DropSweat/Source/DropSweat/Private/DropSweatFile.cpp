@@ -290,6 +290,15 @@ bool FDropSweatFile::ParseMeta(const FString& Json, FDropSweatMeta& Out, FString
 	Out.ContactAngle = Num(Params, TEXT("contactAngle"), Out.ContactAngle);
 	Out.DryTime = Num(Params, TEXT("dryTime"), Out.DryTime);
 
+	const TSharedPtr<FJsonObject> Pose = Obj(Root, TEXT("pose"));
+	if (Pose.IsValid())
+	{
+		Pose->TryGetStringField(TEXT("clip"), Out.PoseClip);
+		Out.PoseDuration = Num(Pose, TEXT("duration"), 0);
+		Out.PoseCycles = int32(Num(Pose, TEXT("cycles"), 0));
+		if (!(Out.PoseDuration > 0) || Out.PoseCycles < 1) { Out.PoseDuration = 0; Out.PoseCycles = 0; }
+	}
+
 	if (Out.TickRate <= 0 || Out.LoopTicks <= 0) return Fail(OutError, TEXT("META : tickRate ou loopTicks absent"));
 	return true;
 }
