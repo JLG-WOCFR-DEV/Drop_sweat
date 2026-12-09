@@ -1,0 +1,6 @@
+[
+  {"name":"44_lee_cli_file","query":"scene=glb&glb=/repo/test-meshes/LeePerrySmith-m.glb&dsweat=/repo/tools/shots/out/s44/bench/LeePerrySmith-m-20s.dsweat&src=file&anim=0&t=14&cam=close","timeout":600000},
+  {"name":"44_lee_live","query":"scene=glb&glb=/repo/test-meshes/LeePerrySmith-m.glb&anim=0&t=14&cam=close","timeout":600000},
+  {"name":"44_vitruvian_cli_file","query":"scene=glb&glb=/repo/test-meshes/vitruvian_head.glb&dsweat=/repo/tools/shots/out/s44/bench/vitruvian_head-20s.dsweat&src=file&anim=0&t=14&cam=close","timeout":600000},
+  {"name":"44_houdon_cli_file","query":"scene=glb&glb=/repo/test-meshes/houdon-m.glb&dsweat=/repo/tools/shots/out/s44/bench/houdon-m-20s.dsweat&src=file&anim=0&t=14&cam=front","timeout":900000}
+]

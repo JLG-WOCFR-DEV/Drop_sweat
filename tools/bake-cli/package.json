@@ -1,0 +1,17 @@
+{
+  "name": "@drop-sweat/bake-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "dsweat-bake": "./src/main.ts"
+  },
+  "dependencies": {
+    "@drop-sweat/bake": "workspace:*",
+    "@drop-sweat/core": "workspace:*",
+    "@drop-sweat/format": "workspace:*",
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "draco3dgltf": "1.5.9"
+  }
+}

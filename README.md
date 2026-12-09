@@ -16,6 +16,7 @@ pnpm shots:paint  # contrôle du pinceau de masque du Studio (Playwright)
 pnpm golden     # régénère tools/golden (hachages, sphere-sweat.dsweat + .eval.json ; changement voulu seulement)
 pnpm bench:player [fichier.dsweat]  # coût CPU du lecteur (statique, niveaux de détail, squelettique)
 pnpm bake sweat sphere out.dsweat   # bake de boucle en ligne de commande (preset, sphere|wall, sortie facultative)
+pnpm bake-cli modele.glb --preset sweat -o modele.dsweat   # bake d'un glTF / GLB en ligne de commande (étape 4.4)
 pnpm example    # exemple minimal hors Studio sur http://localhost:5179 (ajouter ?webgl=1 pour WebGL 2)
 pnpm --filter @drop-sweat/three build   # paquet : packages/three/dist (module ES + déclarations de types)
 ```
@@ -27,11 +28,13 @@ fichier baké au même instant que le live, via `DropSweatPlayer`), `mask=y+` (m
 captures : rampe le long d'un axe `x`, `y` ou `z`, sens `+` ou `-`), `showmask` (affiche le masque), `glb=<url>` (fichier
 de la scène `glb` ; défaut `/repo/tools/character/out/character.glb`, le serveur de développement sert le dépôt sous
 `/repo/`), `clip=<nom>` (clip joué, défaut le premier), `anim=0` (support au repos), `uv=0|1` (canal d'UV de la carte
-imposé, sans contrôle), `campos=x,y,z` (caméra libre).
+imposé, sans contrôle), `campos=x,y,z` (caméra libre), `p={"maxDrops":3000}` (paramètres du solveur imposés par-dessus
+le preset), `dsweat=<url>` (fichier déjà baké, par exemple par `pnpm bake-cli`, joué sur la scène avec `src=file`).
 
 Scène `glb` : choisir `glb`, ou glisser-déposer un fichier `.glb` sur la page.
-- Le support est le premier maillage skinné du fichier, sinon le plus grand. Il doit être en mètres : une échelle de
-  nœud différente de 1 est signalée.
+- Le support est un maillage skinné s'il y en a, et parmi eux celui de plus grande aire (pas de plus grand nombre de
+  sommets : sur une tête, l'intérieur de la bouche en compte souvent plus que la peau). Il doit être en mètres : une
+  échelle de nœud différente de 1 est signalée. Les attributs entrelacés ou quantifiés sont convertis au chargement.
 - UV (étape 4.3) : la carte des traînées demande un atlas sans chevauchement, dans [0, 1]. Les UV de texture (canal 0)
   sont contrôlées (`auditUVs`) : UV superposées (symétrie repliée), hors de [0, 1] (motif répété, UDIM), triangles
   sans aire UV. Si elles conviennent, elles servent ; sinon le second canal, s'il convient ; sinon un atlas par
@@ -73,6 +76,26 @@ Supports sans UV propres (étape 4.3) :
   `atlasChannel(positions, indices)` donne l'atlas et la table de dédoublement des sommets (`remap`).
 - Lecteur : `uvChannel` vaut par défaut celui du fichier ; l'hôte qui n'a pas ce canal est signalé (`onWarning`).
 
+Bake en ligne de commande (étape 4.4) : `pnpm bake-cli <fichier.glb|.gltf> [options]` (`--help` pour la liste).
+- Sans navigateur ni three : lecture par `@gltf-transform/core`, extensions officielles et Draco compris.
+- Mêmes règles que la scène `glb` du Studio : support (skinné d'abord, puis la plus grande aire ; `--mesh` pour en
+  choisir un autre), canal d'UV (`--uv auto|0|1`), gravité −Y monde ramenée dans le repère du maillage
+  (`--gravity x,y,z` pour l'imposer), premier clip joué pendant le bake (`--clip`, `--static`). Pour les mêmes
+  entrées, le fichier est identique au bit près à celui du Studio (`tools/bake-cli/parity.mjs`).
+- Paramètres : `--preset`, `--seed`, `--params fichier.json`, `--set clé=valeur` (répétable), `--res` (carte n²,
+  défaut 1024).
+- Masque d'émission : `--mask COLOR_0.r` (ou tout attribut de sommet, composante `r|g|b|a`), peint dans le logiciel
+  3D. Le masque peint dans le Studio reste propre au Studio.
+- Si aucun canal d'UV ne convient, l'atlas est généré et le glb réécrit avec lui (`<nom>-uv.glb`, ou `--glb-out`) :
+  c'est ce fichier qu'il faut importer dans le moteur.
+- `node --experimental-strip-types --no-warnings tools/bake-cli/parity.mjs` vérifie l'identité avec le Studio (repos,
+  animé, atlas) ; `sh tools/bake-cli/bench.sh` mesure les durées sur les têtes de `test-meshes/`.
+- `--info` décrit le fichier (maillages, clips, contrôle des UV, boîte englobante) sans baker ; `--report f.json`
+  écrit le rapport complet (choix faits, durées par phase, rapport de bake).
+- Le solveur travaille en mètres dans le repère du maillage ; une boîte englobante de plus de 5 m ou de moins de
+  2 cm est signalée. `pnpm bake-cli:rescale <entrée.glb> <k> <sortie.glb>` remet un modèle à l'échelle (positions,
+  translations, matrices de liaison, clips) ; c'est alors le fichier mis à l'échelle qu'on bake et qu'on importe.
+
 Lecteur Three.js :
 
 ```ts
@@ -106,4 +129,5 @@ publié) et ses types utiles sont réexportés (`DsweatMeta`, `ImpactEvent`, …
 | `apps/studio` | outil d'édition web |
 | `examples/minimal` | exemple minimal du lecteur (paquet construit, WebGPU et WebGL 2) |
 | `tools/shots` | captures automatiques |
+| `tools/bake-cli` | bake en ligne de commande d'un glTF / GLB (`@gltf-transform`, sans three) |
 | `unreal/` | projet hôte et plugin UE 5.9 |

@@ -2,5 +2,6 @@ packages:
   - packages/*
   - apps/*
   - examples/*
+  - tools/bake-cli
 minimumReleaseAgeExclude:
   - vite@8.4.2

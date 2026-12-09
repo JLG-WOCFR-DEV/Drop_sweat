@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildProxy, boxAtlas } from '../../packages/core/src/index.ts';
 import { auditUVs, type UVAudit } from '../../packages/bake/src/uvAudit.ts';
+import { surfaceArea } from '../../packages/bake/src/uvChoice.ts';
 import { readGlb } from './glb.ts';
 // @ts-ignore : modules JS de three (même instance que unwrapUVs.js)
 import { BufferGeometry, BufferAttribute, Mesh } from '../../packages/three/node_modules/three/build/three.module.js';
@@ -26,8 +27,8 @@ function row(name: string, a: UVAudit | null, ms: number, extra = '') {
 for (const f of files) {
   let meshes;
   try { ({ meshes } = readGlb(f)); } catch (e) { console.log(String((e as Error).message)); continue; }
-  // plus grand maillage (le support)
-  const m = meshes.reduce((a, b) => (b.indices.length > a.indices.length ? b : a));
+  // support : la plus grande aire (règle du Studio et du bake en ligne de commande, étape 4.4)
+  const m = meshes.reduce((a, b) => (surfaceArea(b.positions, b.indices) > surfaceArea(a.positions, a.indices) ? b : a));
   console.log(`${basename(f)} : « ${m.name} », ${m.positions.length / 3} sommets, ${m.indices.length / 3} triangles, uv0 ${m.uvs ? 'oui' : 'non'}, uv1 ${m.uv1 ? 'oui' : 'non'}`);
   if (m.uvs) { const t = performance.now(); const px = buildProxy({ positions: m.positions, indices: m.indices, uvs: m.uvs }); row('uv0 d\'origine', auditUVs(px), performance.now() - t, `(${px.nTris} tris proxy)`); }
   if (m.uvs) {

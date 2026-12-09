@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.base.json",
-  "include": ["packages/*/src", "packages/*/test", "packages/*/bench", "apps/studio/src", "examples/*/src", "examples/*/scripts", "tools/*.ts", "tools/golden/*.ts", "tools/bake/*.ts", "tools/character/*.ts"]
+  "include": ["packages/*/src", "packages/*/test", "packages/*/bench", "apps/studio/src", "examples/*/src", "examples/*/scripts", "tools/*.ts", "tools/golden/*.ts", "tools/bake/*.ts", "tools/character/*.ts", "tools/bake-cli/src", "tools/bake-cli/test"]
 }

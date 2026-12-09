@@ -78,7 +78,9 @@ const state = {
   animate: Q.get('anim') !== '0',
   glbInfo: '',
 };
-let params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), seed: state.seed };
+/** ?p={"maxDrops":3000,…} : paramètres du solveur imposés par-dessus le preset (contrôles, parité avec le bake en ligne de commande) */
+const paramOverrides: Partial<DropParams> = Q.has('p') ? JSON.parse(Q.get('p')!) : {};
+let params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), ...paramOverrides, seed: state.seed };
 
 let host: THREE.Mesh | null = null;
 let field: DropField | null = null;
@@ -261,7 +263,7 @@ if (!shot) {
 
   const fSim = pane.addFolder({ title: 'Simulation' });
   fSim.addBinding(state, 'preset', { options: Object.fromEntries(PRESET_NAMES.map((s) => [s, s])) }).on('change', () => {
-    params = { ...DEFAULT_PARAMS, ...PRESETS[state.preset], seed: state.seed };
+    params = { ...DEFAULT_PARAMS, ...PRESETS[state.preset], ...paramOverrides, seed: state.seed };
     rebuildSim(); pane!.refresh();
   });
   fSim.addBinding(state, 'seed', { min: 1, max: 999, step: 1 }).on('change', () => { params.seed = state.seed; rebuildSim(); });
@@ -428,17 +430,7 @@ function startBake() {
     baking = false; w.terminate(); bakeDone = true;
     if (m.kind === 'error') { state.bake = `échec : ${m.msg}`; console.error(m.msg); return; }
     const r = m.report;
-    baked = m.bytes;
-    const f = decodeDsweat(m.bytes);
-    // lecteur sur le même hôte, le même champ de gouttes et le même matériau : seule la source change
-    player = new DropSweatPlayer(parseDropSweat(m.bytes), host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
-    bakeStart = r.periods * loopTicksOf(params.loopDuration);
-    if (f.wetMap) {
-      const meta = parseMeta(f);
-      bakedWet?.texture.dispose();
-      bakedWet = wetSourceFromImage(f.wetMap.data, f.wetMap.width, f.wetMap.height, meta.loopDuration).source;
-      applyWetSource();
-    }
+    const f = useBaked(m.bytes, r.periods * loopTicksOf(params.loopDuration));
     const kind = r.kind === 'exact' ? `exacte${r.cycle > 1 ? `, ${r.cycle} périodes` : ''}` : 'approchée';
     state.bake = `boucle ${kind} ${(r.loopTicks / 120).toFixed(1)} s
 ` +
@@ -458,6 +450,24 @@ clés ${r.keys}
     (window as any).__bake = { ...r, hashes: undefined };
   };
   w.postMessage(req);
+}
+/**
+ * Fichier baké joué sur le support courant (bake du Studio, ou `?dsweat=<url>` : fichier du bake en ligne de commande).
+ * `start` : tick du solveur live correspondant à τ = 0.
+ */
+function useBaked(bytes: Uint8Array, start: number) {
+  baked = bytes;
+  const f = decodeDsweat(bytes);
+  // lecteur sur le même hôte, le même champ de gouttes et le même matériau : seule la source change
+  player = new DropSweatPlayer(parseDropSweat(bytes), host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
+  bakeStart = start;
+  if (f.wetMap) {
+    const meta = parseMeta(f);
+    bakedWet?.texture.dispose();
+    bakedWet = wetSourceFromImage(f.wetMap.data, f.wetMap.width, f.wetMap.height, meta.loopDuration).source;
+    applyWetSource();
+  }
+  return f;
 }
 function downloadBake() {
   if (!baked) return;
@@ -501,8 +511,23 @@ async function downloadGlb() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+/** empreinte SHA-256 et taille du dernier bake (parité avec le bake en ligne de commande, tools/bake-cli) */
+(window as any).__bakeDigest = async () => {
+  if (!baked) return null;
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', baked as BufferSource));
+  return { bytes: baked.length, sha256: Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('') };
+};
+/** matrices d'os du clip échantillonnées (comparaison avec l'échantillonnage sans three du bake en ligne de commande) */
+(window as any).__poseMatrices = () => (poseData ? Array.from(poseData.matrices) : null);
 (window as any).__exportGlb = async () => { const b = await exportGlb(); return b ? Array.from(new Uint8Array(b)) : null; };
 if (Q.has('bake')) startBake();
+else if (Q.has('dsweat')) {
+  // fichier baké ailleurs (bake en ligne de commande) : joué tel quel, τ = temps simulé (`t=` choisit l'instant)
+  const url = Q.get('dsweat')!;
+  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const f = useBaked(bytes, 0);
+  state.bake = `fichier ${url.split('/').pop()}\nboucle ${parseMeta(f).loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
+}
 
 // ---------------------------------------------------------------- boucle
 const timer = new THREE.Timer();

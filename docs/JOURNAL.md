@@ -1490,3 +1490,131 @@ git).
   contre des traînées millimétriques.
 - Le prix à payer est donc de réexporter le maillage avec l'atlas, dont le Studio se charge. La documentation du
   plugin le dit, et la liaison refuse un maillage sans le canal.
+
+## 2026-12-09 — Étape 4.4 (bake en ligne de commande)
+
+### Outil
+
+- `tools/bake-cli` (paquet de l'espace de travail, `pnpm bake-cli <fichier.glb|.gltf> [options]`) : lecture par
+  `@gltf-transform/core` 4.5.1, extensions officielles et décodeur Draco (`draco3dgltf`), sans three ni navigateur.
+  `houdon_washington.glb`, illisible en 4.3 (Draco), passe.
+- Mêmes règles que la scène `glb` du Studio, et pour qu'elles le restent, le code de décision est commun
+  (`@drop-sweat/bake`) :
+  - `chooseUVChannel` (`uvChoice.ts`) : canal 0, sinon 1, sinon atlas ; le Studio n'y ajoute que le dédoublement de
+    sa `BufferGeometry`. `metersPerUVOf` reprend l'ordre d'opérations de l'ancien calcul du Studio (`Vector3`).
+  - `sampleClipPose` (`clip.ts`) : matrices d'os `monde(os) · inverse de liaison(os)` à partir des TRS de repos des
+    nœuds et des pistes du clip (STEP, LINEAR avec slerp, CUBICSPLINE). Le Studio lui passe les pistes lues par
+    three, le CLI celles lues par gltf-transform. L'`AnimationMixer` de three n'intervient plus dans le bake.
+  - `supportScore` : choix du support (voir plus bas).
+- Options : preset, graine, `--params`/`--set` (validés contre `DEFAULT_PARAMS`), `--gravity`, `--res`, `--mesh`,
+  `--clip`, `--static`, `--uv`, `--mask ATTR[.c]` (masque d'émission par attribut de sommet, peint dans le logiciel 3D),
+  `--glb-out`, `--report` (rapport JSON : choix faits, durées par phase, rapport de bake), `--info`.
+- Atlas généré : la primitive est dédoublée (attributs, cibles de morphose, indices) et le glb réécrit, attributs
+  séparés, sans Draco (`<nom>-uv.glb`).
+- `pnpm bake-cli:rescale <entrée> <k> <sortie>` : positions, translations des nœuds et des clips, matrices de liaison
+  × k. Le solveur travaille en mètres dans le repère du maillage ; une boîte de plus de 5 m ou de moins de 2 cm est
+  signalée.
+- Studio : `?p={…}` (paramètres imposés par-dessus le preset), `?dsweat=<url>` (fichier baké ailleurs, joué avec
+  `src=file`, τ = temps simulé), `__bakeDigest()` et `__poseMatrices()` pour les contrôles.
+
+### Parité avec le Studio
+
+`tools/bake-cli/parity.mjs` : même glb, preset sweat, graine 1, `{siteDensity 4000, maxDrops 3000, loopDuration 20}`,
+carte 1024² ; SHA-256 du fichier du CLI contre celui du Studio.
+
+| Cas | Pistes | Fichier | CLI | Studio |
+| --- | --- | --- | --- | --- |
+| personnage au repos | 10 867 | identique (11,96 Mo) | 36,2 s | 40,2 s |
+| personnage animé (balancement) | 10 229 | identique (12,18 Mo) | 43,4 s | 43,4 s |
+| UV de texture repliées, atlas généré dans UV1 | 10 867 | identique | 37,2 s | 28,1 s |
+
+- Premier passage : le cas animé différait. Les matrices d'os du CLI (échantillonnage maison) et de l'`AnimationMixer`
+  s'écartaient de 1,6·10⁻⁶ au plus, et le solveur, chaotique, amplifie ces écarts (10 112 pistes contre 10 229 ou
+  presque). D'où `sampleClipPose` commun : écart 0, fichier identique. Conséquence : un bake animé du Studio n'est
+  plus identique au bit près à celui de l'étape 4.2 (mêmes gouttes à l'œil ; les fichiers de `pnpm character`, qui
+  échantillonne son clip lui-même, et les tests UE ne changent pas).
+- Premier passage toujours : le glb réécrit par le CLI, relu par le Studio, donnait des UV « hors de [0, 1] à 54 % ».
+  **Défaut du Studio** : il lisait `attribute.array`, qui pour un attribut entrelacé (écriture par défaut de
+  gltf-transform) est le tampon entier. Le Studio désentrelace désormais tout glb chargé et convertit positions et UV
+  quantifiées en flottants ; le CLI écrit de plus des attributs séparés. Relu : canal 1 pris tel quel.
+- Rejoué après les dernières modifications du Studio (choix du support, désentrelacement) : tout vert ; `uv-check` et
+  `shots:paint` verts.
+
+### Choix du support : l'aire, pas le nombre de sommets
+
+- La règle du Studio (« le plus de sommets ») prenait, sur `vitruvian_head.glb`, l'**intérieur de la bouche**
+  (`VitMouth`, 10 313 sommets, 198 cm²) au lieu de la **peau** (`VitSkin`, 6 848 sommets, 1 558 cm²). Règle commune
+  désormais : skinné d'abord, puis la plus grande aire (Studio, CLI, `uv:eval`).
+- **Correction de l'entrée 4.3** : les mesures « vitruvian_head » du tableau d'évaluation de `unwrapUVs` portaient sur
+  la bouche (17 548 triangles), et c'est elle dont les UV0 sortaient toutes de [0, 1]. Sur la peau (12 952 triangles) :
+
+| Méthode | Chevauchement | Couverture | Densité p95/p5 | Coutures | Temps |
+| --- | --- | --- | --- | --- | --- |
+| UV0 d'origine | 0,05 % | 81,1 % | 1,76 | 1,6 % | — (acceptées) |
+| UV1 d'origine | 0,07 % | 20,6 % | 1,76 | 1,6 % | — |
+| `boxAtlas` | 0,45 % | 43,7 % | 1,20 | 12,0 % | 34 ms |
+| `unwrapUVs` lightmap | 0,05 % | 32,0 % | 1,10 | 23,7 % | 158 ms |
+| `unwrapUVs` normal | 0,05 % | 39,1 % | 1,56 | 12,7 % | 577 ms |
+
+  La décision de 4.3 (`boxAtlas`) tient. En revanche, les trois têtes de test ont des UV0 propres : le cas « UV de
+  texture inutilisables » n'est couvert que par les variantes dégradées (repliées, répétées) et par la bouche.
+
+### Durées sur de vrais maillages (critère de l'étape 4.6)
+
+`sh tools/bake-cli/bench.sh`, preset sweat complet (15 000 sites/m², 8 192 gouttes), graine 1, gravité −Y du fichier,
+un fil, poste de mesure habituel. LeePerrySmith × 0,03 et houdon × 0,001 (`bake-cli:rescale`) pour des têtes de
+24 et 50 cm ; vitruvian est déjà en mètres (28 cm). Le scan houdon est couché de biais dans son fichier : la gravité
+le traverse en oblique (sans effet sur la mesure de durée).
+
+| Modèle | Triangles | Boucle, carte | Bake | Pistes | Clés | Simultanées max | Fichier |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| LeePerrySmith | 17 684 | 20 s, 2048² | 45,7 s | 11 985 | 103 778 | 3 193 | 19,5 Mo |
+| LeePerrySmith | 17 684 | 60 s, 1024² | 166,7 s | 37 818 | 338 647 | 3 694 | 11,3 Mo |
+| vitruvian (peau) | 12 952 | 20 s, 2048² | 42,9 s | 19 919 | 160 198 | 4 071 | 20,4 Mo |
+| vitruvian (peau) | 12 952 | 60 s, 1024² | 123,7 s | 59 906 | 488 020 | 5 110 | 14,1 Mo |
+| houdon | 150 000 | 20 s, 2048² | 88,0 s | 26 401 | 442 361 | 7 164 | 30,9 Mo |
+| houdon | 150 000 | 60 s, 1024² | 275,5 s | 79 538 | 1 444 585 | 8 124 | 35,8 Mo |
+
+- **Budget §11 (boucle de 20 s, carte 2048², ≤ 60 s)** : tenu sur LeePerrySmith et vitruvian, **dépassé de 47 % sur
+  houdon** (150 000 triangles, gouttes simultanées près du plafond de 8 192).
+- **Critère de l'étape 4.6 (« un bake de plus de 30 s sur un maillage réel ») : atteint** sur les trois têtes. Lecture,
+  choix des UV, proxy et écriture comptent pour moins de 2 s ; tout le reste est le bake.
+- Profil (`node --cpu-prof`, LeePerrySmith 20 s, 42,7 s) : `merge` 53 % et `tryMerge` 10 % (recherche des paires à
+  fusionner), `step` de l'enregistrement 8 %, `move` 7 %, `encodeWetMap` 4 %, grille d'humidité 5 %, carte 3 %. Soit
+  19 200 ticks (8 périodes) à 2,2 ms en moyenne, au-dessus des 1,5 ms du §11 pour 4 000 gouttes.
+- Conséquence pour 4.6 : le portage Rust est déclenché par le critère du PLAN, mais le profil montre qu'une seule
+  fonction fait les deux tiers du temps. Une optimisation de `merge` en TypeScript, à résultat identique au bit près
+  (hachages de référence), serait à essayer d'abord : elle profite aussi au live et au Studio, qu'un portage Rust ne
+  toucherait pas.
+
+### Captures regardées
+
+`tools/shots/cli44.json` (`tools/shots/out/s44`) : fichiers du CLI joués dans le Studio (`?dsweat=…&src=file`, τ = 14 s).
+- LeePerrySmith : gouttes posées sur tout le visage et le buste, traînées sous les yeux, sur la joue et le cou, une
+  goutte pendue au lobe de l'oreille ; même aspect que le live au même instant (`44_lee_live`), gouttes différentes
+  (le live n'a que 14 s de simulation, le fichier est la boucle établie).
+- vitruvian : gouttes sur la peau seule (les yeux et la bouche ne sont pas le support), traînées verticales sur le
+  front et la joue, gouttes qui tombent sous le menton.
+- houdon : traînées dans le sens de −Y du fichier, en travers du scan couché ; gouttes détachées sous le socle.
+- Captures d'orientation avant les mesures (`out/s44/look`).
+
+### Tests
+
+- Web, 61 tests verts, dont `tools/bake-cli/test/gltf.test.ts` (5) :
+  - support skinné choisi, poids normalisés, masque `COLOR_0.r`, gravité ;
+  - clip LINEAR (slerp), STEP, CUBICSPLINE : sommet porté par l'os tourné de 45° à mi-clip (0° en STEP) ;
+  - atlas généré : glb réécrit, relu, attributs dédoublés selon `remap`, atlas pris tel quel à la relecture ;
+  - support par l'aire et non par le nombre de sommets ;
+  - `metersPerUVOf`.
+- Studio : `uv-check` et `shots:paint` verts après le passage au choix par l'aire et au désentrelacement.
+- Pas de changement côté Unreal (format inchangé) : pas de recompilation.
+
+### Écarts et limites
+
+- Une seule primitive sert de support, comme dans le Studio : un personnage découpé en plusieurs primitives (corps,
+  tête) n'est pas fusionné. `--mesh` choisit la primitive.
+- Le masque peint dans le Studio n'est pas exporté ; le CLI lit un masque d'attribut de sommet.
+- Nœuds décrits par une `matrix` : three et gltf-transform la décomposent chacun en TRS ; pour un tel nœud non animé
+  dans la chaîne d'un os, l'identité au bit près des bakes animés n'est pas garantie (aucun des fichiers testés n'en a).
+- Les captures du Studio passent les paramètres d'URL par un fichier JSON : sous Git Bash, un argument `…=/repo/…`
+  est converti en chemin Windows (`MSYS_NO_PATHCONV=1`).

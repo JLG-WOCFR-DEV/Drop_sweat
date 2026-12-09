@@ -2,12 +2,12 @@
 // (étape 4.2) : le premier clip du fichier est joué, ses matrices d'os échantillonnées pour `SkinPose`.
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { atlasChannel, buildProxy } from '@drop-sweat/core';
-import { auditUVs, type SkinPoseData, type UVAudit } from '@drop-sweat/bake';
+import { deinterleaveGeometry } from 'three/addons/utils/BufferGeometryUtils.js';
+import { chooseUVChannel, sampleClipPose, surfaceArea, supportScore, type SkinPoseData, type UVAudit, type SkinRig, type ClipTrack, type ClipPath } from '@drop-sweat/bake';
 import type { TestScene } from './scenes.ts';
 
 export interface GlbScene extends TestScene {
-  /** racine du fichier (ajoutée à la scène), maillage support (premier maillage skinné, sinon le plus grand) */
+  /** racine du fichier (ajoutée à la scène), maillage support (skinné d'abord, puis la plus grande aire) */
   root: THREE.Object3D;
   mesh: THREE.Mesh;
   mixer: THREE.AnimationMixer | null;
@@ -24,33 +24,23 @@ export interface GlbScene extends TestScene {
 }
 
 /**
- * Canal d'UV de la carte de traînées (étape 4.3). Les UV de texture (canal 0) servent si elles sont propres ; sinon
- * le second canal s'il l'est ; sinon un atlas par projection de boîte (`atlasChannel`, sans chevauchement, densité
- * uniforme) est écrit dans le second canal — ou dans le premier s'il n'y a pas d'UV du tout (glTF numérote les
- * TEXCOORD_n sans trou) — et la géométrie est dédoublée aux coutures de l'atlas (tous les attributs suivent).
- * `force` : canal imposé sans contrôle (captures : montrer l'effet d'UV superposées).
+ * Canal d'UV de la carte de traînées (étape 4.3) : décision partagée avec le bake en ligne de commande
+ * (`chooseUVChannel` de @drop-sweat/bake) ; si un atlas est généré, la géométrie est dédoublée à ses coutures (tous
+ * les attributs et cibles de morphose suivent). `force` : canal imposé sans contrôle (captures).
  */
-export function chooseUVChannel(geometry: THREE.BufferGeometry, notes: string[], force?: 0 | 1 | null): { geometry: THREE.BufferGeometry; channel: 0 | 1; audit: UVAudit; generated: boolean; metersPerUV: number } {
-  const pos = geometry.getAttribute('position').array as Float32Array;
-  const idx = geometry.index ? (geometry.index.array as ArrayLike<number>) : undefined;
-  const audit = (name: 'uv' | 'uv1') => {
-    const a = geometry.getAttribute(name);
-    return a ? auditUVs(buildProxy({ positions: pos, indices: idx, uvs: a.array as Float32Array })) : null;
-  };
-  const a0 = audit('uv') ?? auditUVs(buildProxy({ positions: pos, indices: idx }));
-  if (force !== undefined && force !== null && geometry.getAttribute(force ? 'uv1' : 'uv')) {
-    notes.push(`canal d'UV ${force} imposé (?uv=${force})${force === 0 && !a0.ok ? ` : ${a0.reasons.join(', ')}` : ''}`);
-    return { geometry, channel: force, audit: a0, generated: false, metersPerUV: metersPerUVOf(geometry, force ? 'uv1' : 'uv') };
-  }
-  if (a0.ok) return { geometry, channel: 0, audit: a0, generated: false, metersPerUV: metersPerUVOf(geometry, 'uv') };
-  const a1 = audit('uv1');
-  if (a1?.ok) {
-    notes.push(`UV0 écartées (${a0.reasons.join(', ')}) : traînées dans UV1`);
-    return { geometry, channel: 1, audit: a0, generated: false, metersPerUV: metersPerUVOf(geometry, 'uv1') };
-  }
+export function chooseGeometryUV(geometry: THREE.BufferGeometry, notes: string[], force?: 0 | 1 | null): { geometry: THREE.BufferGeometry; channel: 0 | 1; audit: UVAudit; generated: boolean; metersPerUV: number } {
+  const arr = (name: string) => (geometry.getAttribute(name)?.array as Float32Array | undefined) ?? null;
   const t0 = performance.now();
-  const at = atlasChannel(pos, idx, 1024);
-  const target: 'uv' | 'uv1' = geometry.getAttribute('uv') ? 'uv1' : 'uv';
+  const ch = chooseUVChannel({
+    positions: arr('position')!, indices: geometry.index ? (geometry.index.array as ArrayLike<number>) : undefined,
+    uv0: arr('uv'), uv1: arr('uv1'),
+  }, force);
+  const at = ch.atlas;
+  if (!at) {
+    if (ch.note) notes.push(force !== undefined && force !== null ? ch.note.replace('imposé', `imposé (?uv=${force})`) : ch.note);
+    return { geometry, channel: ch.channel, audit: ch.audit, generated: false, metersPerUV: ch.metersPerUV };
+  }
+  const target: 'uv' | 'uv1' = ch.channel ? 'uv1' : 'uv';
   const g = new THREE.BufferGeometry();
   for (const [name, attr] of Object.entries(geometry.attributes)) g.setAttribute(name, remapAttribute(attr, at.remap));
   const morph = g.morphAttributes as Record<string, THREE.BufferAttribute[]>;
@@ -59,11 +49,8 @@ export function chooseUVChannel(geometry: THREE.BufferGeometry, notes: string[],
   g.setIndex(new THREE.BufferAttribute(at.indices, 1));
   g.setAttribute(target, new THREE.BufferAttribute(at.uvs, 2));
   for (const gr of geometry.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
-  const ms = performance.now() - t0;
-  const why = a0.missing ? 'UV absents' : `UV0 inutilisables (${a0.reasons.join(', ')})`;
-  const lost = target === 'uv1' && geometry.getAttribute('uv1') ? ', UV1 d\'origine remplacées' : '';
-  notes.push(`${why} : atlas de ${at.charts} cartes généré dans UV${target === 'uv' ? 0 : 1} (${geometry.getAttribute('position').count} → ${at.remap.length} sommets, ${ms.toFixed(0)} ms${lost}) ; exporter le glb pour le moteur`);
-  return { geometry: g, channel: target === 'uv' ? 0 : 1, audit: a0, generated: true, metersPerUV: at.metersPerUV };
+  notes.push(`${ch.note}, ${(performance.now() - t0).toFixed(0)} ms ; exporter le glb pour le moteur`);
+  return { geometry: g, channel: ch.channel, audit: ch.audit, generated: true, metersPerUV: ch.metersPerUV };
 }
 
 /** recopie brute (valeurs stockées, normalisation conservée), attributs entrelacés compris */
@@ -87,7 +74,10 @@ export async function loadGlbScene(src: string | ArrayBuffer, file: string, clip
   root.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
-    const n = m.geometry.getAttribute('position').count + ((m as THREE.SkinnedMesh).isSkinnedMesh ? 1e9 : 0);
+    // règle partagée avec le bake en ligne de commande : skinné d'abord, puis la plus grande aire
+    const pa = m.geometry.getAttribute('position'), pos = new Float32Array(pa.count * 3);
+    for (let i = 0; i < pa.count; i++) { pos[i * 3] = pa.getX(i); pos[i * 3 + 1] = pa.getY(i); pos[i * 3 + 2] = pa.getZ(i); }
+    const n = supportScore(surfaceArea(pos, m.geometry.index?.array), (m as THREE.SkinnedMesh).isSkinnedMesh === true);
     if (n > best) { best = n; mesh = m; }
   });
   if (!mesh) throw new Error(`${file} : aucun maillage`);
@@ -99,7 +89,18 @@ export async function loadGlbScene(src: string | ArrayBuffer, file: string, clip
   if (Math.abs(sc.x - 1) > 0.01 || Math.abs(sc.y - 1) > 0.01 || Math.abs(sc.z - 1) > 0.01) {
     notes.push(`échelle du nœud ${sc.x.toFixed(3)} : le maillage doit être en mètres`);
   }
-  const ch = chooseUVChannel(host.geometry, notes, forceUV);
+  // le Studio lit les tableaux d'attributs bruts (proxy, contrôle des UV, bake) : attributs entrelacés (écriture par
+  // défaut de gltf-transform, donc du bake en ligne de commande) séparés, positions et UV quantifiées en flottants
+  deinterleaveGeometry(host.geometry);
+  for (const name of ['position', 'uv', 'uv1']) {
+    const a = host.geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
+    if (!a || a.array instanceof Float32Array) continue;
+    const f = new Float32Array(a.count * a.itemSize);
+    for (let i = 0; i < a.count; i++) for (let k = 0; k < a.itemSize; k++) f[i * a.itemSize + k] = a.getComponent(i, k);
+    host.geometry.setAttribute(name, new THREE.BufferAttribute(f, a.itemSize));
+    notes.push(`${name} quantifié : converti en flottants`);
+  }
+  const ch = chooseGeometryUV(host.geometry, notes, forceUV);
   const geometry = ch.geometry, metersPerUV = ch.metersPerUV;
   if (geometry !== host.geometry) { host.geometry.dispose(); host.geometry = geometry; }
   if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
@@ -124,46 +125,39 @@ export async function loadGlbScene(src: string | ArrayBuffer, file: string, clip
   };
 }
 
-/** mètres par unité d'UV : racine du rapport des aires 3D et UV (densité moyenne de texels) */
-function metersPerUVOf(g: THREE.BufferGeometry, name: 'uv' | 'uv1'): number {
-  const P = g.getAttribute('position'), U = g.getAttribute(name);
-  const idx = g.index;
-  const n = idx ? idx.count : P.count;
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), cc = new THREE.Vector3();
-  let A3 = 0, A2 = 0;
-  for (let i = 0; i < n; i += 3) {
-    const i0 = idx ? idx.getX(i) : i, i1 = idx ? idx.getX(i + 1) : i + 1, i2 = idx ? idx.getX(i + 2) : i + 2;
-    a.fromBufferAttribute(P, i0); b.fromBufferAttribute(P, i1); cc.fromBufferAttribute(P, i2);
-    A3 += b.sub(a).cross(cc.sub(a)).length() / 2;
-    const ux = U.getX(i1) - U.getX(i0), uy = U.getY(i1) - U.getY(i0), vx = U.getX(i2) - U.getX(i0), vy = U.getY(i2) - U.getY(i0);
-    A2 += Math.abs(ux * vy - uy * vx) / 2;
-  }
-  return A2 > 0 ? Math.sqrt(A3 / A2) : 1;
-}
-
 /**
- * Matrices d'os du clip dans le repère du maillage, `M = bindMatrixInverse · monde(os) · inverse(os) · bindMatrix`
- * (composition de `SkinnedMesh.applyBoneTransform`), échantillonnées à `rate` Hz. Les poids et indices d'os sont
- * lus par sommet source (dénormalisés : glTF les stocke souvent en entiers normalisés).
+ * Matrices d'os du clip (`sampleClipPose` de @drop-sweat/bake, calcul partagé avec le bake en ligne de commande) : le
+ * squelette et les pistes du clip lus par three sont passés tels quels, TRS de repos des nœuds, clés et valeurs des
+ * pistes (tableaux du fichier). Les poids et indices d'os sont lus par sommet source (dénormalisés : glTF les stocke
+ * souvent en entiers normalisés).
  */
 export function sampleSkinPose(gs: GlbScene, rate = 60): SkinPoseData | null {
   const sk = gs.mesh as THREE.SkinnedMesh;
-  if (!sk.isSkinnedMesh || !gs.mixer || !gs.clip) return null;
-  const bones = sk.skeleton.bones, B = bones.length, dur = gs.clip.duration;
-  // S échantillons régulièrement espacés de 0 à la durée du clip (cadence effective (S − 1) / durée ≥ rate)
-  if (!(dur > 0)) return null;
-  const S = Math.max(1, Math.ceil(dur * rate)) + 1;
-  const mats = new Float32Array(S * B * 16);
-  const m = new THREE.Matrix4();
-  for (let k = 0; k < S; k++) {
-    // le dernier échantillon tombe sur la fin du clip (juste avant le retour à 0 de la boucle de l'action)
-    gs.mixer.setTime(Math.min((k * dur) / (S - 1), dur - 1e-5));
-    gs.root.updateMatrixWorld(true);
-    for (let j = 0; j < B; j++) {
-      m.multiplyMatrices(bones[j].matrixWorld, sk.skeleton.boneInverses[j]);
-      m.premultiply(sk.bindMatrixInverse).multiply(sk.bindMatrix);
-      mats.set(m.elements, (k * B + j) * 16);
-    }
+  if (!sk.isSkinnedMesh || !gs.clip) return null;
+  const rig: SkinRig = { nodes: [], joints: [], inverseBindMatrices: null };
+  const index = new Map<THREE.Object3D, number>();
+  // nœuds jusqu'à la racine du fichier (gltf.scene, à l'identité), exclue
+  const add = (o: THREE.Object3D): number => {
+    const known = index.get(o);
+    if (known !== undefined) return known;
+    const parent = o.parent && o.parent !== gs.root ? add(o.parent) : -1;
+    index.set(o, rig.nodes.length);
+    rig.nodes.push({ parent, translation: o.position.toArray(), rotation: o.quaternion.toArray(), scale: o.scale.toArray() });
+    return rig.nodes.length - 1;
+  };
+  rig.joints = sk.skeleton.bones.map(add);
+  const ibm = new Float32Array(rig.joints.length * 16);
+  sk.skeleton.boneInverses.forEach((m, j) => ibm.set(m.elements, j * 16));
+  rig.inverseBindMatrices = ibm;
+  const PATH: Record<string, ClipPath> = { position: 'translation', quaternion: 'rotation', scale: 'scale' };
+  const tracks: ClipTrack[] = [];
+  for (const tr of gs.clip.tracks) {
+    const { nodeName, propertyName } = THREE.PropertyBinding.parseTrackName(tr.name);
+    const node = THREE.PropertyBinding.findNode(gs.root, nodeName) as THREE.Object3D | null;
+    if (!node || !(propertyName in PATH)) continue; // poids de morphose : ignorés
+    const cubic = (tr as unknown as { createInterpolant?: { isInterpolantFactoryMethodGLTFCubicSpline?: boolean } }).createInterpolant?.isInterpolantFactoryMethodGLTFCubicSpline === true;
+    const interpolation = cubic ? 'CUBICSPLINE' : tr.getInterpolation() === THREE.InterpolateDiscrete ? 'STEP' : 'LINEAR';
+    tracks.push({ node: add(node), path: PATH[propertyName], times: tr.times, values: tr.values, interpolation });
   }
   const si = sk.geometry.getAttribute('skinIndex'), sw = sk.geometry.getAttribute('skinWeight');
   const n = si.count, joints = new Uint16Array(n * 4), weights = new Float32Array(n * 4);
@@ -171,5 +165,5 @@ export function sampleSkinPose(gs: GlbScene, rate = 60): SkinPoseData | null {
     joints[v * 4 + c] = si.getComponent(v, c);
     weights[v * 4 + c] = sw.getComponent(v, c);
   }
-  return { name: gs.clip.name || 'clip', duration: dur, sampleRate: (S - 1) / dur, boneCount: B, matrices: mats, joints, weights };
+  return sampleClipPose(rig, tracks, { name: gs.clip.name || 'clip', duration: gs.clip.duration, joints, weights, rate });
 }
