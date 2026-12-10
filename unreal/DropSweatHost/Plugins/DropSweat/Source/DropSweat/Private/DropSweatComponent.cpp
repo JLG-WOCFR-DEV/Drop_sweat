@@ -1,6 +1,9 @@
 #include "DropSweatComponent.h"
 
 #include "Async/ParallelFor.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
+#include <limits>
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/MeshComponent.h"
@@ -317,20 +320,62 @@ void UDropSweatComponent::BindHostMaterials()
 	}
 }
 
+UDropSweatComponent::FMaterialCache& UDropSweatComponent::CacheFor(UMaterialInstanceDynamic* Mid)
+{
+	for (FMaterialCache& C : MaterialCaches) if (C.Mid == Mid) return C;
+	// instances disparues (composants de rendu recréés) : entrées retirées
+	MaterialCaches.RemoveAll([](const FMaterialCache& C) { return !C.Mid.IsValid(); });
+	FMaterialCache& C = MaterialCaches.AddDefaulted_GetRef();
+	C.Mid = Mid;
+	for (float& V : C.Scalars) V = std::numeric_limits<float>::quiet_NaN();
+	return C;
+}
+
 void UDropSweatComponent::UpdateMaterials()
 {
 	SCOPE_CYCLE_COUNTER(STAT_DropSweatMaterials);
+	// paramètres réécrits seulement quand leur valeur change (une écriture coûte une recherche de nom et une commande au
+	// fil de rendu) ; noms construits une fois
+	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,
+		FrostS, CondensationS, FogAgeS, MicroMask, WetOverride, NumScalars };
+	static const FName Names[NumScalars] = { TEXT("DropSweat_ContactAngle"), TEXT("DropSweat_DrawnContact"), TEXT("DropSweat_CapillaryLength"),
+		TEXT("DropSweat_Sag"), TEXT("DropSweat_LoopTime"), TEXT("DropSweat_LoopSeconds"), TEXT("DropSweat_DryTime"), TEXT("DropSweat_MetersPerUV"),
+		TEXT("DropSweat_UVChannel"), TEXT("DropSweat_Intensity"), TEXT("DropSweat_Dryness"), TEXT("DropSweat_Frost"), TEXT("DropSweat_Condensation"),
+		TEXT("DropSweat_FogAge"), TEXT("DropSweat_MicroMask"), TEXT("DropSweat_WetOverride") };
+	static_assert(NumScalars <= FMaterialCache::MaxScalars, "FMaterialCache::Scalars trop court");
+	static const FName LightDirName(TEXT("DropSweat_LightDir")), WetMapName(TEXT("DropSweat_WetMap")), MaskMapName(TEXT("DropSweat_MaskMap")),
+		FrostSeedName(TEXT("DropSweat_FrostSeed"));
+	auto Scalar = [](FMaterialCache& C, int32 Index, float Value)
+	{
+		if (C.Scalars[Index] == Value) return;
+		C.Scalars[Index] = Value;
+		C.Mid->SetScalarParameterValue(Names[Index], Value);
+	};
+	auto Texture = [](FMaterialCache& C, int32 Index, FName Name, UTexture* Value)
+	{
+		if (!Value || C.Textures[Index] == Value) return;
+		C.Textures[Index] = Value;
+		C.Mid->SetTextureParameterValue(Name, Value);
+	};
+
 	const FVector L = LightDirection.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+	const FLinearColor Light(L.X, L.Y, L.Z, 0.f);
 	const double FileScale = (Binding ? Binding->GetSpace() : FallbackSpace()).Scale;
 	for (UMaterialInstanceDynamic* Mid : { CapMaterial.Get(), SphereMaterial.Get() })
 	{
 		if (!Mid) continue;
-		Mid->SetVectorParameterValue(TEXT("DropSweat_LightDir"), FLinearColor(L.X, L.Y, L.Z, 0.f));
+		FMaterialCache& C = CacheFor(Mid);
+		if (!C.bLightSet || C.Light != Light)
+		{
+			C.Light = Light;
+			C.bLightSet = true;
+			Mid->SetVectorParameterValue(LightDirName, Light);
+		}
 		// forme selon la taille : longueur capillaire dans les unités de la trame (mètres du fichier × échelle)
-		Mid->SetScalarParameterValue(TEXT("DropSweat_ContactAngle"), float(GetContactAngle()));
-		Mid->SetScalarParameterValue(TEXT("DropSweat_DrawnContact"), float(GetDrawnCapContactAngle()));
-		Mid->SetScalarParameterValue(TEXT("DropSweat_CapillaryLength"), float(CapillaryLength * FileScale));
-		Mid->SetScalarParameterValue(TEXT("DropSweat_Sag"), Sag);
+		Scalar(C, ContactAngle, float(GetContactAngle()));
+		Scalar(C, DrawnContact, float(GetDrawnCapContactAngle()));
+		Scalar(C, CapillaryLen, float(CapillaryLength * FileScale));
+		Scalar(C, SagS, Sag);
 	}
 	if (!bDriveHostMaterials || !Asset || !Asset->IsValidFile()) return;
 	BindHostMaterials();
@@ -338,33 +383,43 @@ void UDropSweatComponent::UpdateMaterials()
 	for (UMaterialInstanceDynamic* Mid : HostMaterials)
 	{
 		if (!Mid) continue;
-		if (Asset->WetTexture) Mid->SetTextureParameterValue(TEXT("DropSweat_WetMap"), Asset->WetTexture);
+		FMaterialCache& C = CacheFor(Mid);
+		if (!C.bParentRead || C.Parent != Mid->Parent)
+		{
+			// réglages de l'artiste lus une fois sur le parent : masque plein par défaut, micro-condensation, humidité imposée
+			C.bParentRead = true;
+			C.Parent = Mid->Parent;
+			C.ParentMask = nullptr;
+			C.ParentMicroMask = 1.f;
+			C.ParentWetOverride = -1.f;
+			if (Mid->Parent)
+			{
+				UTexture* Mask = nullptr;
+				Mid->Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(MaskMapName), Mask);
+				C.ParentMask = Mask;
+				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(Names[MicroMask]), C.ParentMicroMask);
+				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(Names[WetOverride]), C.ParentWetOverride);
+			}
+		}
+		Texture(C, 0, WetMapName, Asset->WetTexture);
 		// masque d'émission : micro-condensation limitée aux zones qui transpirent ; sans masque, défaut du parent (plein)
-		UTexture* MaskTex = Asset->MaskTexture;
-		if (!MaskTex && Mid->Parent) Mid->Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_MaskMap")), MaskTex);
-		if (MaskTex) Mid->SetTextureParameterValue(TEXT("DropSweat_MaskMap"), MaskTex);
-		Mid->SetScalarParameterValue(TEXT("DropSweat_LoopTime"), LoopTime);
-		Mid->SetScalarParameterValue(TEXT("DropSweat_LoopSeconds"), Evaluator ? float(Evaluator->GetLoopSeconds()) : Asset->LoopDuration);
-		if (Meta.DryTime > 0) Mid->SetScalarParameterValue(TEXT("DropSweat_DryTime"), float(Meta.DryTime));
-		if (Meta.MetersPerUV > 0) Mid->SetScalarParameterValue(TEXT("DropSweat_MetersPerUV"), float(Meta.MetersPerUV));
+		Texture(C, 1, MaskMapName, Asset->MaskTexture ? Asset->MaskTexture.Get() : C.ParentMask.Get());
+		Texture(C, 2, FrostSeedName, FrostSeedTexture);
+		Scalar(C, LoopTimeS, LoopTime);
+		Scalar(C, LoopSeconds, Evaluator ? float(Evaluator->GetLoopSeconds()) : Asset->LoopDuration);
+		if (Meta.DryTime > 0) Scalar(C, DryTime, float(Meta.DryTime));
+		if (Meta.MetersPerUV > 0) Scalar(C, MetersPerUV, float(Meta.MetersPerUV));
 		// canal d'UV de la carte (étape 4.3) : lu par l'entrée UV de MF_DropSweat_Wetness laissée débranchée
-		Mid->SetScalarParameterValue(TEXT("DropSweat_UVChannel"), float(Meta.UVChannel));
-		Mid->SetScalarParameterValue(TEXT("DropSweat_Intensity"), Intensity);
-		Mid->SetScalarParameterValue(TEXT("DropSweat_Dryness"), Dryness);
-		Mid->SetScalarParameterValue(TEXT("DropSweat_Frost"), FMath::Clamp(Frost, 0.f, 1.f));
-		Mid->SetScalarParameterValue(TEXT("DropSweat_Condensation"), FMath::Clamp(Condensation, 0.f, 1.f));
-		Mid->SetScalarParameterValue(TEXT("DropSweat_FogAge"), FogAge);
-		if (FrostSeedTexture) Mid->SetTextureParameterValue(TEXT("DropSweat_FrostSeed"), FrostSeedTexture);
+		Scalar(C, UVChannel, float(Meta.UVChannel));
+		Scalar(C, IntensityS, Intensity);
+		Scalar(C, DrynessS, Dryness);
+		Scalar(C, FrostS, FMath::Clamp(Frost, 0.f, 1.f));
+		Scalar(C, CondensationS, FMath::Clamp(Condensation, 0.f, 1.f));
+		Scalar(C, FogAgeS, FogAge);
 		// niveaux de détail : micro-condensation au seul niveau 0, humidité moyenne imposée au niveau 2 ; ailleurs, la
 		// valeur du parent (réglage de l'artiste) est rendue
-		auto Parent = [Mid](const TCHAR* Name, float Default)
-		{
-			float V = Default;
-			if (Mid->Parent) Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(Name), V);
-			return V;
-		};
-		Mid->SetScalarParameterValue(TEXT("DropSweat_MicroMask"), Lod == 0 ? Parent(TEXT("DropSweat_MicroMask"), 1.f) : 0.f);
-		Mid->SetScalarParameterValue(TEXT("DropSweat_WetOverride"), Lod == 2 ? float(Meta.WetMean) : Parent(TEXT("DropSweat_WetOverride"), -1.f));
+		Scalar(C, MicroMask, Lod == 0 ? C.ParentMicroMask : 0.f);
+		Scalar(C, WetOverride, Lod == 2 ? float(Meta.WetMean) : C.ParentWetOverride);
 	}
 }
 
@@ -645,6 +700,34 @@ void UDropSweatComponent::DestroyRenderComponents()
 	SlotStamp += 2;
 }
 
+// mise à jour sélective des instances : une goutte suivie dont la pose et les données ont bougé de moins de
+// Tolérance × son rayon de contact depuis la dernière écriture (et qui y était immobile) n'est pas réécrite. 0 :
+// toutes les instances à chaque image (comportement d'avant l'optimisation du budget, décembre 2026).
+static float GDropSweatUploadTolerance = 0.005f;
+static FAutoConsoleVariableRef CVarDropSweatUploadTolerance(TEXT("DropSweat.UploadTolerance"), GDropSweatUploadTolerance,
+	TEXT("Écart relatif au rayon sous lequel une goutte suivie n'est pas réécrite dans l'ISM (0 : toutes réécrites)."));
+// plages réécrites : deux plages séparées d'au plus ce nombre d'emplacements propres sont fusionnées (un appel de
+// l'API ISM coûte plus que quelques instances)
+static int32 GDropSweatUploadGap = 8;
+static FAutoConsoleVariableRef CVarDropSweatUploadGap(TEXT("DropSweat.UploadGap"), GDropSweatUploadGap,
+	TEXT("Emplacements propres au plus entre deux plages fusionnées de la mise à jour sélective."));
+// répartition du calcul des poses et de l'écriture des emplacements (voir UpdateInstances)
+static int32 GDropSweatInstanceParallel = 3;
+static FAutoConsoleVariableRef CVarDropSweatInstanceParallel(TEXT("DropSweat.InstanceParallel"), GDropSweatInstanceParallel,
+	TEXT("Instances : 0 un fil, 1 transformations en parallèle puis écriture sur un fil, 2 attribution puis calcul et écriture en parallèle, 3 transformations en parallèle puis écriture en parallèle."));
+
+namespace
+{
+	// deux poses de goutte à moins de Tol près (translation et échelle en unités du monde, rotation en radians environ)
+	bool NearPose(const FTransform& A, const FTransform& B, double Tol)
+	{
+		if (FVector::DistSquared(A.GetTranslation(), B.GetTranslation()) > Tol * Tol) return false;
+		const FVector Ds = A.GetScale3D() - B.GetScale3D();
+		if (FMath::Abs(Ds.X) > Tol || FMath::Abs(Ds.Y) > Tol || FMath::Abs(Ds.Z) > Tol) return false;
+		return true;
+	}
+}
+
 void UDropSweatComponent::UpdateInstances()
 {
 	SCOPE_CYCLE_COUNTER(STAT_DropSweatInstances);
@@ -673,7 +756,7 @@ void UDropSweatComponent::UpdateInstances()
 	if (SlotTable.Num() != Sources) SlotTable.Init(FSlotEntry(), Sources);
 	const uint32 Stamp = ++SlotStamp;
 	SlotOf.SetNumUninitialized(Frame.Num);
-	Reused.Init(false, Frame.Num);
+	Reused.SetNumUninitialized(Frame.Num);
 	DropTransforms.SetNumUninitialized(Frame.Num);
 
 	// transformations de chaque goutte sur les fils de travail, pendant que le fil appelant affecte les emplacements
@@ -681,24 +764,38 @@ void UDropSweatComponent::UpdateInstances()
 	auto AssignSlots = [&]()
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(DropSweat_Slots);
-		for (FSlots* S : { &CapSlots, &SphereSlots }) S->Used.Init(false, S->Current.Num());
-		// 1. gouttes déjà présentes : même emplacement
+		for (FSlots* S : { &CapSlots, &SphereSlots })
+		{
+			S->Used.SetNumUninitialized(S->Current.Num());
+			if (S->Used.Num()) FMemory::Memzero(S->Used.GetData(), S->Used.Num());
+		}
+		// 1. gouttes déjà présentes : même emplacement (pointeurs bruts : boucle du fil de jeu, chemin critique)
 		Pending.Reset();
+		FSlotEntry* const Table = SlotTable.GetData();
+		const uint32 TableNum = uint32(SlotTable.Num());
+		uint8* const UsedOf[2] = { CapSlots.Used.GetData(), SphereSlots.Used.GetData() };
+		const uint32 UsedNum[2] = { uint32(CapSlots.Used.Num()), uint32(SphereSlots.Used.Num()) };
+		const int32* const Src = Frame.Source.GetData();
+		const uint8* const Kind = Frame.Kind.GetData();
+		int32* const Slots = SlotOf.GetData();
+		uint8* const Re = Reused.GetData();
 		for (int32 I = 0; I < Frame.Num; ++I)
 		{
-			FSlots& S = Frame.Kind[I] ? SphereSlots : CapSlots;
-			const int32 Src = Frame.Source[I];
-			FSlotEntry* E = SlotTable.IsValidIndex(Src) ? &SlotTable[Src] : nullptr;
-			if (E && E->Stamp == Stamp - 1 && S.Used.IsValidIndex(E->Slot) && !S.Used[E->Slot])
+			const uint32 Si = uint32(Src[I]);
+			const int32 Ki = Kind[I] ? 1 : 0;
+			FSlotEntry* E = Si < TableNum ? &Table[Si] : nullptr;
+			const uint32 Slot = E ? uint32(E->Slot) : ~0u;
+			if (E && E->Stamp == Stamp - 1 && Slot < UsedNum[Ki] && !UsedOf[Ki][Slot])
 			{
-				SlotOf[I] = E->Slot;
-				Reused[I] = true;
-				S.Used[E->Slot] = true;
+				Slots[I] = int32(Slot);
+				Re[I] = 1;
+				UsedOf[Ki][Slot] = 1;
 				E->Stamp = Stamp;
 			}
 			else
 			{
-				SlotOf[I] = INDEX_NONE;
+				Slots[I] = INDEX_NONE;
+				Re[I] = 0;
 				Pending.Add(I);
 			}
 		}
@@ -716,52 +813,96 @@ void UDropSweatComponent::UpdateInstances()
 			else
 			{
 				Slot = S.Current.Add(FTransform(FQuat::Identity, FVector::ZeroVector, FVector::ZeroVector));
-				S.Used.Add(false);
+				S.Used.Add(0);
 			}
 			SlotOf[I] = Slot;
-			S.Used[Slot] = true;
+			S.Used[Slot] = 1;
 			if (SlotTable.IsValidIndex(Frame.Source[I])) SlotTable[Frame.Source[I]] = FSlotEntry{ Stamp, Slot };
 		}
 	};
-	ParallelForWithPreWork(TEXT("DropSweat_DropTransforms"), Frame.Num, 128,
-		[&](int32 I) { DropTransforms[I] = ComputeDropTransform(Frame, I, Contact, DrawnContact); }, AssignSlots);
-
-	// 3. emplacements : précédentes = celles de l'image d'avant pour une goutte suivie (échange des tableaux, sans
-	// copie), sinon les nouvelles
-	TRACE_CPUPROFILER_EVENT_SCOPE(DropSweat_Transforms);
-	for (FSlots* S : { &CapSlots, &SphereSlots })
+	// 3. emplacements. Current, Previous et Custom sont ce que l'ISM a reçu. Une goutte suivie est réécrite si sa pose
+	// ou ses données ont bougé de plus de la tolérance, ou si sa dernière écriture la montrait en mouvement (la vitesse
+	// de rendu, Current − Previous, doit retomber à zéro) ; sa pose précédente est alors celle que l'ISM affiche. Une
+	// nouvelle goutte part immobile. Chaque goutte n'écrit que son emplacement : passe parallélisable.
+	const double Tol = FMath::Max(0.0, double(GDropSweatUploadTolerance));
+	auto PrepareSlots = [this]()
 	{
-		S->Previous.SetNum(S->Current.Num());
-		Swap(S->Previous, S->Current);
-		S->Custom.SetNumZeroed(S->Current.Num() * 8);
-	}
-	for (int32 I = 0; I < Frame.Num; ++I)
+		for (FSlots* S : { &CapSlots, &SphereSlots })
+		{
+			const int32 Num = S->Current.Num();
+			S->Previous.SetNum(Num);
+			S->Custom.SetNumZeroed(Num * 8);
+			S->Settled.SetNumZeroed(Num);
+			S->Hidden.SetNumZeroed(Num);
+			S->Dirty.SetNumUninitialized(Num);
+			if (Num) FMemory::Memzero(S->Dirty.GetData(), Num);
+		}
+	};
+	auto WriteDrop = [&](int32 I, const FTransform& X)
 	{
 		FSlots& S = Frame.Kind[I] ? SphereSlots : CapSlots;
 		const int32 Slot = SlotOf[I];
 		const FVector4f& Dp = Frame.DirPend[I];
 		const FVector4f& M = Frame.Misc[I];
-		S.Current[Slot] = DropTransforms[I];
-		if (!Reused[I]) S.Previous[Slot] = DropTransforms[I];
-		float* C = &S.Custom[Slot * 8];
-		C[0] = M.X; C[1] = Dp.W; C[2] = M.Z; C[3] = M.W;
 		// forme selon la taille (DropWPO du matériau) : étirement, rayon de contact × fondu, gel (−Misc.Y, 0..2)
-		C[4] = Frame.NormalStretch[I].W;
-		C[5] = Frame.Kind[I] ? 0.f : FMath::Max(Frame.PosRadius[I].W * M.X, 1e-7f);
-		C[6] = Frame.Kind[I] ? 0.f : FMath::Clamp(-M.Y, 0.f, 2.f);
-		C[7] = 0.f;
+		const float C[8] = { M.X, Dp.W, M.Z, M.W, Frame.NormalStretch[I].W,
+			Frame.Kind[I] ? 0.f : FMath::Max(Frame.PosRadius[I].W * M.X, 1e-7f), Frame.Kind[I] ? 0.f : FMath::Clamp(-M.Y, 0.f, 2.f), 0.f };
+		float* Up = &S.Custom[Slot * 8];
+		const bool bWasHidden = S.Hidden[Slot] != 0;
+		const bool bReused = Reused[I] != 0;
+		S.Hidden[Slot] = 0;
+		if (Tol > 0 && bReused && S.Settled[Slot] && !bWasHidden)
+		{
+			const double A = FMath::Max(double(Frame.PosRadius[I].W) * M.X, 1e-7);
+			bool bNear = NearPose(X, S.Current[Slot], Tol * A) && FMath::Abs(Up[5] - C[5]) <= Tol * A
+				&& 1.0 - FMath::Abs(X.GetRotation() | S.Current[Slot].GetRotation()) <= 0.5 * Tol * Tol; // angle ≤ 2 Tol
+			for (int32 K = 0; K < 8 && bNear; ++K) if (K != 5) bNear = FMath::Abs(Up[K] - C[K]) <= Tol;
+			if (bNear) return;
+		}
+		const FTransform Prev = bReused && !bWasHidden ? S.Current[Slot] : X;
+		S.Previous[Slot] = Prev;
+		S.Current[Slot] = X;
+		FMemory::Memcpy(Up, C, sizeof(C));
+		// immobile à l'écriture : pose précédente égale (nouvelle goutte) ou à moins de la tolérance
+		S.Settled[Slot] = !bReused || bWasHidden || NearPose(Prev, X, Tol * FMath::Max(double(C[5]), 1e-7));
+		S.Dirty[Slot] = 1;
+	};
+	// 0 : un fil ; 1 : transformations en parallèle pendant l'attribution des emplacements, puis écriture sur un fil ;
+	// 2 : attribution, puis calcul et écriture en parallèle ; 3 (défaut) : comme 1, écriture en parallèle
+	const int32 Mode = FApp::ShouldUseThreadingForPerformance() ? GDropSweatInstanceParallel : 0;
+	if (Mode == 1 || Mode == 3)
+	{
+		ParallelForWithPreWork(TEXT("DropSweat_DropTransforms"), Frame.Num, 128,
+			[&](int32 I) { DropTransforms[I] = ComputeDropTransform(Frame, I, Contact, DrawnContact); }, AssignSlots);
+		TRACE_CPUPROFILER_EVENT_SCOPE(DropSweat_Write);
+		PrepareSlots();
+		if (Mode == 3) ParallelFor(TEXT("DropSweat_WriteDrops"), Frame.Num, 256, [&](int32 I) { WriteDrop(I, DropTransforms[I]); });
+		else for (int32 I = 0; I < Frame.Num; ++I) WriteDrop(I, DropTransforms[I]);
 	}
-	// emplacements inutilisés : échelle nulle, à la dernière position (Previous, après l'échange) pour ne pas étendre les
-	// bornes de l'ISM
+	else
+	{
+		AssignSlots();
+		PrepareSlots();
+		TRACE_CPUPROFILER_EVENT_SCOPE(DropSweat_Write);
+		if (Mode == 2) ParallelFor(TEXT("DropSweat_WriteDrops"), Frame.Num, 128, [&](int32 I) { WriteDrop(I, ComputeDropTransform(Frame, I, Contact, DrawnContact)); });
+		else for (int32 I = 0; I < Frame.Num; ++I) WriteDrop(I, ComputeDropTransform(Frame, I, Contact, DrawnContact));
+	}
+	// emplacements inutilisés : échelle nulle, à leur dernière position pour ne pas étendre les bornes de l'ISM ; écrits
+	// une fois
 	for (FSlots* S : { &CapSlots, &SphereSlots })
 	{
 		for (int32 K = 0; K < S->Current.Num(); ++K)
 		{
-			if (S->Used[K]) continue;
-			S->Previous[K].SetScale3D(FVector::ZeroVector);
-			S->Current[K] = S->Previous[K];
+			if (S->Used[K] || S->Hidden[K]) continue;
+			S->Current[K].SetScale3D(FVector::ZeroVector);
+			S->Previous[K] = S->Current[K];
+			S->Hidden[K] = 1;
+			S->Settled[K] = 0;
+			S->Dirty[K] = 1;
 		}
 	}
+	StatRuns = 0;
+	StatWritten = 0;
 	Flush(CapInstances, CapSlots);
 	Flush(SphereInstances, SphereSlots);
 	bInstancesEmpty = Frame.Num == 0;
@@ -819,7 +960,33 @@ void UDropSweatComponent::Flush(UInstancedStaticMeshComponent* Ism, FSlots& Slot
 	}
 	if (Need == 0) return;
 	// changements suivis par instance (FPrimitiveInstanceDataManager) : mise à jour des instances du proxy en fin
-	// d'image, sans marquer tout l'état de rendu (qui recréerait le proxy)
-	Ism->BatchUpdateInstancesTransforms(0, Slots.Current, Slots.Previous, false, false, false);
-	Ism->SetCustomData(0, Need - 1, Slots.Custom, false);
+	// d'image, sans marquer tout l'état de rendu (qui recréerait le proxy). Plages d'emplacements réécrits, fusionnées
+	// à travers de courts trous (réécrire un emplacement propre avec ce que l'ISM a déjà ne change rien).
+	const int32 Gap = FMath::Max(0, GDropSweatUploadGap);
+	int32 K = 0;
+	while (K < Need)
+	{
+		while (K < Need && !Slots.Dirty[K]) ++K;
+		if (K >= Need) break;
+		const int32 First = K;
+		int32 Last = K;
+		for (int32 Q = K + 1; Q < Need && Q <= Last + Gap + 1; ++Q) if (Slots.Dirty[Q]) Last = Q;
+		K = Last + 1;
+		const int32 Count = Last - First + 1;
+		if (First == 0 && Count == Need)
+		{
+			Ism->BatchUpdateInstancesTransforms(0, Slots.Current, Slots.Previous, false, false, false);
+		}
+		else
+		{
+			RunCurrent.Reset();
+			RunPrevious.Reset();
+			RunCurrent.Append(&Slots.Current[First], Count);
+			RunPrevious.Append(&Slots.Previous[First], Count);
+			Ism->BatchUpdateInstancesTransforms(First, RunCurrent, RunPrevious, false, false, false);
+		}
+		Ism->SetCustomData(First, Last, MakeArrayView(&Slots.Custom[First * 8], Count * 8), false);
+		++StatRuns;
+		for (int32 Q = First; Q <= Last; ++Q) StatWritten += Slots.Dirty[Q];
+	}
 }

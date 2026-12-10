@@ -222,6 +222,9 @@ public:
 	int32 GetStatInstances() const { return Frame.Num; }
 	double GetStatEvalMs() const { return StatEvalMs; }
 	double GetStatUpdateMs() const { return StatUpdateMs; }
+	/** instances réécrites dans l'ISM à la dernière mise à jour, et appels de l'API ISM (mise à jour sélective) */
+	int32 GetStatWritten() const { return StatWritten; }
+	int32 GetStatRuns() const { return StatRuns; }
 
 	/** niveau de détail courant (0, 1, 2), pixels par millimètre mesurés (0 sans vue), image suspendue (hors rendu) */
 	UFUNCTION(BlueprintCallable, Category = "DropSweat")
@@ -295,6 +298,23 @@ private:
 
 	TWeakObjectPtr<UMeshComponent> HostMaterialsOwner;
 	void BindHostMaterials();
+	/** dernières valeurs écrites dans chaque instance de matériau pilotée (paramètres réécrits seulement s'ils changent) */
+	struct FMaterialCache
+	{
+		static constexpr int32 MaxScalars = 20;
+		TWeakObjectPtr<UMaterialInstanceDynamic> Mid;
+		float Scalars[MaxScalars];
+		TWeakObjectPtr<UTexture> Textures[3];
+		FLinearColor Light = FLinearColor::Black;
+		bool bLightSet = false;
+		bool bParentRead = false;
+		TWeakObjectPtr<UMaterialInterface> Parent;
+		TWeakObjectPtr<UTexture> ParentMask;
+		float ParentMicroMask = 1.f;
+		float ParentWetOverride = -1.f;
+	};
+	TArray<FMaterialCache> MaterialCaches;
+	FMaterialCache& CacheFor(UMaterialInstanceDynamic* Mid);
 	void UpdateMaterials();
 
 	/** emplacement d'instance de chaque goutte de l'image précédente (vecteurs de mouvement corrects) */
@@ -304,8 +324,15 @@ private:
 		TArray<FTransform> Current;
 		TArray<FTransform> Previous;
 		TArray<float> Custom;
-		TArray<bool> Used;
+		TArray<uint8> Used;
+		/** dernière écriture immobile (Previous ≈ Current) ; emplacement écrit vide (échelle nulle) ; à réécrire */
+		TArray<uint8> Settled;
+		TArray<uint8> Hidden;
+		TArray<uint8> Dirty;
 	};
+	/** plage en cours d'écriture (l'API ISM à deux poses prend des TArray entiers) */
+	TArray<FTransform> RunCurrent;
+	TArray<FTransform> RunPrevious;
 	FSlots CapSlots;
 	FSlots SphereSlots;
 	/**
@@ -321,13 +348,15 @@ private:
 	uint32 SlotStamp = 1;
 	/** emplacement de chaque goutte de la trame et goutte suivie (tableaux de travail gardés d'une image à l'autre) */
 	TArray<int32> SlotOf;
-	TBitArray<> Reused;
+	TArray<uint8> Reused;
 	TArray<int32> Pending;
 	TArray<FTransform> DropTransforms;
 	void Flush(UInstancedStaticMeshComponent* Ism, FSlots& Slots);
 
 	double StatEvalMs = 0;
 	double StatUpdateMs = 0;
+	int32 StatWritten = 0;
+	int32 StatRuns = 0;
 
 	/** niveau de détail : vue la plus proche (pixels par millimètre au support), niveau retenu */
 	int32 ComputeLod();

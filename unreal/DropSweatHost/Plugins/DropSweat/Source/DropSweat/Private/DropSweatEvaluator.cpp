@@ -4,9 +4,16 @@
 
 #include "Async/ParallelFor.h"
 #include "Async/TaskGraphInterfaces.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
 
 #include <limits>
+
+// blocs de l'évaluation parallèle : −1 = automatique (au plus 4 par fil, 128 pistes au moins), 1 = un seul fil,
+// n = au plus n blocs. Réglage de mesure (banc) : la trame est identique dans tous les cas.
+static int32 GDropSweatEvalChunks = -1;
+static FAutoConsoleVariableRef CVarDropSweatEvalChunks(TEXT("DropSweat.EvalChunks"), GDropSweatEvalChunks,
+	TEXT("Blocs de l'évaluation des pistes : -1 automatique, 1 un seul fil, n au plus n blocs."));
 
 namespace
 {
@@ -319,7 +326,8 @@ int32 FDropSweatEvaluator::EvalTracks(double Tt, double Intensity, const IDropSw
 	// entre les pistes, la répartition dynamique (Unbalanced) équilibre les fils
 	constexpr int32 MinTracksPerChunk = 128;
 	const int32 Workers = FMath::Min(16, FTaskGraphInterface::IsRunning() ? FTaskGraphInterface::Get().GetNumWorkerThreads() + 1 : 1);
-	const int32 NumChunks = bParallel && FApp::ShouldUseThreadingForPerformance() ? FMath::Clamp((End - First) / MinTracksPerChunk, 1, 4 * Workers) : 1;
+	const int32 MaxChunks = GDropSweatEvalChunks > 0 ? GDropSweatEvalChunks : 4 * Workers;
+	const int32 NumChunks = bParallel && FApp::ShouldUseThreadingForPerformance() ? FMath::Clamp((End - First) / MinTracksPerChunk, 1, MaxChunks) : 1;
 	if (NumChunks > 1)
 	{
 		// chaque bloc écrit sa propre trame ; les curseurs et dernières directions sont par piste, donc disjoints

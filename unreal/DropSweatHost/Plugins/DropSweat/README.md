@@ -182,15 +182,15 @@ goutte.
   Sans `-statnamedevents`, les compteurs `stat` n'émettent rien dans la trace. Sous-portées :
   - `DropSweat_EvalTracks` (morceaux parallèles) ;
   - `DropSweat_SkinAll` ;
-  - `DropSweat_DropTransforms` (parallèle) ;
-  - `DropSweat_Slots`, `DropSweat_Transforms`, `DropSweat_Flush`.
+  - `DropSweat_DropTransforms` et `DropSweat_WriteDrops` (parallèles) ;
+  - `DropSweat_Slots`, `DropSweat_Write`, `DropSweat_Flush`.
   
   Côté moteur, la mise à jour du proxy ISM se fait en fin d'image (`FISMCInstanceDataSceneProxy_Update`, dans
   `DeferredRenderUpdates_GameThread`) et n'est pas comptée dans `DropSweat Instances`.
 - **Banc** :
 
   ```
-  build.ps1 -Bench [-Scene ledge|static|character] [-Intensity x] [-Niagara drops] [-NoTrace]
+  build.ps1 -Bench [-Scene ledge|static|character] [-Intensity x] [-Niagara drops] [-NoTrace] [-BenchFrames n] [-CVars 'a=1,b=2']
   ```
 
   - Lance le jeu en 2 560 × 1 440 et joue deux phases de 600 images : composant actif (`DropSweat_on`), puis caché
@@ -199,6 +199,16 @@ goutte.
     des gouttes est la différence des médianes entre les deux phases.
   - Avec trace, les statistiques de minuteurs Insights de chaque région sont exportées dans `tools/bench/out`.
   - `-NoTrace` donne les chiffres sans le surcoût de la trace.
+  - Le journal donne aussi le nombre d'instances réécrites par image et d'appels ISM.
+  - `-CVars` passe des variables console au jeu (`-dpcvars`), aussi avec `-Shots`.
+- **Variables console** (réglages de mesure ; valeurs par défaut de l'optimisation du 11 décembre 2026) :
+
+  | Variable | Défaut | Rôle |
+  | --- | --- | --- |
+  | `DropSweat.UploadTolerance` | 0,005 | Une goutte suivie dont la pose a bougé de moins de cette fraction de son rayon de contact (données d'instance : 0,005 en absolu, rotation : 0,01 rad environ) depuis sa dernière écriture, et qui y était immobile, n'est pas réécrite dans l'ISM. 0 : tout réécrire à chaque image. |
+  | `DropSweat.UploadGap` | 8 | Deux plages réécrites séparées d'au plus ce nombre d'emplacements propres sont fusionnées en un appel. |
+  | `DropSweat.InstanceParallel` | 3 | 0 : un fil ; 1 : poses en parallèle pendant l'attribution des emplacements, écriture sur un fil ; 2 : attribution, puis poses et écriture en parallèle ; 3 : comme 1, écriture en parallèle. |
+  | `DropSweat.EvalChunks` | −1 | Blocs de l'évaluation des pistes : −1 automatique (jusqu'à 4 par fil), 1 un seul fil. |
 - **Balayage des niveaux** : `build.ps1 -Shots -LodSweep -Scene character`. La caméra recule de 0,45 à 20 m puis
   revient. Le journal donne une ligne par palier (px/mm, niveau, gouttes, `WetOverride`, `MicroMask`), et une capture
   est prise à l'entrée de chaque niveau (`tools/shots/out/ue38/ue-char-lod*.png`).
@@ -238,6 +248,29 @@ du 10 décembre 2026, ISM, `-NoTrace`, sur un poste plus chargé (fil de jeu san
   Niagara (sans forme, voir plus bas) reste la parade.
 - Le GPU était partagé pendant ces mesures (temps sans gouttes de 3,0 à 7,0 ms selon le passage) : les coûts GPU du
   personnage sont peu fiables. Le plus élevé atteint le budget de 0,5 ms.
+
+Optimisation du budget du composant (11 décembre 2026, après l'étape 5). Trois changements :
+
+- **Envoi sélectif** : une goutte immobile n'est plus réécrite dans l'ISM. Environ 265 instances réécrites par image sur 1 540 au lieu de toutes.
+- **Poses et écriture en parallèle**, avec une attribution des emplacements plus courte (27 µs au lieu de 54 sous trace).
+- **Cache des paramètres de matériau** : un paramètre n'est écrit que s'il change.
+
+Mesures du 11 décembre 2026, ISM, `-NoTrace`, 2 000 images par phase. L'ancien chemin (`DropSweat.InstanceParallel=0,DropSweat.UploadTolerance=0`) a été mesuré en alternance dans la même session :
+
+| Scène | Gouttes | Composant (moyenne) | Médiane | Ancien chemin (moyenne) | Budget |
+| --- | --- | --- | --- | --- | --- |
+| rebord (2 passages) | 825 | 0,172 à 0,194 | 0,158 à 0,186 | 0,235 à 0,237 | 0,3 |
+| statique, intensité 0,3 (8 passages) | 1 520 à 1 540 | **0,288 à 0,362** (0,320 en moyenne) | 0,266 à 0,332 (0,294) | 0,409 à 0,426 | 0,3 |
+| personnage (2 passages) | 2 990 à 3 000 | 0,570 à 0,634 | 0,542 à 0,585 | 0,629 à 0,680 | 0,8 |
+
+Points à retenir :
+
+- Le composant statique coûte 24 % de moins qu'avec l'ancien chemin.
+- Le budget statique de 0,3 ms reste dépassé en moyenne, de 7 % (3 passages sur 8 sont dessous). La médiane est dans le budget.
+- La mise à jour du proxy ISM en fin d'image (`FISMCInstanceDataSceneProxy_Update`, hors du compteur du composant) passe de 110 à 47 µs par image sous trace.
+- Sur la surface statique, l'évaluation en jeu (0,15 à 0,19 ms) reste la plus grosse part. Elle est en parallèle, mais pas plus rapide que le test de performance sur un seul fil (0,165 ms, caches chauds).
+- Le personnage bouge : 600 gouttes environ sur 3 000 sont épargnées.
+- Les captures fixes sont identiques à celles faites avec `DropSweat.UploadTolerance=0` (écart moyen 0,04 sur 255).
 
 ## Insérer `MF_DropSweat_Wetness` dans un matériau existant
 

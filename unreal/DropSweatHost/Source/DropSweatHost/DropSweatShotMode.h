@@ -108,7 +108,7 @@ private:
 		TArray<float> Component;
 		TArray<float> Gpu;
 		double Eval = 0, Update = 0, Push = 0, Game = 0, Render = 0;
-		int64 Drops = 0;
+		int64 Drops = 0, Written = 0, Runs = 0;
 	};
 	FBench Bench;
 	void StartBench();

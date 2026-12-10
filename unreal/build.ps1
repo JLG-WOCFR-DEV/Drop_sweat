@@ -1,7 +1,7 @@
 # Commandes du plugin DropSweat (PLAN §8.6).
 #   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static|plant] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x] [-Posed] [-AnimSeconds x] [-UV]
-#     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b]]
-#     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace]]
+#     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b] [-CVars ...]]
+#     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace] [-CVars 'DropSweat.EvalChunks=1,…']]
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
 # -NoHotReloadFromIDE (sinon « Unable to build while Live Coding is active »).
 param(
@@ -24,6 +24,7 @@ param(
     [switch]$NoTrace,
     [int]$BenchFrames = 600,
     [double]$Intensity = -1,
+    [string]$CVars = '',
     [string]$Filter = 'DropSweat',
     [ValidateSet('ledge', 'character', 'map', 'static', 'plant')] [string]$Scene = 'ledge',
     [ValidateSet('', 'drops', 'splash')] [string]$Niagara = '',
@@ -112,6 +113,7 @@ if ($Shots) {
     if ($FogAge -ge 0) { $shotArgs += "-DropSweatFogAge=$($FogAge.ToString([Globalization.CultureInfo]::InvariantCulture))" }
     if ($Close) { $shotArgs += '-DropSweatClose' }
     if ($Times) { $shotArgs += "-DropSweatTimes=$Times" }
+    if ($CVars) { $shotArgs += "-dpcvars=$CVars" }
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $shotArgs -PassThru -Wait
     Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
     if ($p.ExitCode -ne 0) { throw "captures : code $($p.ExitCode)" }
@@ -128,7 +130,7 @@ if ($Bench) {
     $logName = "DropSweatBench-$tag.log"
     $benchArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatShotMode', '-game', '-windowed', '-ForceRes',
         '-resx=2560', '-resy=1440', "-DropSweatScene=$Scene", "-DropSweatBench=$BenchFrames", '-unattended', '-nosplash', "-log=$logName",
-        '-dpcvars=r.VSync=0,t.MaxFPS=0')
+        "-dpcvars=r.VSync=0,t.MaxFPS=0$(if ($CVars) { ",$CVars" })")
     if (-not $NoTrace) {
         # -NoTrace : aucune trace ni événement nommé, seuls les minuteurs internes du composant (journal)
         # les compteurs de cycles (DropSweat Evaluate, Instances, Niagara Push) ne sont émis dans la trace qu'avec les

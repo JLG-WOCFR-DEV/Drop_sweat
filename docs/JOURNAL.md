@@ -2408,3 +2408,96 @@ souffle, toujours dans le matériau du support (`wetness.ts`), sans changer le s
   - `ue-micro60-fog100-a` : buée en figures de souffle avec voile, traînées balayées plus sombres ;
   - `ue35/ue-a` comparée à la capture d'avant le jalon : gouttes du rebord inchangées à l’œil, sans points noirs.
 - Seuils de gel de la plante calculés en 18,2 ms (7 797 sommets du fichier).
+
+## 2026-12-11 — Optimisation du budget du composant (après l'étape 5)
+
+Demande : « optimise le budget du composant d'abord ». Le budget visé est celui du PLAN §11 : 0,3 ms de fil de jeu pour 1 500 gouttes sur un support statique. Au jalon 5.6, la scène « statique, intensité 0,3 » coûtait 0,397 ms. Ce travail n'est pas un jalon du plan. Seul le composant C++ change ; ni le format, ni le solveur, ni TypeScript ne bougent.
+
+### Constats (trace Insights, 600 images, avant)
+
+Coûts par image :
+
+| Poste | Coût |
+| --- | --- |
+| Évaluation | 174 µs (594 µs de processeur en une douzaine de blocs parallèles) |
+| Instances | 224 µs |
+| Matériaux | 30 µs |
+| `FISMCInstanceDataSceneProxy_Update` en fin d'image | 110 µs |
+
+- Les instances se répartissent ainsi :
+  - attribution des emplacements : 47 µs ;
+  - poses : 129 µs de processeur ;
+  - `BatchUpdateInstancesTransforms` : 157 µs ;
+  - envoi : 116 µs.
+- La mise à jour du proxy ISM n'est pas comptée dans le composant.
+- Dans `BatchUpdateInstancesTransforms` (lu dans `InstancedStaticMesh.cpp`), chaque instance coûte deux `ToMatrixWithScale` et un `TransformChanged`. Chaque appel coûte en plus `Modify()` et `InvalidateCachedBounds()`. Le coût suit donc le nombre d'instances écrites.
+- Entre deux images, 78 à 97 % des gouttes bougent de moins de 0,2 % de leur rayon. Mesure faite en TypeScript sur le fichier de la scène, avec un script jetable supprimé depuis.
+- Sur un fil, l'évaluation en jeu est 3,3 fois plus lente que dans `DropSweat.Perf.Evaluator` : 0,54 ms contre 0,165, faute de caches chauds. Le parallélisme ne fait que compenser.
+
+### Changements
+
+1. **Envoi sélectif des instances.**
+   - Une goutte suivie (même source qu'à l'image précédente) n'est pas réécrite si trois conditions sont réunies :
+     - sa pose a bougé de moins de `DropSweat.UploadTolerance` × son rayon de contact depuis sa dernière écriture (translation et échelle ; rotation : angle d'environ 2 × la tolérance) ;
+     - ses 8 flottants d'instance sont à moins de la tolérance ;
+     - elle était immobile à cette écriture, Previous ≈ Current. La vitesse de rendu de TSR retombe donc à zéro avant qu'on cesse de l'écrire.
+   - À la réécriture, la pose précédente est celle que l'ISM affichait.
+   - Les emplacements vides sont mis à l'échelle nulle une seule fois.
+   - Les plages modifiées séparées d'au plus `DropSweat.UploadGap` emplacements propres sont fusionnées. Chaque plage fait un appel `BatchUpdateInstancesTransforms` (variante à deux poses) et un appel `SetCustomData`.
+   - Tolérance par défaut : 0,005. À 0,002, 350 à 450 instances étaient réécrites par image et la moyenne était plus haute de 0,02 à 0,04 ms qu'à 0,005 (environ 265 réécrites).
+   - Avec une goutte de 1 mm de rayon de contact, 0,005 représente 5 µm, invisible.
+2. **Parallélisme des instances** (`DropSweat.InstanceParallel`, défaut 3) :
+   - les poses sont calculées sur les fils de travail pendant que le fil de jeu attribue les emplacements ;
+   - les écritures sont ensuite faites en parallèle, chaque goutte n'écrivant que son emplacement.
+   - L'attribution est devenue le chemin critique. Elle est réécrite en pointeurs bruts : `Used` et `Reused` en `TArray<uint8>` au lieu de `TArray<bool>` et `TBitArray`. Sous trace, elle passe de 54 à 27 µs.
+   - Les modes 0 à 2 restent disponibles pour comparer.
+3. **Cache des paramètres de matériau** par MID :
+   - un scalaire, une texture ou la direction de lumière n'est écrit que s'il change ;
+   - les valeurs du parent (`MaskMap`, `MicroMask`, `WetOverride`) ne sont lues qu'une fois par parent.
+   - Matériaux : de 30 à 9 µs.
+4. **Variables console** `DropSweat.UploadTolerance`, `UploadGap`, `InstanceParallel` et `EvalChunks` :
+   - le banc les écrit dans son journal, avec le nombre d'instances réécrites et d'appels ISM par image ;
+   - `build.ps1 -CVars` les passe au jeu par `-dpcvars`, pour `-Bench` et `-Shots`.
+
+### Essais écartés
+
+- `UploadGap=0` : 258 appels ISM par image, plus lent. `UploadGap=32` : 13,5 appels, sans gain mesurable sur 8.
+- `EvalChunks=8` : évaluation plus lente (0,203 ms). `EvalChunks=16` : pas de gain hors du bruit.
+- **Évaluation asynchrone**, lancée en début de tick et reprise en fin d'image : non faite.
+  - Elle toucherait l'ordre du tick, qui est un contrat du PLAN.
+  - Pour un support squelettique, la pose doit être finale.
+  - C'est la prochaine piste si le budget statique doit être tenu en moyenne.
+
+### Mesures
+
+Conditions : 2 560 × 1 440, `-NoTrace`, 2 000 images par phase. L'ancien chemin (`InstanceParallel=0,UploadTolerance=0`) a été mesuré en alternance, dans la même session. Durées en ms :
+
+| Scène | Nouveau (moyenne) | Médiane | Ancien (moyenne) | Budget |
+| --- | --- | --- | --- | --- |
+| rebord, 825 gouttes | 0,172 à 0,194 | 0,158 à 0,186 | 0,235 à 0,237 | 0,3 |
+| statique, intensité 0,3, 1 520 à 1 540 gouttes (8 passages) | **0,288 à 0,362, 0,320 en moyenne** | 0,266 à 0,332, 0,294 | 0,409 à 0,426 | 0,3 |
+| personnage, 3 000 gouttes | 0,570 à 0,634 | 0,542 à 0,585 | 0,629 à 0,680 | 0,8 |
+
+- **Budget statique : toujours dépassé en moyenne, de 7 %.** 3 passages sur 8 sont dessous et la médiane est dans le budget. Le gain est de 24 % sur l'ancien chemin.
+- Le poste reste bruité :
+  - un même réglage varie de ±12 % d'un passage à l'autre ;
+  - le fil de jeu sans gouttes varie de 1,23 à 1,80 ms.
+  - Un passage perturbé (fil de jeu sans gouttes à 1,80 ms, 0,385 et 0,623 ms) est exclu des fourchettes.
+- Trace de la configuration finale, par image :
+  - évaluation : 164 µs ;
+  - instances : 161 µs, dont attribution 27 µs, écriture 38 µs et envoi 57 µs ;
+  - matériaux : 9 µs ;
+  - proxy ISM en fin d'image : 47 µs au lieu de 110.
+- Personnage : les gouttes suivent la peau, donc 600 instances seulement sur 3 000 sont épargnées. Le gain vient surtout du parallélisme.
+- GPU des gouttes : 0,20 à 0,25 ms en statique, sous le budget de 0,5 ms.
+
+### Vérification
+
+- `build.ps1 -Build` : réussi.
+- `build.ps1 -Test` : 17 tests verts.
+- Captures fixes comparées, au pixel, à des captures faites dans le même code avec `DropSweat.UploadTolerance=0` (tout réécrire) :
+  - plante `ue-plant-a` et `-b` : écart moyen 0,04 sur 255, 0 à 3 pixels au-delà de 16 ;
+  - personnage `ue42/ue-char-a` et `-b` : 0,09 sur 255.
+- Images animées : l'écart avec la référence est du même ordre que d'un passage à l'autre avec le même réglage (900 à 1 000 pixels au-delà de 16). Sur le personnage, la différence vient de la pose du bras, liée à l'horloge, et les gouttes sont les mêmes (regardé).
+- Captures givre (`ue-plant-frost100-a`) et buée (`ue-micro60-fog100-a`) comparées à celles du jalon 5.6, faites avant le cache des matériaux : écart moyen 0,02 et 0,3 sur 255.
+- TypeScript non relancé : aucun fichier TypeScript n'a changé.
