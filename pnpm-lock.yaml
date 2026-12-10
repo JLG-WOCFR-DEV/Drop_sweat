@@ -35,6 +35,9 @@ importers:
       '@drop-sweat/format':
         specifier: workspace:*
         version: link:../../packages/format
+      '@drop-sweat/sim-wasm':
+        specifier: workspace:*
+        version: link:../../packages/sim-wasm
       '@drop-sweat/three':
         specifier: workspace:*
         version: link:../../packages/three
@@ -75,6 +78,12 @@ importers:
 
   packages/format: {}
 
+  packages/sim-wasm:
+    dependencies:
+      '@drop-sweat/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/three:
     devDependencies:
       '@drop-sweat/bake':
@@ -104,6 +113,9 @@ importers:
       '@drop-sweat/format':
         specifier: workspace:*
         version: link:../../packages/format
+      '@drop-sweat/sim-wasm':
+        specifier: workspace:*
+        version: link:../../packages/sim-wasm
       '@gltf-transform/core':
         specifier: 4.5.1
         version: 4.5.1

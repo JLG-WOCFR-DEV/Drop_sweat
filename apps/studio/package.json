@@ -8,6 +8,7 @@
     "@drop-sweat/core": "workspace:*",
     "@drop-sweat/format": "workspace:*",
     "@drop-sweat/bake": "workspace:*",
+    "@drop-sweat/sim-wasm": "workspace:*",
     "@drop-sweat/three": "workspace:*",
     "three": "0.187.0",
     "tweakpane": "4.0.5"

@@ -9,6 +9,7 @@ import { resolve, basename, dirname, extname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildProxy, PRESETS, PRESET_NAMES, DEFAULT_PARAMS, type DropParams } from '@drop-sweat/core';
 import { bakeLoop, SkinPose, chooseUVChannel, type UVAudit } from '@drop-sweat/bake';
+import { initSimWasm, WasmDropSim } from '@drop-sweat/sim-wasm';
 import {
   createIO, listCandidates, pickSupport, readSupport, readMask, nodeFrame, objectGravity, sampleSkinPose, clipDuration, applyAtlas,
 } from './gltf.ts';
@@ -27,6 +28,7 @@ const HELP = `dsweat-bake <entrée.glb|.gltf> [options]
   --uv auto|0|1          canal de la carte de traînées (défaut : auto, atlas généré si aucun canal ne convient)
   --mask <ATTR[.c]>      masque d'émission par sommet (ex. COLOR_0.r, _MASK)
   --glb-out <f.glb>      glb réécrit avec l'atlas (défaut : <nom>-uv.glb à côté de la sortie)
+  --engine wasm|ts       solveur : portage Rust compilé en WebAssembly (défaut) ou TypeScript ; même fichier au bit près
   --report <f.json>      rapport complet en JSON
   --info                 décrit le fichier (maillages, clips, UV) sans baker
   -q, --quiet            sans la progression du bake`;
@@ -37,7 +39,7 @@ const { values: o, positionals } = parseArgs({
     out: { type: 'string', short: 'o' }, preset: { type: 'string', default: 'sweat' }, seed: { type: 'string', default: '1' },
     params: { type: 'string' }, set: { type: 'string', multiple: true, default: [] }, gravity: { type: 'string' },
     res: { type: 'string', default: '1024' }, mesh: { type: 'string' }, clip: { type: 'string' }, static: { type: 'boolean', default: false },
-    uv: { type: 'string', default: 'auto' }, mask: { type: 'string' }, 'glb-out': { type: 'string' }, report: { type: 'string' },
+    uv: { type: 'string', default: 'auto' }, engine: { type: 'string', default: 'wasm' }, mask: { type: 'string' }, 'glb-out': { type: 'string' }, report: { type: 'string' },
     info: { type: 'boolean', default: false }, quiet: { type: 'boolean', short: 'q', default: false }, help: { type: 'boolean', short: 'h', default: false },
   },
 });
@@ -68,6 +70,7 @@ const seed = Number(o.seed);
 const params: DropParams = { ...DEFAULT_PARAMS, ...PRESETS[o.preset!], ...(overrides as Partial<DropParams>), seed };
 const wetRes = Number(o.res);
 const forceUV = o.uv === 'auto' ? null : o.uv === '0' ? 0 : o.uv === '1' ? 1 : fail(`--uv ${o.uv} : auto, 0 ou 1`);
+if (o.engine !== 'wasm' && o.engine !== 'ts') fail(`--engine ${o.engine} : wasm ou ts`);
 
 // -------------------------------------------------------------------------------------------------- lecture
 const io = await createIO();
@@ -143,11 +146,13 @@ const px = buildProxy({ positions, indices, uvs: uvs ?? undefined, mask: mask ??
 lap('proxy');
 console.log(`${basename(input)} : ${support!.label}, ${positions.length / 3} sommets, ${px.nTris} triangles du proxy (${px.shells} coque${px.shells > 1 ? 's' : ''}, ${px.boundaryEdges} arêtes de bord)`);
 for (const n of notes) console.log(`  ${n}`);
-console.log(`  preset ${o.preset}, graine ${seed}, boucle ${params.loopDuration} s, carte ${wetRes ? `${wetRes}²` : 'aucune'}, UV${ch.channel}, gravité (${gravity.map((g) => +g.toFixed(4)).join(', ')})`);
+if (o.engine === 'wasm') await initSimWasm();
+console.log(`  solveur ${o.engine === 'wasm' ? 'Rust (WebAssembly)' : 'TypeScript'}, preset ${o.preset}, graine ${seed}, boucle ${params.loopDuration} s, carte ${wetRes ? `${wetRes}²` : 'aucune'}, UV${ch.channel}, gravité (${gravity.map((g) => +g.toFixed(4)).join(', ')})`);
 const t0 = performance.now();
 const { bytes, report } = bakeLoop(px, { ...params, gravity }, {
   wetRes, metersPerUV: ch.metersPerUV, uvChannel: ch.channel,
   ...(poseData ? { pose: new SkinPose(poseData, px) } : {}),
+  ...(o.engine === 'wasm' ? { createSim: (p, q) => new WasmDropSim(p, q) } : {}),
   onProgress: o.quiet ? undefined : (m) => console.log(`  [${((performance.now() - t0) / 1000).toFixed(1)} s] ${m}`),
 });
 lap('bake');
@@ -175,7 +180,7 @@ if (o.report) {
     input, output: out, glb: glbOut, sha256, support: { label: support!.label, vertices: positions.length / 3, sourceVertices: data.positions.length / 3, triangles: px.nTris, shells: px.shells, boundaryEdges: px.boundaryEdges, bbox },
     uv: { channel: ch.channel, generated: !!at, metersPerUV: ch.metersPerUV, uv0: ch.audit },
     pose: poseData ? { clip: poseData.name, duration: poseData.duration, bones: poseData.boneCount, sampleRate: poseData.sampleRate } : null,
-    preset: o.preset, params: { ...params, gravity }, wetRes, notes, timingsMs: { ...T, total },
+    preset: o.preset, engine: o.engine, params: { ...params, gravity }, wetRes, notes, timingsMs: { ...T, total },
     bake: { ...report, hashes: report.hashes.map((h) => h.toString(16)) },
   };
   writeFileSync(resolve(cwd, o.report), JSON.stringify(rep, null, 2));

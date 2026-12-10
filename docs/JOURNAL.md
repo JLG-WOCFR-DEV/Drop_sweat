@@ -1855,3 +1855,89 @@ pas dans le même processus.
   - lecteur.
 
   Gouttes, traînées et humidité sont visibles dans tous les cas, et les deux moteurs donnent des nombres voisins.
+
+## 2026-12-10 — Étape 4.6, second volet : portage Rust du solveur (WebAssembly)
+
+Décision (utilisateur) : lancer le portage Rust (PLAN §9, étape 4, point 6 ; critère atteint : bakes de 20 s de plus
+de 30 s sur les trois têtes réelles).
+
+### Ce qui a été fait
+
+- `crates/drop-sweat-sim` : le tick complet porté depuis `packages/core` (émission, croissance, accrochage, marche sur
+  la surface, détachement, arcs, fusion, nettoyage), avec `detmath`, le générateur, le bruit, la grille d'humidité, les
+  requêtes du BVH (rayon, segment, point le plus proche), les sites, la pluie (exposition, table d'alias), la pose
+  animée, `stateHash` et `loopHash`. Mêmes opérations flottantes dans le même ordre, en `f64` sans contraction FMA ;
+  sémantique JavaScript reproduite là où elle compte (`Math.min`/`Math.max` avec NaN et −0, ToInt32 des stockages,
+  `a || b` sur un nombre, `%` flottant). Aucune dépendance.
+- Le maillage proxy (soudure, repères, BVH) reste construit par `buildProxy` et est recopié tel quel dans le module :
+  un seul code pour la préparation du maillage.
+- Cible : WebAssembly (`wasm32-unknown-unknown`, exports C bruts, sans wasm-bindgen), 128 Ko. Un seul module sert au
+  bake en ligne de commande (Node) et au Studio (navigateur, worker du bake).
+- `packages/sim-wasm` : `initSimWasm()` puis `new WasmDropSim(proxy, params)`, interface de `DropSim` utilisée par le
+  bake (tableaux typés lus directement dans la mémoire du module, `position`, `radiusOf`, `arcPosition`, écouteur).
+  L'écouteur est appelé depuis le module pendant le pas, comme en TypeScript (la naissance, la mort, la fusion lisent
+  l'état au moment de l'événement). La mémoire peut grandir pendant un pas (grille d'humidité) : les vues sont
+  recréées quand l'ancien tampon est détaché (`memory.buffer` est un accesseur lent : 2 s sur un bake de Lee).
+- `bakeLoop` accepte `createSim` (interface `BakeSim`) ; `pnpm bake-cli --engine wasm|ts` (wasm par défaut) ; le worker du
+  Studio bake avec le module et repasse sur TypeScript s'il ne se charge pas (le solveur utilisé est affiché).
+- `pnpm build:wasm` recompile et copie le module dans `packages/sim-wasm/wasm/` (versionné : le dépôt reste utilisable
+  sans Rust). `pnpm bench:sim` compare TypeScript et WebAssembly en tours alternés ; `cargo run --release --example
+  bench` rejoue le même scénario en natif, phase par phase.
+- Deux accélérations propres au Rust, sans effet sur le résultat : contrôles de bornes retirés dans les boucles chaudes
+  de la fusion et de la grille d'humidité (gardés en debug) ; dans `d_cbrt`, la mise dans [1, 8) par multiplications
+  successives par 8 remplacée par le calcul direct sur l'exposant (chaque pas était exact ; test sur 2 millions de
+  valeurs contre la version à boucles).
+
+### Vérification
+
+- `packages/sim-wasm/test/parity.test.ts` (4 tests) : hachages de référence des cinq cas de `tools/golden` ; 1 500 ticks
+  pas à pas contre `DropSim` (sueur + pluie, arcs, gravité changée en cours de route, rétablissements du forçage) :
+  état complet, `loopHash`, rayons, liens, compteurs et bilan de volume identiques ; même suite d'événements de
+  l'écouteur, valeurs lues pendant l'événement comprises ; fichiers `.dsweat` identiques à l'octet pour le bake de
+  référence, sa variante masquée et un support animé. 73 tests verts au total.
+- Bakes en ligne de commande des trois têtes (boucle de 20 s, carte 2048²) : sha256 identiques à ceux de l'étape 4.4
+  avec les deux solveurs (Lee `effe9538…`, houdon `2ef0f938…`, Vitruve `4358ceed…`).
+- Studio dans Chrome (développement et version construite) : bake de la sphère par le module, résultat affiché.
+
+### Mesures (machine partagée, chargée par d'autres applications : écarts de ±30 % d'un passage à l'autre)
+
+Solveur seul, Lee (17 700 triangles, sueur, 4 800 ticks, ~3 700 gouttes), minimum de 3 tours alternés :
+
+| | ms par tick |
+|---|---|
+| TypeScript | 0,73 |
+| WebAssembly | 0,49 (1,5×) |
+| natif (x86-64) | 0,46 |
+
+Natif, par phase : fusion 0,27 (grilles 0,10, recherche des paires 0,145), déplacement 0,10, croissance 0,08 (la
+racine cubique de chaque goutte, 7 divisions), le reste négligeable.
+
+Bakes (boucle de 20 s, 2048², passages alternés WebAssembly puis TypeScript) :
+
+| Tête | WebAssembly | TypeScript |
+|---|---|---|
+| LeePerrySmith (17 700 triangles) | 23,8 s | 42,2 s |
+| houdon | 67,2 s | 83,9 s |
+| Vitruve | 34,3 s | 37,0 s |
+
+D'autres passages ont donné 30–32 s contre 36–43 s pour Lee : l'écart réel est de 15 à 45 % selon la charge.
+
+### Ce qui a été constaté
+
+- Le natif ne fait guère mieux que WebAssembly (0,46 contre 0,49 ms) : le solveur est limité par les accès mémoire
+  (grilles de fusion, grille d'humidité), pas par le code généré. Un module natif pour Node n'apporterait presque rien
+  et compliquerait la distribution ; il n'a pas été fait.
+- Dans le bake, le gain fond : l'enregistreur, le rasteriseur de la carte (2048², 64 Mo de flottants) et
+  `encodeWetMap` restent en TypeScript (environ 8 s sur Lee) et vident les caches entre deux pas.
+- Le bake simule ~29 000 ticks sur Lee parce que la boucle ne converge pas exactement : 8 périodes de recherche
+  (`maxPeriods`) puis l'enregistrement. Ce nombre de périodes pèse autant que le coût du tick.
+- Budget §11 (bake de 20 s ≤ 60 s) : tenu sur Lee et Vitruve, toujours dépassé sur houdon (67 s).
+
+### Suites possibles (non faites)
+
+- Fusion : grilles entretenues d'un tick à l'autre au lieu d'être reconstruites (la taille de cellule A est souvent
+  fixée par `pinRadius`), à ordre de visite identique.
+- Croissance : racines cubiques par paquets SIMD (`simd128`), identiques voie par voie.
+- Enregistreur et carte d'humidité dans le module, pour ne plus traverser la frontière ni vider les caches.
+- Mode live : `WasmDropSim` n'expose pas encore ce que `DropSweatLive` utilise en plus (paramètres modifiés à chaud,
+  exposition à la pluie recalculée par tranches) ; c'est le gain le plus visible en jeu web (1,5× par tick).

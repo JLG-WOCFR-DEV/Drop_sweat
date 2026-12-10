@@ -39,6 +39,8 @@ export interface VolumeLedger { emitted: number; deposited: number; evaporated: 
 /**
  * Solveur de gouttes contraintes à la surface (PLAN §4.3–§4.5). Déterministe : pas de temps fixe,
  * ordre d'itération canonique, maths de `detmath`, générateurs `Rng` par flux.
+ * Portage Rust identique au bit près : crates/drop-sweat-sim (étape 4.6). Toute modification du comportement doit y
+ * être reportée (puis `pnpm build:wasm` ; packages/sim-wasm/test/parity.test.ts le vérifie).
  */
 export class DropSim {
   readonly px: Proxy;

@@ -1,6 +1,7 @@
 // Bake de boucle hors du fil principal (PLAN §6.1) : le proxy est reconstruit ici depuis le maillage brut.
 import { buildProxy, type DropParams } from '@drop-sweat/core';
 import { bakeLoop, SkinPose, type SkinPoseData } from '@drop-sweat/bake';
+import { initSimWasm, WasmDropSim } from '@drop-sweat/sim-wasm';
 
 export interface BakeRequest {
   positions: Float32Array; indices: Uint32Array | null; uvs: Float32Array | null;
@@ -13,16 +14,23 @@ export interface BakeRequest {
   uvChannel: 0 | 1;
 }
 
-self.onmessage = (e: MessageEvent<BakeRequest>) => {
+/** solveur Rust compilé en WebAssembly (étape 4.6, même fichier au bit près) ; repli sur TypeScript s'il ne charge pas */
+let wasm: Promise<string | null> | null = null;
+
+self.onmessage = async (e: MessageEvent<BakeRequest>) => {
   const r = e.data;
   try {
+    wasm ??= initSimWasm().then(() => null, (err) => String((err as Error)?.message ?? err));
+    const wasmError = await wasm;
+    self.postMessage({ kind: 'progress', msg: wasmError ? `solveur TypeScript (WebAssembly indisponible : ${wasmError})` : 'solveur Rust (WebAssembly)' });
     const px = buildProxy({ positions: r.positions, indices: r.indices ?? undefined, uvs: r.uvs ?? undefined, mask: r.mask ?? undefined });
     const { bytes, report } = bakeLoop(px, r.params, {
       wetRes: r.wetRes, metersPerUV: r.metersPerUV, uvChannel: r.uvChannel,
       ...(r.pose ? { pose: new SkinPose(r.pose, px) } : {}),
+      ...(wasmError ? {} : { createSim: (p, q) => new WasmDropSim(p, q) }),
       onProgress: (msg) => self.postMessage({ kind: 'progress', msg }),
     });
-    self.postMessage({ kind: 'done', report, bytes }, { transfer: [bytes.buffer] });
+    self.postMessage({ kind: 'done', report, bytes, engine: wasmError ? 'ts' : 'wasm' }, { transfer: [bytes.buffer] });
   } catch (err) {
     self.postMessage({ kind: 'error', msg: String((err as Error)?.stack ?? err) });
   }

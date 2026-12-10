@@ -17,6 +17,8 @@ pnpm golden     # régénère tools/golden (hachages, sphere-sweat.dsweat + .eva
 pnpm bench:player [fichier.dsweat]  # coût CPU du lecteur (statique, niveaux de détail, squelettique)
 pnpm bake sweat sphere out.dsweat   # bake de boucle en ligne de commande (preset, sphere|wall, sortie facultative)
 pnpm bake-cli modele.glb --preset sweat -o modele.dsweat   # bake d'un glTF / GLB en ligne de commande (étape 4.4)
+pnpm build:wasm  # recompile le solveur Rust (crates/drop-sweat-sim) en WebAssembly ; Rust + cible wasm32-unknown-unknown
+pnpm bench:sim   # solveur seul : TypeScript, WebAssembly (et scénario du banc natif : cargo run --release --example bench)
 pnpm example    # exemple minimal hors Studio sur http://localhost:5179 (ajouter ?webgl=1 pour WebGL 2)
 pnpm --filter @drop-sweat/three build   # paquet : packages/three/dist (module ES + déclarations de types)
 ```
@@ -84,6 +86,8 @@ Bake en ligne de commande (étape 4.4) : `pnpm bake-cli <fichier.glb|.gltf> [opt
   entrées, le fichier est identique au bit près à celui du Studio (`tools/bake-cli/parity.mjs`).
 - Paramètres : `--preset`, `--seed`, `--params fichier.json`, `--set clé=valeur` (répétable), `--res` (carte n²,
   défaut 1024).
+- Solveur : `--engine wasm` (défaut, portage Rust compilé en WebAssembly, étape 4.6) ou `--engine ts` ; même fichier
+  au bit près. Le Studio bake aussi avec le module WebAssembly (repli sur TypeScript s'il ne se charge pas).
 - Masque d'émission : `--mask COLOR_0.r` (ou tout attribut de sommet, composante `r|g|b|a`), peint dans le logiciel
   3D. Le masque peint dans le Studio reste propre au Studio.
 - Si aucun canal d'UV ne convient, l'atlas est généré et le glb réécrit avec lui (`<nom>-uv.glb`, ou `--glb-out`) :
@@ -166,6 +170,8 @@ application qui n'importe que le lecteur n'embarque pas le solveur (44 Ko après
 | `packages/format` | fichier `.dsweat` et évaluateur de référence (sans dépendance) |
 | `packages/bake` | enregistrement de boucle, clés, carte de traînées |
 | `packages/three` | `@drop-sweat/three` : gouttes instanciées, matériau mouillé, lecteur, mode live |
+| `packages/sim-wasm` | `WasmDropSim` : le solveur porté en Rust, compilé en WebAssembly (module versionné dans `wasm/`), interface de `DropSim` |
+| `crates/drop-sweat-sim` | source Rust du solveur, identique au bit près à `packages/core` (`pnpm build:wasm` ; banc `pnpm bench:sim`) |
 | `apps/studio` | outil d'édition web |
 | `examples/minimal` | exemple minimal du lecteur et du mode live (`live.html`, banc d'essai `demo.html`), sur le paquet construit, en WebGPU et WebGL 2 |
 | `tools/shots` | captures automatiques |

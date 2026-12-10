@@ -10,6 +10,7 @@
     "@drop-sweat/bake": "workspace:*",
     "@drop-sweat/core": "workspace:*",
     "@drop-sweat/format": "workspace:*",
+    "@drop-sweat/sim-wasm": "workspace:*",
     "@gltf-transform/core": "4.5.1",
     "@gltf-transform/extensions": "4.5.1",
     "draco3dgltf": "1.5.9"

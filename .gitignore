@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Rust (crates/*) : sorties de compilation ; le module WebAssembly versionné est packages/sim-wasm/wasm/
+target/
 *.tsbuildinfo
 tools/shots/out/
 tools/shots/prev/

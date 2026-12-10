@@ -33,6 +33,46 @@ export interface BakeOptions {
   pose?: PoseSource;
   /** canal d'UV du maillage de rendu qui porte les UV du proxy (étape 4.3 : 1 = atlas dédié aux traînées) */
   uvChannel?: 0 | 1;
+  /**
+   * Solveur à utiliser (étape 4.6) : par défaut `DropSim` (TypeScript). `WasmDropSim` de `@drop-sweat/sim-wasm`
+   * (portage Rust) donne le même fichier au bit près, plus vite.
+   */
+  createSim?: (px: Proxy, params: Partial<DropParams>) => BakeSim;
+}
+
+/** Ce que le bake utilise du solveur : `DropSim` et `WasmDropSim` le fournissent tous deux. */
+export interface BakeSim {
+  readonly p: DropParams;
+  readonly tick: number;
+  readonly cap: number;
+  readonly arcCap: number;
+  readonly used: number;
+  readonly alive: number;
+  readonly arcUsed: number;
+  readonly tri: Int32Array;
+  readonly u: Float64Array;
+  readonly v: Float64Array;
+  readonly vel: Float64Array;
+  readonly vol: Float64Array;
+  readonly state: Uint8Array;
+  readonly id: Uint32Array;
+  readonly rank: Float64Array;
+  readonly pend: Float64Array;
+  readonly arcP0: Float64Array;
+  readonly arcV0: Float64Array;
+  readonly arcVol: Float64Array;
+  readonly arcRank: Float64Array;
+  readonly arcId: Uint32Array;
+  readonly gravity: readonly number[];
+  listener: SimListener | null;
+  step(): void;
+  setPose(deformed: ArrayLike<number> | null): void;
+  resetForcing(): void;
+  loopHash(): number;
+  radiusOf(vol: number): number;
+  position(i: number, out: number[] | Float64Array): void;
+  /** libère les ressources du solveur (module WebAssembly) ; facultatif */
+  dispose?(): void;
 }
 
 export interface BakeReport {
@@ -68,7 +108,7 @@ export function stretchOfSpeed(sp: number): number { return 1 + Math.min(2.2, sp
 export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptions = {}): BakeResult {
   const t0ms = performance.now();
   const log = opts.onProgress ?? (() => {});
-  const sim = new DropSim(px, params);
+  const sim: BakeSim = opts.createSim ? opts.createSim(px, params) : new DropSim(px, params);
   const p = sim.p;
   const P = loopTicksOf(p.loopDuration); // période du forçage
   const keyInterval = Math.max(1, Math.floor(TICK_RATE / p.keyRate + 0.5));
@@ -323,6 +363,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     }
   }
   sim.listener = null;
+  sim.dispose?.();
 
   // ---------------------------------------------------------------- 3. assemblage
   // pistes visibles seulement, apparition ramenée modulo T (descendances nées après T)

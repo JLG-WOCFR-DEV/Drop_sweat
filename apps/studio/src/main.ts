@@ -446,8 +446,8 @@ clés ${r.keys}
 ` : '') +
       `fichier ${(r.bytes / 1e6).toFixed(2)} Mo${f.mask ? `, masque ${f.mask.width}²` : ''}
 ` +
-      `durée ${((performance.now() - t0) / 1000).toFixed(1)} s`;
-    (window as any).__bake = { ...r, hashes: undefined };
+      `durée ${((performance.now() - t0) / 1000).toFixed(1)} s, solveur ${m.engine === 'wasm' ? 'Rust (WebAssembly)' : 'TypeScript'}`;
+    (window as any).__bake = { ...r, hashes: undefined, engine: m.engine };
   };
   w.postMessage(req);
 }
