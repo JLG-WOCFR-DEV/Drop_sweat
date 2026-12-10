@@ -1,9 +1,10 @@
 import * as THREE from 'three/webgpu';
-import { positionLocal, mx_noise_float, materialColor, float, attribute, uniform, mix, vec3 } from 'three/tsl';
+import { positionLocal, mx_noise_float, materialColor, float, attribute, uniform, mix, vec3, smoothstep, fract, max } from 'three/tsl';
 import { boxAtlas } from '@drop-sweat/core';
+import { createPlantGeometry } from './plant.ts';
 
-export type SceneName = 'plane' | 'sphere' | 'uvsphere' | 'torus' | 'ledge' | 'can';
-export const SCENES: SceneName[] = ['plane', 'sphere', 'uvsphere', 'torus', 'ledge', 'can'];
+export type SceneName = 'plane' | 'sphere' | 'uvsphere' | 'torus' | 'ledge' | 'can' | 'plant';
+export const SCENES: SceneName[] = ['plane', 'sphere', 'uvsphere', 'torus', 'ledge', 'can', 'plant'];
 
 export interface TestScene {
   name: string;
@@ -12,7 +13,9 @@ export interface TestScene {
   metersPerUV: number;
   /** canal d'UV de la carte de traînées (étape 4.3) ; absent : 0 */
   uvChannel?: 0 | 1;
-  material: 'paint' | 'skin' | 'stone' | 'metal';
+  material: 'paint' | 'skin' | 'stone' | 'metal' | 'leaf';
+  /** masque d'émission procédural par défaut (`MaskPainter.procedural`), quand aucun masque n'a été peint */
+  mask?: string;
   /** rotation de l'objet dans le monde (la gravité est convertie en repère objet) */
   rotation: THREE.Euler;
   target: THREE.Vector3;
@@ -63,6 +66,14 @@ export function buildScene(name: string, opts: { tilt?: number } = {}): TestScen
       const { geometry, metersPerUV } = withAtlas(new THREE.CylinderGeometry(0.033, 0.033, 0.12, 96, 48, false));
       return { name, geometry, metersPerUV, material: 'metal', rotation: new THREE.Euler(), target: new THREE.Vector3(0, 0, 0),
         cams: { front: [0, 0.02, 0.24], close: [0.01, 0.01, 0.11], side: [0.2, 0.06, 0.1] } };
+    }
+    case 'plant': {
+      // tige et feuilles (jalon 5.2) ; pied en y = 0, ramené au centre de la vue
+      const g = createPlantGeometry();
+      g.translate(0, -0.16, 0);
+      const { geometry, metersPerUV } = withAtlas(g, 2048);
+      return { name, geometry, metersPerUV, material: 'leaf', mask: 'sky', rotation: new THREE.Euler(), target: new THREE.Vector3(0, 0.02, 0),
+        cams: { front: [0.1, 0.26, 0.46], close: [0.08, 0.06, 0.2], side: [0.42, 0.08, 0.1], under: [0.12, -0.12, 0.25], top: [0.02, 0.4, 0.12] } };
     }
     case 'ledge':
     default: {
@@ -160,6 +171,25 @@ export function supportMaterial(kind: TestScene['material']): THREE.MeshPhysical
     case 'skin': m.color.set(0xc08a6c); m.roughness = 0.5; m.sheen = 0.3; m.sheenColor.set(0xffd0b0); break;
     case 'stone': m.color.set(0x8c8a84); m.roughness = 0.85; break;
     case 'metal': m.color.set(0xb8c0c8); m.roughness = 0.3; m.metalness = 1; break;
+    case 'leaf': m.color.set(0x3f7a2c); m.roughness = 0.5; m.clearcoat = 0.3; m.clearcoatRoughness = 0.35; break;
+  }
+  if (kind === 'leaf') {
+    // limbe : dessus vert soutenu, dessous plus pâle ; nervure médiane et nervures secondaires plus claires, inclinées
+    // vers la pointe ; tige et pétioles vert-brun. Attribut `dsLeaf` = (s, t, face) de createPlantGeometry.
+    const lf = attribute('dsLeaf', 'vec3');
+    const at = lf.y.abs();
+    const midrib = smoothstep(0.05, 0.0, at);
+    const lateral = smoothstep(0.08, 0.0, fract(lf.x.sub(at.mul(0.32)).mul(11)).sub(0.5).abs().sub(0.42).max(0)).mul(smoothstep(0.02, 0.12, at)).mul(smoothstep(1.0, 0.8, at));
+    const veins = max(midrib, lateral.mul(0.6));
+    const top = vec3(0.03, 0.09, 0.018), under = vec3(0.08, 0.15, 0.045), stem = vec3(0.07, 0.1, 0.03);
+    const blade = mix(under, top, lf.z.mul(0.5).add(0.5));
+    const isLeaf = lf.z.abs();
+    const grain = float(1).add(mx_noise_float(positionLocal.mul(900)).mul(0.12));
+    const leafCol = mix(blade, vec3(0.14, 0.22, 0.06), veins.mul(0.6)).mul(grain);
+    const tint = mix(vec3(0.85, 0.18, 0.15), vec3(0.15, 0.55, 1.0), attribute('dsMask', 'float'));
+    m.colorNode = mix(mix(stem.mul(grain), leafCol, isLeaf), tint, maskOverlay.mul(0.6));
+    m.side = THREE.FrontSide;
+    return m;
   }
   // Grain d'albédo en bruit 3D de l'espace objet (mètres) : continu à travers les coutures d'UV, contrairement à
   // une texture plaquée sur l'atlas (qui faisait apparaître chaque carte comme un bloc).

@@ -105,7 +105,7 @@ let poseSrc: SkinPose | null = null;
 let posed: PosedProxy | null = null;
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
 /** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
-const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0 };
+const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0, leafRain: 0, dew: 0.5 };
 
 function objectGravity(): [number, number, number] {
   // repère du support : rotation monde de l'hôte (nœuds du glb compris)
@@ -135,7 +135,7 @@ async function rebuildScene() {
   // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
   painter = new MaskPainter(ts.geometry, proxyFromGeometry(ts.geometry, ts.uvChannel ?? 0));
   const maskSpec = Q.get('mask');
-  if (maskSpec) painter.procedural(maskSpec); else painter.load(maskKey());
+  if (maskSpec) painter.procedural(maskSpec); else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
   updateMaskInfo();
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
@@ -256,7 +256,7 @@ if (!shot) {
   fScene.addBinding(state, 'animate', { label: 'animation (glb)' }).on('change', () => { rebuildSim(); });
   fScene.addBinding(state, 'glbInfo', { readonly: true, multiline: true, rows: 4, label: 'glb' });
   fScene.addButton({ title: 'Exporter le glb (atlas de traînées)' }).on('click', () => { void downloadGlb(); });
-  fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under', seam: 'seam', pole: 'pole' } }).on('change', () => setCam(state.cam));
+  fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under', seam: 'seam', pole: 'pole', top: 'top' } }).on('change', () => setCam(state.cam));
   fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison plan' }).on('change', () => { if (state.scene === 'plane') rebuildScene(); });
   fScene.addBinding(sun.position, 'x', { min: -1, max: 1, label: 'soleil x' });
   fScene.addBinding(sun.position, 'z', { min: -1, max: 1, label: 'soleil z' });

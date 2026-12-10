@@ -23,7 +23,7 @@ pnpm example    # exemple minimal hors Studio sur http://localhost:5179 (ajouter
 pnpm --filter @drop-sweat/three build   # paquet : packages/three/dist (module ES + déclarations de types)
 ```
 
-Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`, `glb`), `cam` (`front`, `close`, `side`, `under`),
+Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`, `plant`, `glb`), `cam` (`front`, `close`, `side`, `under`, `top`),
 `preset`, `seed`, `t` (secondes simulées avant la première image), `webgl=1` (repli WebGL2), `shot=1` (interface masquée),
 `bake=1` (bake de boucle au démarrage), `periodic=1` (forçage périodique du live, comme le bake), `src=file` (lecture du
 fichier baké au même instant que le live, via `DropSweatPlayer`), `mask=y+` (masque d'émission procédural pour les

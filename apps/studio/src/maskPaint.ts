@@ -71,11 +71,35 @@ export class MaskPainter {
    * sur la boîte englobante, de largeur 10 % de son étendue.
    */
   procedural(spec: string): boolean {
+    if (spec === 'sky') return this.sky();
     const m = /^([xyz])([+-])$/.exec(spec);
     if (!m) return false;
     const a = 'xyz'.indexOf(m[1]), sign = m[2] === '+' ? 1 : -1, px = this.proxy;
     const lo = px.bboxMin[a], hi = px.bboxMax[a], mid = (lo + hi) / 2, w = 0.1 * (hi - lo);
     for (let v = 0; v < px.nVerts; v++) px.mask[v] = Math.min(1, Math.max(0, 0.5 + (sign * (px.pos[v * 3 + a] - mid)) / w));
+    this.syncAttribute();
+    return true;
+  }
+
+  /**
+   * Exposition au ciel (rosée, PLAN §13.2) : les faces tournées vers le haut rayonnent vers le ciel et se refroidissent,
+   * la rosée s'y forme d'abord ; les faces tournées vers le bas en reçoivent peu. Normale de sommet = moyenne des
+   * normales des triangles pondérées par l'aire.
+   */
+  private sky(): boolean {
+    const px = this.proxy, ny = new Float64Array(px.nVerts), nl = new Float64Array(px.nVerts);
+    for (let t = 0; t < px.nTris; t++) {
+      const a = px.tri[t * 3], b = px.tri[t * 3 + 1], c = px.tri[t * 3 + 2], P = px.pos;
+      const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
+      const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
+      const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+      const l = Math.hypot(cx, cy, cz);
+      for (const v of [a, b, c]) { ny[v] += cy; nl[v] += l; }
+    }
+    for (let v = 0; v < px.nVerts; v++) {
+      const up = nl[v] > 0 ? ny[v] / nl[v] : 0;
+      px.mask[v] = Math.min(1, Math.max(0, (up + 0.15) / 0.75));
+    }
     this.syncAttribute();
     return true;
   }

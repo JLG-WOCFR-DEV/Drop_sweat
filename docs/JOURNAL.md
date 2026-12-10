@@ -2100,3 +2100,55 @@ de référence et portage Rust inchangés.
   - `profiles-ceiling.png` : pas d'aplatissement, pendantes inchangées ;
   - `51_plane_sweat_close.png`, `51_ledge_storm_under.png`, `51_sphere_condensation_front.png` : scènes du Studio,
     gouttes en glisse en pointe, rien de cassé.
+
+## 2026-12-10 — Jalon 5.2 : plante à feuilles
+
+### Ce qui a été fait
+
+- `apps/studio/src/plant.ts` : plante générée par code, 0,3 m.
+  - Tige effilée (4 → 2,4 mm) légèrement courbe, 7 feuilles en spirale à 137,5°, pétioles qui montent.
+  - Limbes ovales acuminés (pointe d'égouttement), nervure en gouttière, bords rabattus et ondulés, limbe arqué vers
+    la pointe. Les feuilles du bas sont plus grandes.
+  - Chaque limbe est une coque fermée en lentille : épaisseur 0,6 mm au centre, nulle au bord. Les deux faces
+    partagent les sommets du bord : la coque se referme sans bande de bord, et les gouttes passent d'une face à
+    l'autre.
+  - Arêtes de 3,5 mm, 15 500 triangles. Attribut `dsLeaf` (position le long de la nervure, en travers, face) pour
+    le matériau.
+- Scène `plant` du Studio (atlas 2048) :
+  - matériau feuille : dessus vert soutenu, dessous plus pâle, nervure médiane et nervures secondaires inclinées
+    vers la pointe, vernis de cuticule ;
+  - caméra `top` ajoutée.
+- Masque procédural `sky` (exposition au ciel, d'après la normale des sommets). C'est le masque par défaut de la
+  plante quand le preset émet par sites : la rosée se forme sur les faces tournées vers le haut.
+- Presets :
+  - `leafRain` : pluie, angle de contact 115°, seuil de glisse 0,8 mm, peu de film, peu d'attirance pour les
+    traînées ;
+  - `dew` : sites denses (120 000/m²), croissance lente, sans évaporation, 105°.
+- Test `plant.test.ts` :
+  - maillage soudé sans arête de bord ni arête non manifold, volume positif ;
+  - avec `leafRain` en 30 s, plus de 20 gouttes tombent et au moins une pend.
+
+### Écarts et constats
+
+1. **Faces inversées.** Le premier jet avait la face « dessus » en dessous, avec un repère de nervure inversé : la
+   gouttière était devenue une arête. Les tubes étaient aussi orientés vers l'intérieur. Je l'ai repéré par le signe
+   du volume.
+2. **Arêtes non manifold vers la pointe et la base.** La lentille y devient plus fine que la tolérance de soudure, et
+   les deux faces se confondaient. Un sommet est désormais commun aux deux faces dès que la demi-épaisseur passe sous
+   40 µm, et les triangles en double y sont omis.
+3. **Rosée sans fusion.** La rosée grossit sans presque fusionner : avec 120 000 sites/m², les gouttes ne se touchent
+   pas avant 2 minutes. Les tailles restent donc assez uniformes. La variété viendra de la buée multi-échelle du
+   jalon 5.3, qui remplit l'espace entre les gouttes.
+4. **Pluie : seuil de glisse.** Avec un seuil de 1,1 mm, la pluie restait accrochée : aucune goutte ne tombait en
+   20 s. À 0,8 mm (une goutte de 10 µl glisse vers 22° de pente, ordre de grandeur d'une feuille cireuse), les gouttes
+   roulent vers la nervure, pendent à la pointe et tombent.
+
+### Vérification
+
+- Tests : 81 verts. Typecheck propre.
+- Captures (`tools/shots/out/s52`), regardées :
+  - `leafRain_front` : gouttes perlées sur le dessus, gouttes pendues à la pointe de quatre feuilles ;
+  - `leafRain_close` : grosse goutte pendue à la pointe et goutte en chute ;
+  - `leafRain_under` : dessous pâle et veiné, gouttes qui ont contourné le bord ;
+  - `dew_close` et `dew_top` : rosée dense sur les faces exposées, goutte pendue à une pointe.
+- Coût en live : pluie 0,19 ms par tick (1 150 gouttes), rosée 0,53 ms par tick (4 760 gouttes).

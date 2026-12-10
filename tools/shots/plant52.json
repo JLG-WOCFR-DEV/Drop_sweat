@@ -1,0 +1,7 @@
+[
+ { "name": "52_plant_leafRain_front", "query": "scene=plant&preset=leafRain&t=40&cam=front" },
+ { "name": "52_plant_leafRain_close", "query": "scene=plant&preset=leafRain&t=40&cam=close" },
+ { "name": "52_plant_leafRain_under", "query": "scene=plant&preset=leafRain&t=40&cam=under" },
+ { "name": "52_plant_dew_close", "query": "scene=plant&preset=dew&t=120&cam=close" },
+ { "name": "52_plant_dew_top", "query": "scene=plant&preset=dew&t=120&cam=top" }
+]

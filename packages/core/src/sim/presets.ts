@@ -29,5 +29,19 @@ export const PRESETS: Record<string, Partial<DropParams>> = {
     contactAngle: 55, dryTime: 1e6, filmThickness: 2e-5, trailWidth: 0.8, wetLossReduce: 0.95, beadFraction: 0.2,
     evaporation: 0, wanderAmp: 0.2, wetAttract: 1.2,
   },
+  // feuille cireuse sous la pluie (jalon 5.2) : gouttes perlées (angle de contact élevé), qui roulent tôt, laissent peu
+  // de film et suivent peu les traînées ; elles se rassemblent dans la nervure et pendent à la pointe
+  leafRain: {
+    mode: 'rain', rainRate: 14, rainDir: [0.05, -1, -0.12], rainRadiusMin: 0.5, rainRadiusMax: 1.4, contactAngle: 115,
+    pinRadius: 0.8, wetPinScale: 0.6, mobility: 0.25, filmThickness: 2e-6, trailWidth: 0.4, wetLossReduce: 0.5, dryTime: 3,
+    wanderAmp: 0.15, wetAttract: 0.3, beadFraction: 0.25, beadMinSpeed: 0.05, hangRadius: 2.3, evaporation: 5e-6,
+  },
+  // rosée sur une plante (jalon 5.2) : sites denses (à masquer par l'exposition au ciel), croissance lente, sans
+  // évaporation ; gouttes perlées qui se rejoignent lentement et finissent par couler vers la pointe des feuilles
+  dew: {
+    mode: 'sweat', siteDensity: 120000, growthRate: 2.5e-11, siteDelayMin: 0, siteDelayMax: 30, contactAngle: 105,
+    pinRadius: 1.5, wetPinScale: 0.6, filmThickness: 3e-6, dryTime: 20, wanderAmp: 0.2, wetAttract: 0.4, evaporation: 0,
+    hangRadius: 2.4,
+  },
 };
 export const PRESET_NAMES = Object.keys(PRESETS);
