@@ -70,6 +70,35 @@ describe('DropSweatLive', () => {
     expect(live.stats.ticks).toBe(2);
   });
 
+  it("fusions : transition d'absorption au rendu (fantômes, rampe de rayon), solveur inchangé ; mergeBlend 0 = instantané", () => {
+    const mk = (mergeBlend: number) => new DropSweatLive(new Mesh(cylinder(), new MeshStandardMaterial()), { params: { ...FAST, mergeBlend }, wetness: false, lod: { force: 0 }, maxStepMs: 1e9 });
+    const a = mk(0.1), b = mk(0);
+    let ghostFrames = 0, ramped = 0;
+    for (let k = 0; k < 480; k++) {
+      a.update(DT); b.update(DT);
+      expect(stateHash(a.sim)).toBe(stateHash(b.sim)); // le solveur ne voit pas la transition
+      const blend = a.mergeBlend, sim = a.sim;
+      expect(b.mergeBlend.ghosts.length).toBe(0);
+      // instances = gouttes vivantes + fantômes de rayon non nul + arcs, tous visibles à l'intensité 1
+      let drops = 0;
+      for (let i = 0; i < sim.used; i++) if (sim.state[i] !== DEAD && sim.rank[i] < 1) {
+        drops++;
+        const r = blend.displayRadius(i), rt = sim.radiusOf(sim.vol[i]);
+        expect(r).toBeLessThanOrEqual(rt);
+        if (r < rt) ramped++;
+      }
+      const ghosts = blend.ghosts.filter((g) => g.rank < 1 && blend.progress(g) < 1).length;
+      let arcs = 0;
+      for (let j = 0; j < sim.arcUsed; j++) if (sim.arcAlive[j] && sim.arcRank[j] < 1) arcs++;
+      expect(a.stats.instances).toBe(drops + ghosts + arcs);
+      if (ghosts) ghostFrames++;
+      for (const g of blend.ghosts) expect(g.n).toBeLessThanOrEqual(12);
+    }
+    expect(ghostFrames).toBeGreaterThan(20);
+    expect(ramped).toBeGreaterThan(20);
+    a.dispose(); b.dispose();
+  });
+
   it('support skinné : solveur sur la pose (gravité retournée), gouttes dessinées sur la surface déformée', () => {
     const geo = cylinder();
     const n = geo.getAttribute('position').count;

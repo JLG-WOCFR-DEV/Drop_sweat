@@ -55,11 +55,12 @@ const SHAPES: Record<string, Shape> = {
   sphere: { geometry: () => new THREE.SphereGeometry(0.06, 96, 64), color: 0xc8a27e, metalness: 0, roughness: 0.55, radius: 0.06, preset: 'sweat' },
   knot: { geometry: () => new THREE.TorusKnotGeometry(0.045, 0.016, 220, 32), color: 0x3d5a73, metalness: 0.2, roughness: 0.35, radius: 0.09, preset: 'lightRain' },
 };
-// croissance accélérée pour la démonstration : les premières gouttes coulent en quelques secondes
+// croissance un peu accélérée pour la démonstration (environ deux fois les presets) : premières coulées en une
+// quinzaine de secondes, sans que les fusions s'enchaînent trop vite
 const DEMO: Record<string, DropSweatLiveOptions['params']> = {
-  sweat: { growthRate: 1.5e-9, siteDelayMin: 0, siteDelayMax: 2 },
-  condensation: { growthRate: 2.5e-9, siteDelayMin: 0, siteDelayMax: 3 },
-  viscous: { growthRate: 2e-9, siteDelayMin: 0, siteDelayMax: 2 },
+  sweat: { growthRate: 7e-10, siteDelayMin: 0, siteDelayMax: 2 },
+  condensation: { growthRate: 6e-10, siteDelayMin: 0, siteDelayMax: 3 },
+  viscous: { growthRate: 1e-9, siteDelayMin: 0, siteDelayMax: 2 },
   lightRain: {},
   storm: {},
 };

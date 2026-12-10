@@ -519,6 +519,20 @@ async function downloadGlb() {
 };
 /** matrices d'os du clip échantillonnées (comparaison avec l'échantillonnage sans three du bake en ligne de commande) */
 (window as any).__poseMatrices = () => (poseData ? Array.from(poseData.matrices) : null);
+/**
+ * outillage des captures : solveur live courant, ticks à la demande (lecture arrêtée en mode capture), caméra libre
+ * (position et cible dans le repère du support, comme les positions du solveur)
+ */
+(window as any).__live = {
+  get: () => live,
+  step: (n: number) => stepSim(n),
+  look: (pos: number[], target: number[]) => {
+    host!.updateWorldMatrix(true, false);
+    camera.position.set(pos[0], pos[1], pos[2]).applyMatrix4(host!.matrixWorld);
+    controls.target.set(target[0], target[1], target[2]).applyMatrix4(host!.matrixWorld);
+    controls.update();
+  },
+};
 (window as any).__exportGlb = async () => { const b = await exportGlb(); return b ? Array.from(new Uint8Array(b)) : null; };
 if (Q.has('bake')) startBake();
 else if (Q.has('dsweat')) {
@@ -553,7 +567,7 @@ renderer.setAnimationLoop(() => {
       player.seek((sim.tick - bakeStart) / 120);
       player.update(0, camera);
       evalMs = evalMs * 0.9 + player.stats.evalMs * 0.1;
-    } else fillFromSim(sim, field, state.intensity, posed);
+    } else fillFromSim(sim, field, state.intensity, posed, live.blend);
     // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant)
     const ld = field.material.dropUniforms.lightDir.value;
     ld.copy(sun.position).normalize().applyQuaternion(host!.quaternion.clone().invert());

@@ -110,14 +110,35 @@ immobile seraient superposées). Une goutte qui vit plus longtemps n'est gardée
 - `LOOPED` : immobile au même point sur cette période et encore vivante à la fin de l'enregistrement ;
   `t1 = t0 + loopTicks`, visible à tout instant, dernière clé (tick `loopTicks − 1`) identique à la première, pour un
   raccord sans saut ;
-- `FADE_IN` : sinon, la fenêtre de fin de vie commence par un fondu d'entrée de 0,3 s.
+- `FADE_IN` : sinon, la fenêtre de fin de vie commence par un fondu d'entrée de 0,3 s. Elle dure `loopTicks`, ou
+  quelques ticks de moins quand son début tomberait entre deux clés de points différents (goutte en mouvement) : elle
+  commence alors à la clé suivante, pour que la goutte y soit à sa vraie position.
 
 Contenu d'une boucle approchée : les gouttes émises pendant la période enregistrée et toute leur descendance (perles,
 atterrissages, éclaboussures), quel qu'en soit l'instant, et les arcs de ces gouttes. Instants ramenés modulo
 `loopTicks`.
 
 Instants : l'état du solveur après le pas qui fait passer le tick de `N − 1` à `N` est l'instant `N`. Une piste
-apparaît au premier instant où sa goutte existe et finit (exclu) au premier instant où elle n'existe plus.
+apparaît au premier instant où sa goutte existe et finit (exclu) au premier instant où elle n'existe plus, sauf pour
+une goutte absorbée par une fusion (ci-dessous).
+
+**Transition d'absorption** (paramètre `mergeBlend`, défaut 0,1 s ; 0 = sans transition). Le solveur fond deux
+gouttes en un pas ; le fichier montre la fusion sur `B` ticks, comme le rendu live (`MergeBlend`,
+`packages/bake/src/mergeBlend.ts`), sans rien changer au format ni au lecteur. `B = round(mergeBlend × tickRate ×
+max(0, 1 − vitesse / 0,05 m/s))`, vitesse de la survivante après la fusion : 12 ticks pour une survivante immobile,
+moins pour une goutte lente, fusion instantanée (`B` = 0, règle d'avant) pour une goutte qui glisse à 5 cm/s ou plus,
+qu'on ne voit pas absorber puisqu'elle recouvre l'autre en un ou deux ticks.
+
+- la piste de la goutte absorbée pendant le pas qui mène à l'instant `m` porte une clé à `m` (son point, son rayon
+  affiché) et une clé finale à `m + B` au point de la survivante à `m`, rayon 0, étirement 1,6 ; `t1 = m + B + 1`
+  (le format veut `t1` après la dernière clé : l'instant `m + B`, de rayon nul, est invisible). Le lecteur
+  l'interpole : elle glisse vers la survivante en rétrécissant linéairement ;
+- le rayon de la survivante, dans ses clés, est le rayon simulé diminué d'un déficit `d·(1 − (t − m)/B)`, où `d` est
+  l'écart entre son rayon simulé après la fusion et son rayon affiché juste avant : il monte en rampe depuis sa
+  valeur d'avant la fusion. Une fusion pendant une rampe repart du rayon affiché.
+
+Les tolérances ci-dessous portent sur ce rendu (rayon affiché), pas sur le rayon simulé, qui s'en écarte pendant les
+`B` ticks qui suivent une fusion.
 
 ## `KEYS` — clés (16 octets chacune)
 

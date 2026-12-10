@@ -20,6 +20,7 @@ import {
 } from '@drop-sweat/format';
 import { WetMapRasterizer } from './WetMapRasterizer.ts';
 import { poseTiming, poseTimeAt, type PoseSource } from './pose.ts';
+import { MergeBlend, MERGE_GHOST_STRETCH, type MergeGhost } from './mergeBlend.ts';
 
 export interface BakeOptions {
   /** résolution de la carte d'humidité (0 = pas de carte) */
@@ -58,6 +59,7 @@ export interface BakeSim {
   readonly id: Uint32Array;
   readonly rank: Float64Array;
   readonly pend: Float64Array;
+  readonly birth: Int32Array;
   readonly arcP0: Float64Array;
   readonly arcV0: Float64Array;
   readonly arcVol: Float64Array;
@@ -157,6 +159,12 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   const trT0: number[] = [], trT1: number[] = [], trId: number[] = [], trFlags: number[] = [], trRank0: number[] = [];
   const trLastTick: number[] = [], trLastRad: number[] = [], trLastState: number[] = [];
   const trForce: number[] = [];
+  // Transition d'absorption (mergeBlend.ts, la même que le rendu live) : rayons affichés de `blend` pour toutes les
+  // gouttes ; la piste d'une absorbée reste ouverte `blend.ticks` de plus, avec une clé à la fusion et une clé finale
+  // de rayon nul sur la survivante (`ghosts` : fantômes en attente de leur clé finale).
+  const blend = new MergeBlend(sim, p.mergeBlend ?? 0);
+  const trGhost: number[] = [];
+  const ghosts: { tr: number; end: number; g: MergeGhost }[] = [];
   // compression des gouttes immobiles (« swing-door ») : pentes admissibles du rayon depuis la dernière clé
   const swLo: number[] = [], swHi: number[] = [];
   const RAD_TOL = 0.02;
@@ -213,7 +221,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     pushKey(tr);
   };
   const sample = (i: number, tr: number, now: number) => {
-    sTick[tr] = now; sTri[tr] = sim.tri[i]; sU[tr] = sim.u[i]; sV[tr] = sim.v[i]; sRad[tr] = sim.radiusOf(sim.vol[i]); // rayon affiché par le rendu live
+    sTick[tr] = now; sTri[tr] = sim.tri[i]; sU[tr] = sim.u[i]; sV[tr] = sim.v[i]; sRad[tr] = blend.displayRadius(i); // rayon affiché par le rendu live
     const st = sim.state[i];
     const vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
     sStr[tr] = st === RUNNING ? stretchOfSpeed(Math.sqrt(vx * vx + vy * vy + vz * vz)) : 1;
@@ -238,6 +246,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       const appear = sim.tick + 1 - start;
       trT0.push(appear); trT1.push(0); trId.push(sim.id[i]); trFlags.push(0); trRank0.push(sim.rank[i]);
       trLastTick.push(-1); trLastRad.push(0); trLastState.push(0); trForce.push(1); swLo.push(-Infinity); swHi.push(Infinity);
+      trGhost.push(0);
       kwX.push(0); kwY.push(0); kwZ.push(0); kwS.push(1); runBuf.push([]);
       sTick.push(-1); sTri.push(0); sU.push(0); sV.push(0); sRad.push(0); sStr.push(1); sState.push(0); sRank.push(0); sPend.push(0);
       trackOf[i] = tr; openTracks++;
@@ -245,12 +254,26 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     onDeath(i) {
       const tr = trackOf[i];
       trackOf[i] = -1;
-      if (tr < 0) return;
+      if (tr < 0 || trGhost[tr]) return; // absorbée en transition : piste fermée par sa clé finale
       // née et morte dans le même pas : jamais visible
       if (sTick[tr] < 0) { trT1[tr] = trT0[tr]; openTracks--; return; }
       closeTrack(tr, sim.tick + 1 - start, false);
     },
-    onMerge(s) { const tr = trackOf[s]; if (tr >= 0) trForce[tr] = 1; },
+    onMerge(s, k) {
+      const trs = trackOf[s], trk = trackOf[k];
+      if (trs >= 0) trForce[trs] = 1;
+      const n0 = blend.ghosts.length;
+      blend.onMerge(s, k);
+      // absorbée du fichier, déjà affichée : clé à la fusion (instant m), piste prolongée jusqu'à la clé finale
+      if (trk < 0 || sTick[trk] < 0 || blend.ghosts.length === n0) return;
+      const g = blend.ghosts[n0], m = g.t0 - start;
+      flushPrev(trk);
+      sTick[trk] = m; sTri[trk] = g.tri; sU[trk] = g.u; sV[trk] = g.v; sRad[trk] = g.r;
+      sStr[trk] = g.str; sState[trk] = sim.state[k]; sRank[trk] = g.rank; sPend[trk] = g.pend;
+      pushKey(trk);
+      trGhost[trk] = 1;
+      ghosts.push({ tr: trk, end: Math.min(m + g.n, trT0[trk] + maxSpan - 1), g });
+    },
     onArcStart(a, from) {
       const trf = trackOf[from];
       if (trf >= 0) trForce[trf] = 1;
@@ -295,12 +318,26 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     },
   };
   sim.listener = listener;
+  const endGhost = (e: (typeof ghosts)[number]) => {
+    const tr = e.tr, g = e.g;
+    sTick[tr] = e.end; sTri[tr] = g.tt; sU[tr] = g.tu; sV[tr] = g.tv; sRad[tr] = 0; sStr[tr] = MERGE_GHOST_STRETCH;
+    pushKey(tr);
+    trT1[tr] = e.end + 1; // le format veut t1 après la dernière clé : une image de rayon nul, invisible
+    openTracks--;
+  };
 
   for (let k = 0; ; k++) {
     if (k % P === 0) sim.resetForcing(); // forçage périodique, y compris au-delà de T
     if (k === T) recording = false;
     step();
     const now = sim.tick - start;
+    // fantômes : cible suivie tant que la survivante vit ; clé finale (rayon nul) à la fin de la transition
+    blend.update();
+    if (ghosts.length) {
+      let gw = 0;
+      for (const e of ghosts) if (now >= e.end) endGhost(e); else ghosts[gw++] = e;
+      ghosts.length = gw;
+    }
     // échantillons et clés
     for (let i = 0; i < sim.used; i++) {
       const tr = trackOf[i];
@@ -314,7 +351,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
         // immobile : le rayon entre deux clés est interpolé linéairement ; une clé n'est posée (sur l'échantillon
         // précédent) que lorsque plus aucune droite issue de la dernière clé ne passe à RAD_TOL près de tous
         // les échantillons depuis cette clé
-        const r = sim.radiusOf(sim.vol[i]), tol = RAD_TOL * r;
+        const r = blend.displayRadius(i), tol = RAD_TOL * r;
         let dt = now - trLastTick[tr];
         let lo = Math.max(swLo[tr], (r - tol - trLastRad[tr]) / dt), hi = Math.min(swHi[tr], (r + tol - trLastRad[tr]) / dt);
         if (lo > hi) {
@@ -328,7 +365,7 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
         // (position monde, rayon, étirement) entre la dernière clé et l'échantillon courant s'écarte d'un
         // échantillon intermédiaire de plus que les tolérances, ou après MAX_GAP ticks
         sim.position(i, W);
-        const r = sim.radiusOf(sim.vol[i]);
+        const r = blend.displayRadius(i);
         const vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
         const sc = stretchOfSpeed(Math.sqrt(vx * vx + vy * vy + vz * vz));
         const ta = trLastTick[tr], span = now - ta;
@@ -362,6 +399,8 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       break;
     }
   }
+  for (const g of ghosts) endGhost(g); // arrêt à capTicks
+  ghosts.length = 0;
   sim.listener = null;
   sim.dispose?.();
 
@@ -405,8 +444,16 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
         ks = [[0, ...atW.slice(1)] as RawKey, ...body, [b, ...atB.slice(1)] as RawKey, [end, ...atW.slice(1)] as RawKey];
         t0 += w; t1 = t0 + T; flags = (flags & ~TRACK_CUT) | TRACK_LOOPED; looped++;
       } else {
-        ks = [[0, ...atW.slice(1)] as RawKey, ...tail.map((k): RawKey => [k[0] - w, ...k.slice(1)] as RawKey)];
-        t0 += w; flags = (flags & ~TRACK_FROM_ARC) | TRACK_FADE_IN;
+        // la clé de départ reprend le point de la clé active à w : exact si une clé tombe à w ou si la goutte ne bouge
+        // pas jusqu'à la suivante ; sinon (glisse, fantôme de fusion) la fenêtre commence à la clé suivante, un peu
+        // plus courte que T, plutôt que de décaler la goutte de sa vraie position
+        const nx = tail[0];
+        const moving = nx && !ks.some((k) => k[0] === w) && (nx[2] !== atW[2] || nx[3] !== atW[3] || nx[4] !== atW[4]);
+        const w0 = moving ? nx[0] : w;
+        ks = moving
+          ? tail.map((k): RawKey => [k[0] - w0, ...k.slice(1)] as RawKey)
+          : [[0, ...atW.slice(1)] as RawKey, ...tail.map((k): RawKey => [k[0] - w, ...k.slice(1)] as RawKey)];
+        t0 += w0; flags = (flags & ~TRACK_FROM_ARC) | TRACK_FADE_IN;
       }
     }
     return { tr, ks, t0, t1, flags };

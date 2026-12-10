@@ -145,6 +145,11 @@ renderer.setAnimationLoop(() => {
 - Humidité rastérisée au fil des dépôts, envoyée au GPU au plus toutes les 50 ms ; `wetness: false` la retire.
 - `stats` donne, pour la dernière image, les ticks simulés et abandonnés et les durées (pose, pluie, ticks,
   remplissage). `reset()` repart d'un support sec ; `paused` et le niveau de détail 2 gèlent le solveur.
+- Fusions : le solveur fond deux gouttes en un tick ; le rendu montre l'absorption sur `mergeBlend` (0,1 s) quand la
+  survivante est immobile, moins quand elle glisse, instantanément à partir de 5 cm/s. La goutte absorbée glisse vers
+  la survivante en rétrécissant, la survivante gonfle en rampe. Même transition dans les clés du bake
+  (`MergeBlend` de `@drop-sweat/bake`, voir `docs/FORMAT.md`). `node tools/shots/merge-shots.mjs` capture une fusion
+  tick par tick dans le Studio.
 - Coût mesuré (`pnpm bench:live`, 60 images/s, 2 ticks par image) :
   - canette de l'exemple (1 024 triangles, 1 130 gouttes) : 1,9 ms par image ;
   - tête de 17 700 triangles avec 3 600 gouttes : 4,0 ms (1,7 ms par tick) depuis l'optimisation de la fusion

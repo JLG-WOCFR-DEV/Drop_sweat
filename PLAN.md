@@ -279,6 +279,7 @@ Valeurs de départ, à régler. Les unités font partie du contrat.
 | | `beadMinSpeed` | 0,03 | m/s | perles |
 | | `evaporation` | 1e-5 | m/s | |
 | fusion | `mergeFactor` | 0,9 | — | |
+| | `mergeBlend` | 0,1 | s | transition d'absorption au rendu (live et clés du bake), raccourcie avec la vitesse de la survivante (instantanée à 5 cm/s), sans effet sur le solveur ; 0 = instantanée |
 | surplomb | `hangRadius` | 2,8 | mm | seuil de chute |
 | | `detachFraction` | 0,8 | — | |
 | | `edgeAngle` | 50 | degrés | arête vive |

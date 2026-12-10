@@ -1941,3 +1941,113 @@ D'autres passages ont donné 30–32 s contre 36–43 s pour Lee : l'écart rée
 - Enregistreur et carte d'humidité dans le module, pour ne plus traverser la frontière ni vider les caches.
 - Mode live : `WasmDropSim` n'expose pas encore ce que `DropSweatLive` utilise en plus (paramètres modifiés à chaud,
   exposition à la pluie recalculée par tranches) ; c'est le gain le plus visible en jeu web (1,5× par tick).
+
+## 2026-12-10 — Transition d'absorption des fusions (rendu) ; démo moins accélérée
+
+Remarque à l'origine : dans la démo, « la fusion des gouttes entre elles paraît un peu rapide ». Le solveur fond deux
+gouttes en un tick (PLAN §4.4) : l'absorbée disparaît d'une image à l'autre et la survivante saute à son nouveau
+rayon. Choix : ne toucher ni au solveur (ni au portage Rust, ni aux hachages), ni au format ; ralentir au rendu
+seulement, dans le live comme dans les clés du bake.
+
+### Ce qui a été fait
+
+- `packages/bake/src/mergeBlend.ts`, `MergeBlend` (branché sur `onMerge`) : une seule loi, partagée par le rendu live,
+  le bake et les tests.
+  - Fantôme : l'absorbée reste affichée, glisse en ligne droite de son point vers celui de la survivante à la fusion,
+    et son rayon décroît linéairement jusqu'à 0.
+  - Rampe : la survivante affiche son rayon simulé diminué d'un déficit `d·(1 − f)` ; `d` est l'écart entre son rayon
+    simulé après la fusion et son rayon affiché juste avant. Une fusion pendant une rampe repart du rayon affiché.
+  - Durée `n = round(mergeBlend × 120 × max(0, 1 − v / 5 cm/s))`, `v` étant la vitesse de la survivante après la
+    fusion : 12 ticks à l'arrêt, fusion instantanée (la règle d'avant) à partir de 5 cm/s.
+- Paramètre `mergeBlend` (0,1 s ; 0 = instantané) dans `params.ts` et PLAN §4.7 : rendu seul, absent du tableau
+  passé au module WebAssembly.
+- Live :
+  - `fillFromSim(sim, field, intensity, posed, blend)` dessine les fantômes entre les gouttes et les arcs ; leur
+    normale est interpolée comme celle de l'évaluateur entre deux clés.
+  - `DropSweatLive` installe toujours son écouteur, avec ou sans carte d'humidité, y compris après `reset()` ; la
+    transition est exposée par `mergeBlend`.
+  - Studio : `createLiveSim` et `fillFromSim`.
+- Bake (`loop.ts`) :
+  - les rayons échantillonnés sont les rayons affichés (`blend.displayRadius`) ;
+  - une absorbée du fichier reçoit une clé à l'instant `m` de la fusion, puis une clé finale à `m + n` au point de la
+    survivante, de rayon 0, avec un étirement de 1,6 ; sa piste se ferme à `t1 = m + n + 1` ;
+  - `BakeSim.birth` sert à écarter les absorbées nées pendant le pas, qui n'ont jamais été affichées.
+- `docs/FORMAT.md` : section « Transition d'absorption » ; les tolérances portent désormais sur le rayon affiché.
+- Démo (`examples/minimal/src/demo.ts`) : la croissance passe d'environ ×4 à environ ×2 des presets (sueur 7e-10,
+  condensation 6e-10, visqueux 1e-9 m³/s) ; les premières coulées arrivent en une quinzaine de secondes.
+- Outillage :
+  - `window.__live` du Studio (solveur courant, ticks à la demande, caméra dans le repère du support) ;
+  - `tools/shots/merge-shots.mjs` cherche une fusion lente et la capture tick par tick, de m − 1 à m + 13.
+
+### Écarts et décisions en cours de route
+
+1. **Rampe linéaire du rayon affiché vers le rayon vrai, abandonnée.** Le test live/fichier a montré une goutte
+   (n° 14219 de la scène de référence) qui absorbe une voisine puis lâche un arc au tick suivant. Son rayon simulé
+   tombe de 2,65 à 1,7 mm, mais la rampe l'affichait encore à 2,65 mm pendant 100 ms : le volume parti dans l'arc
+   était montré deux fois. Le déficit retranché au rayon simulé suit tout de suite une perte de volume.
+2. **Fantôme qui poursuit la survivante, abandonné.** Le fichier ne peut pas représenter une cible qui bouge entre
+   deux clés : il visait la position finale de la survivante, le live sa position courante, d'où jusqu'à 13 mm
+   d'écart. La cible est donc fixée au point de la survivante à la fusion : deux clés la représentent exactement, et
+   le live s'accorde à 0,3 µm.
+3. **Transition réservée aux survivantes immobiles, abandonnée.** La première capture (`merge-shots`, sueur sur le
+   plan) montrait une goutte rapide passant sur une goutte immobile : le fantôme remontait vers le point de fusion
+   pendant que la goutte descendait. La transition a d'abord été réservée aux survivantes qui ne glissent pas, mais
+   un comptage sur une minute l'a rendue presque inutile :
+
+   | Sphère de 8 cm | Glissante + immobile | Immobile + immobile |
+   |---|---|---|
+   | sueur | 20 498 | 405 |
+   | condensation | 22 555 | 816 |
+
+   Sur la sphère, environ 90 % des fusions sont une goutte en glisse qui en ramasse une immobile, contre 2 à 4 % de
+   coalescences de gouttes immobiles. Une goutte rapide recouvre l'autre en un ou deux ticks : l'absorption
+   instantanée ne s'y voit pas. Ce qui se voit, c'est une goutte lente qui touche une voisine, d'où la durée
+   décroissante avec la vitesse.
+4. **Le format veut `t1` après la dernière clé.** La clé finale (rayon 0) est donc à `m + n` et `t1 = m + n + 1` :
+   un instant de rayon nul, invisible, compte en plus dans les instances.
+5. **Défaut ancien de la boucle approchée, révélé.** Une piste plus longue que T est recoupée à l'instant `w`, et sa
+   première clé reprenait le point de la clé active, sans interpolation. Pour une goutte en mouvement, cela la
+   décalait de sa vraie position au premier instant de la fenêtre : jusqu'à 4,6 mm, pendant le fondu d'entrée, donc
+   presque invisible. Les pistes allongées par les fantômes ont déplacé `w` et le test l'a vu. Quand `w` tombe entre
+   deux clés de points différents, la fenêtre commence maintenant à la clé suivante : elle dure T ou quelques ticks
+   de moins (`FORMAT.md`, test ajusté à `> L − 16`).
+6. `pose.test` mesurait l'étendue latérale des pistes « en glisse » sur toutes les pistes à au moins deux clés. Une
+   goutte immobile absorbée en a maintenant deux (point de fusion, puis cible) : la mesure ne compte plus que les
+   clés en glisse, comme le dit son commentaire.
+
+### Vérification
+
+- Tests : 74 verts (73 auparavant, plus `live.test` : solveur identique au bit près avec et sans transition,
+  instances = gouttes + fantômes + arcs, rayon affiché ≤ rayon simulé). Typecheck propre.
+- `evaluator.test`, live contre fichier, transition comprise :
+
+  | Comparaison | Résultat |
+  |---|---|
+  | gouttes | 730 117 instants ; écart de position 0,1 mm, de rayon 1,99 % |
+  | fantômes | 8 612 instants ; rayon exact, position à 0,3 µm |
+  | manquants, doublons | 0 |
+
+- `loop.test` : pistes visibles = gouttes vivantes + fantômes, à chaque instant d'un tour.
+- Hachages de référence du solveur inchangés (`fdcd11f0`, `777ca1c0`, `5496644b`, `f3266fff`, `7c8bd365`). Fichiers
+  de référence régénérés (`pnpm golden`) : `sphere-sweat.dsweat` passe de 1 762 692 à 1 819 620 octets (+3,2 %) ;
+  parité WebAssembly toujours identique à l'octet.
+- Unreal (`build.ps1 -Test`) : 15 tests verts, dont `Evaluator.Parity` et `Format.ReadGolden` sur les nouveaux
+  fichiers.
+- Bakes en ligne de commande (boucle de 20 s, 2048²), mêmes pistes et arcs qu'avant, clés en plus, sha256 nouveaux :
+
+  | Tête | Clés | sha256 | Durée |
+  |---|---|---|---|
+  | Lee | 103 778 → 106 827 (+2,9 %) | `2e03c76c…` (identique avec `--engine ts`) | 29,9 s |
+  | Vitruve | 160 198 → 163 559 (+2,1 %) | `a78df38f…` | 34,8 s |
+  | houdon | 442 361 → 448 512 (+1,4 %) | `e65c547e…` | 70,2 s |
+
+  Les durées ont été prises pendant que les tests tournaient : machine chargée, à comparer avec prudence. Houdon
+  reste au-dessus du budget §11 de 60 s, comme avant.
+- Captures (`tools/shots/out/s47`) :
+  - `merge-strip.png` : deux gouttes pendantes au bord du plan ; l'absorbée rétrécit en glissant vers la survivante,
+    qui gonfle en 11 ticks, sans escamotage ;
+  - `merge-strip-condensation.png` : la survivante se met à glisser à 1,7 cm/s, la transition dure 8 ticks et
+    l'absorbée disparaît dans la goutte qui part ;
+  - `demo-grid.png` : la démo publiée (canette, sphère, nœud, lecteur).
+- Démo republiée (https://claude.ai/artifact/AxbyT1o3aJXhscDkP1NnoL), avec un bake d'orage régénéré pour le
+  lecteur.

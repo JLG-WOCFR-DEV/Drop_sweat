@@ -84,6 +84,13 @@ export interface DropParams {
   keyRate: number;
   /** bake : nombre maximal de périodes simulées pour chercher une boucle exacte */
   maxPeriods: number;
+  /**
+   * s : durée de la transition d'absorption au rendu (live et clés du bake) quand la survivante est immobile,
+   * raccourcie avec sa vitesse (instantanée à 5 cm/s) : la goutte absorbée glisse vers la survivante en rétrécissant,
+   * le rayon de la survivante monte en rampe (voir packages/bake/src/mergeBlend.ts). Sans effet sur le solveur.
+   * 0 = instantané.
+   */
+  mergeBlend: number;
 }
 
 export const DEFAULT_PARAMS: DropParams = {
@@ -134,6 +141,7 @@ export const DEFAULT_PARAMS: DropParams = {
   loopDuration: 20,
   keyRate: 2,
   maxPeriods: 8,
+  mergeBlend: 0.1,
 };
 
 export function withDefaults(p: Partial<DropParams> = {}): DropParams {

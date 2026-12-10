@@ -17,8 +17,8 @@
  * ```
  */
 import { Vector3, Quaternion, Matrix4, AttachedBindMode, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
-import { DropSim, buildProxy, computeExposureRange, hash32, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy } from '@drop-sweat/core';
-import { WetMapRasterizer, metersPerUVOf } from '@drop-sweat/bake';
+import { DropSim, buildProxy, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy } from '@drop-sweat/core';
+import { WetMapRasterizer, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH } from '@drop-sweat/bake';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
 import { hostPxPerMm, nextLod, lodDefaults, type DropSweatLodOptions, type DropSweatPlayerOptions } from './DropSweatPlayer.ts';
@@ -83,13 +83,52 @@ export class PosedProxy {
   }
 }
 
-const P_ = [0, 0, 0], A_ = [0, 0, 0], D_ = [0, 0, 0];
+/** normale unitaire interpolée au point (t, u, v) à partir des normales de sommet `N` */
+function normalAt(px: Proxy, N: ArrayLike<number>, t: number, u: number, v: number, out: number[]): void {
+  const w = 1 - u - v, a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
+  const x = w * N[a] + u * N[b] + v * N[c], y = w * N[a + 1] + u * N[b + 1] + v * N[c + 1], z = w * N[a + 2] + u * N[b + 2] + v * N[c + 2];
+  const l = Math.hypot(x, y, z) || 1;
+  out[0] = x / l; out[1] = y / l; out[2] = z / l;
+}
+
+const P_ = [0, 0, 0], A_ = [0, 0, 0], D_ = [0, 0, 0], Q_ = [0, 0, 0];
+
+/**
+ * Gouttes absorbées en transition (`MergeBlend` de @drop-sweat/bake, mêmes lois que les clés du bake) : de leur point
+ * de fusion vers la survivante, rayon décroissant jusqu'à zéro, normale interpolée entre les deux points.
+ */
+function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number, intensity: number, posed: PosedProxy | null, N: ArrayLike<number>): number {
+  const px = sim.px, max = field.maxInstances;
+  for (const g of blend.ghosts) {
+    const f = Math.max(0, blend.progress(g));
+    const r = g.r * (1 - f);
+    if (g.rank >= intensity || r <= 0 || n >= max) continue;
+    baryPos(px, g.tri, g.u, g.v, P_); baryPos(px, g.tt, g.tu, g.tv, Q_);
+    if (posed) {
+      posed.offset(g.tri, g.u, g.v, D_); P_[0] += D_[0]; P_[1] += D_[1]; P_[2] += D_[2];
+      posed.offset(g.tt, g.tu, g.tv, D_); Q_[0] += D_[0]; Q_[1] += D_[1]; Q_[2] += D_[2];
+    }
+    normalAt(px, N, g.tri, g.u, g.v, A_); normalAt(px, N, g.tt, g.tu, g.tv, D_);
+    let nx = A_[0] + (D_[0] - A_[0]) * f, ny = A_[1] + (D_[1] - A_[1]) * f, nz = A_[2] + (D_[2] - A_[2]) * f;
+    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    let dx = Q_[0] - P_[0], dy = Q_[1] - P_[1], dz = Q_[2] - P_[2];
+    const dn = dx * nx + dy * ny + dz * nz; dx -= dn * nx; dy -= dn * ny; dz -= dn * nz;
+    if (Math.hypot(dx, dy, dz) < 1e-9) { dx = 0; dy = -1; dz = 0; }
+    const fade = Math.min(1, (intensity - g.rank) / 0.05);
+    const str = g.str + (MERGE_GHOST_STRETCH - g.str) * f;
+    field.set(n++, P_[0] + (Q_[0] - P_[0]) * f, P_[1] + (Q_[1] - P_[1]) * f, P_[2] + (Q_[2] - P_[2]) * f, r, nx, ny, nz, str, dx, dy, dz, g.pend, fade, 0, (hash32(g.id) & 0xffff) / 65535, g.run ? Math.min(0.45, 0.24 * (str - 1)) : 0);
+  }
+  return n;
+}
+
 /**
  * Remplit le `DropField` à partir de l'état du solveur (sur la pose courante si `posed`) : gouttes de rang inférieur
- * à `intensity`, puis arcs en vol. Renvoie le nombre d'instances.
+ * à `intensity`, puis gouttes absorbées en transition (`blend`, branché sur `onMerge` du solveur), puis arcs en vol.
+ * Renvoie le nombre d'instances.
  */
-export function fillFromSim(sim: DropSim, field: DropField, intensity: number, posed: PosedProxy | null = null): number {
+export function fillFromSim(sim: DropSim, field: DropField, intensity: number, posed: PosedProxy | null = null, blend: MergeBlend | null = null): number {
   const px = sim.px, N = posed ? posed.vn : sim.vertexNormal;
+  blend?.update();
   let n = 0;
   const max = field.maxInstances;
   for (let i = 0; i < sim.used && n < max; i++) {
@@ -114,10 +153,11 @@ export function fillFromSim(sim: DropSim, field: DropField, intensity: number, p
       if (Math.hypot(dx, dy, dz) < 1e-6) { dx = 0; dy = -1; dz = 0; }
     }
     const running = sim.state[i] === RUNNING;
-    const a = sim.radiusOf(sim.vol[i]);
+    const a = blend ? blend.displayRadius(i) : sim.radiusOf(sim.vol[i]);
     const seed = (hash32(sim.id[i]) & 0xffff) / 65535;
     field.set(n++, P_[0], P_[1], P_[2], a, nx, ny, nz, running ? 1 + Math.min(2.2, sp / 0.08) : 1, dx, dy, dz, sim.pend[i], fade, 0, seed, running ? Math.min(0.45, sp * 3) : 0);
   }
+  if (blend) n = fillGhosts(sim, blend, field, n, intensity, posed, N);
   for (let k = 0; k < sim.arcUsed && n < max; k++) {
     if (!sim.arcAlive[k]) continue;
     const rank = sim.arcRank[k];
@@ -220,6 +260,9 @@ export class DropSweatLive {
 
   private acc = 0;
   private sinceUpload = 0;
+  /** transition d'absorption des fusions (rendu seul ; remplacée avec le solveur par `reset()`) */
+  get mergeBlend(): MergeBlend { return this.blend; }
+  private blend!: MergeBlend;
   private lod = 0;
   private readonly opts: DropSweatLiveOptions;
   private readonly lodOpts: ReturnType<typeof lodDefaults>;
@@ -284,7 +327,6 @@ export class DropSweatLive {
       const res = opts.wetRes ?? 512;
       const raster = new WetMapRasterizer(this.proxy, res, res, 0.002);
       this.raster = raster;
-      this.sim.listener = { onDeposit: (x, y, z, r, tick) => raster.deposit(x, y, z, r, tick * DT) };
       const { source, texture } = wetSourceFromFloat(raster.data, res, res);
       this.wetTexture = texture;
       const mpu = opts.metersPerUV ?? metersPerUVOf(pos, indices, uvs);
@@ -295,6 +337,13 @@ export class DropSweatLive {
       if (opts.wetness !== false) warn(`DropSweatLive : pas d'UV dans le canal ${ch} (${ch ? 'uv1' : 'uv'}) : humidité du support désactivée`);
       this.wet = null; this.raster = null; this.ownsWet = false;
     }
+    this.listen();
+  }
+
+  /** écouteur du solveur courant : transition des fusions et dépôts d'humidité */
+  private listen(): void {
+    const sim = this._sim, r = this.raster, blend = (this.blend = new MergeBlend(sim, sim.p.mergeBlend));
+    sim.listener = blend.listener(r ? { onDeposit: (x, y, z, rr, tick) => r.deposit(x, y, z, rr, tick * DT) } : {});
   }
 
   /** Direction de la lumière principale (repère monde) pour la fausse caustique des gouttes. */
@@ -360,7 +409,7 @@ export class DropSweatLive {
     st.stepMs = t2 - t1;
 
     // gouttes
-    st.instances = fillFromSim(this.sim, this.field, intensity, this.posed);
+    st.instances = fillFromSim(this.sim, this.field, intensity, this.posed, this.blend);
     st.alive = this.sim.alive; st.arcs = this.sim.arcCount;
 
     // humidité
@@ -464,8 +513,8 @@ export class DropSweatLive {
   reset(): void {
     const g = this._sim.gravity;
     this._sim = new DropSim(this.proxy, { ...this._sim.p, gravity: [g[0], g[1], g[2]] });
-    const r = this.raster;
-    if (r) { r.clear(); this._sim.listener = { onDeposit: (x, y, z, rr, tick) => r.deposit(x, y, z, rr, tick * DT) }; }
+    this.raster?.clear();
+    this.listen();
     this.acc = 0;
     this.rainJob = null;
     this.lastPos = null; this.vel.set(0, 0, 0); this.accel.set(0, 0, 0);

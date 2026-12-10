@@ -153,14 +153,16 @@ describe('supports animés', () => {
       const T = r.file.tracks;
       for (let i = 0; i < T.count; i++) {
         const k0 = T.keyStart[i], k1 = k0 + T.keyCount[i];
-        if (k1 - k0 < 2) continue;
-        let lo = Infinity, hi = -Infinity;
+        let lo = Infinity, hi = -Infinity, nr = 0;
         for (let k = k0; k < k1; k++) {
+          if (K.state[k] !== RUNNING) continue; // clés en glisse seulement (pas le fantôme d'une goutte immobile absorbée)
+          nr++;
           const t = K.tri[k], u = K.u[k] / 65535, v = K.v[k] / 65535, w = 1 - u - v;
           const ia = px.tri[t * 3] * 3, ib = px.tri[t * 3 + 1] * 3, ic = px.tri[t * 3 + 2] * 3;
           const x = w * px.pos[ia] + u * px.pos[ib] + v * px.pos[ic];
           lo = Math.min(lo, x); hi = Math.max(hi, x);
         }
+        if (nr < 2) continue;
         s += hi - lo; n++;
       }
       return s / Math.max(1, n);
