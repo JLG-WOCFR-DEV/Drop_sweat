@@ -96,6 +96,8 @@ let bakeStart = 0;
 let evalMs = 0;
 let ts: TestScene = state.scene === 'glb' ? buildScene('sphere') : buildScene(state.scene, { tilt: state.tilt });
 let painter: MaskPainter | null = null;
+/** instant (s simulées) où la buée a été effacée pour se reformer ; null = buée établie */
+let fogStart: number | null = null;
 /** scène glb chargée, contenu d'un fichier glissé-déposé (remplace l'url) */
 let glb: GlbScene | null = null;
 let dropped: { name: string; data: ArrayBuffer } | null = null;
@@ -105,7 +107,7 @@ let poseSrc: SkinPose | null = null;
 let posed: PosedProxy | null = null;
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
 /** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
-const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0, leafRain: 0, dew: 0.5 };
+const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0, leafRain: 0, dew: 0.35 };
 
 function objectGravity(): [number, number, number] {
   // repère du support : rotation monde de l'hôte (nœuds du glb compris)
@@ -177,6 +179,8 @@ function rebuildSim() {
   wet.uniforms.metersPerUV.value = ts.metersPerUV;
   wet.uniforms.microDensity.value = qn('micro', MICRO[state.preset] ?? 0);
   wet.uniforms.debugView.value = qn('wetdebug', 0);
+  wet.uniforms.condensation.value = qn('cond', 1);
+  wet.uniforms.regrowTime.value = qn('regrow', 6);
   field!.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
   field!.material.dropUniforms.caustic.value = qn('caustic', 0.8);
 }
@@ -312,6 +316,10 @@ if (!shot) {
   fA.addBinding(wet!.uniforms.filmHeight, 'value', { min: 0, max: 5, label: 'relief film' });
   fA.addBinding(wet!.uniforms.microDensity, 'value', { min: 0, max: 1, label: 'micro-condensation' });
   fA.addBinding(wet!.uniforms.regrowTime, 'value', { min: 0.5, max: 30, label: 'repousse (s)' });
+  fA.addBinding(wet!.uniforms.condensation, 'value', { min: 0, max: 1, label: 'buée' });
+  fA.addBinding(wet!.uniforms.fogScale, 'value', { min: 0.3, max: 3, label: 'taille buée' });
+  fA.addBinding(wet!.uniforms.fogVeil, 'value', { min: 0, max: 2, label: 'voile' });
+  fA.addButton({ title: 'Rembuer' }).on('click', () => { fogStart = live ? live.sim.tick * DT : 0; });
   fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
   fA.addBinding(field!.material.dropUniforms.capillaryLength, 'value', { min: 0.0005, max: 0.01, step: 0.0001, label: 'long. capillaire (m)' });
   fA.addBinding(field!.material.dropUniforms.sag, 'value', { min: 0, max: 3, label: 'affaissement' });
@@ -579,6 +587,8 @@ renderer.setAnimationLoop(() => {
       wet.uniforms.microMask.value = 1;
       wet.uniforms.wetOverride.value = -1;
     }
+    // âge de la buée : ?fogage=s fixe (captures), sinon temps écoulé depuis « rembuer »
+    wet.uniforms.fogAge.value = Q.has('fogage') ? qn('fogage', 1e6) : fogStart === null ? 1e6 : sim.tick * DT - fogStart;
     const now = performance.now();
     if (live.raster.dirty && (now - lastUpload > 50 || shot)) {
       live.raster.applyDilation();

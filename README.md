@@ -155,6 +155,11 @@ renderer.setAnimationLoop(() => {
   les petites restent des calottes sphériques ; les gouttes rapides se resserrent en coin à l'arrière. La gravité
   vient de la matrice monde du champ de gouttes (`dropUniforms.gravity`, en unités de g) ; en live, l'inertie s'y
   ajoute. `node tools/shots/size-ladder.mjs` capture l'échelle des tailles (`apps/studio/ladder.html`).
+- Buée (condensation, PLAN §13.3) dans le matériau du support : gouttelettes sur trois échelles (0,25, 0,6 et 1,4 mm)
+  qui grossissent avec l'âge de la buée, voile laiteux entre elles quand la buée est dense (`microDensity` > 0,3), traînées
+  balayées nettes qui se rembuent en `regrowTime`. Le jeu pilote `wet.uniforms.condensation` (0 à 1) et `fogAge`
+  (secondes depuis l'apparition de la buée) ; `fogScale` et `fogVeil` règlent la taille et le voile. Au-delà de
+  quelques mètres, les gouttelettes fondent dans le voile.
 - Coût mesuré (`pnpm bench:live`, 60 images/s, 2 ticks par image) :
   - canette de l'exemple (1 024 triangles, 1 130 gouttes) : 1,9 ms par image ;
   - tête de 17 700 triangles avec 3 600 gouttes : 4,0 ms (1,7 ms par tick) depuis l'optimisation de la fusion

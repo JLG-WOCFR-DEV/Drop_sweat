@@ -2152,3 +2152,53 @@ de référence et portage Rust inchangés.
   - `leafRain_under` : dessous pâle et veiné, gouttes qui ont contourné le bord ;
   - `dew_close` et `dew_top` : rosée dense sur les faces exposées, goutte pendue à une pointe.
 - Coût en live : pluie 0,19 ms par tick (1 150 gouttes), rosée 0,53 ms par tick (4 760 gouttes).
+
+## 2026-12-10 — Jalon 5.3 : condensation (buée)
+
+### Ce qui a été fait
+
+La micro-condensation du jalon 1.9 (une gouttelette par cellule de 1 mm) est remplacée par une buée de figures de
+souffle, toujours dans le matériau du support (`wetness.ts`), sans changer le solveur ni le fichier :
+
+- **Gouttelettes sur trois octaves** de cellules hachées en espace UV : 1,4, 0,6 et 0,25 mm (× `fogScale`).
+  - Une gouttelette au plus par cellule ; rayon tiré, multiplié par une croissance en √ de l'âge.
+  - Les octaves plus grosses n'apparaissent qu'après un temps plus long, comme les fusions : les petites dès 0, les
+    moyennes à 0,2 `T`, les grosses à 0,55 `T`.
+  - Une gouttelette chasse les plus petites dans 1,3 fois son rayon : c'est la zone sèche autour des grosses.
+- **Voile** entre les gouttelettes (gouttelettes sous le pixel) :
+  - albédo éclairci, rugosité 0,55, vernis éteint ;
+  - il se forme en 0,15 `T` après le passage d'une goutte ;
+  - il n'existe que pour une buée dense (`microDensity` > 0,2 → 0,5) : la sueur, clairsemée, n'en a pas.
+- **Âge de la buée** = min(`fogAge`, temps depuis le dernier passage). L'ancienneté des quatre texels est bornée à
+  4 `T` puis interpolée : les bords des traînées sont lisses (l'ancien minimum des quatre texels faisait des marches).
+  Une goutte qui coule laisse une traînée nette, qui se rembue d'abord en voile, puis en gouttelettes qui
+  regrossissent.
+- **Niveau de détail** : une octave dont la cellule fait moins de 3 à 8 pixels fond dans le voile (dérivées d'écran).
+  `microMask` (niveau 1 du lecteur et du live) retire les gouttelettes et garde le voile : de loin, une canette
+  embuée reste embuée.
+- Uniformes pilotables par le jeu :
+  - `condensation` (0 à 1), `fogAge` ;
+  - `fogScale`, `fogVeil` pour l'aspect.
+- Studio : curseurs « buée », « taille buée », « voile », bouton « Rembuer » ; paramètres d'URL `cond`, `regrow` et
+  `fogage` (captures).
+
+### Écarts et constats
+
+1. **Grille de points.** La plus petite octave, avec une cellule pleine à chaque fois, dessinait une grille régulière
+   de points (trame d'imprimerie). Sa densité passe à 0,8 et le seuil de niveau de détail est plus strict.
+2. **Rosée sur feuille sombre.** Avec un voile plein, la feuille paraissait givrée. Le preset `dew` passe à une buée de
+   0,35, et le voile éclaircit moins l'albédo (0,32).
+3. **Marches des traînées.** Elles restent visibles en très gros plan, à la résolution de la carte d'humidité (0,3 mm
+   par texel sur le plan) : c'est l'humidité elle-même, pas la buée.
+4. **Unreal.** Le plugin garde l'ancienne micro-condensation jusqu'au jalon 5.6.
+
+### Vérification
+
+- Tests : 81 verts. Typecheck propre.
+- Captures (`tools/shots/out/s53`), regardées :
+  - `can_condensation_close` et `can_condensation_front` : canette embuée, gouttelettes de tailles variées, coulures
+    nettes ; de loin, buée blanche piquée de grosses gouttelettes sombres ;
+  - `can_fog_onset_1s` et `can_fog_onset_3s` : voile d'abord, gouttelettes ensuite ;
+  - `plane_condensation_close` : traînées récentes nettes, anciennes à moitié rembuées ;
+  - `plant_dew_close` : rosée argentée entre les perles ;
+  - `sphere_sweat_close` : sueur sans voile, inchangée.

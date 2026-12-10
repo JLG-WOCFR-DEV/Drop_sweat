@@ -4,7 +4,7 @@ import * as TSLTyped from 'three/tsl';
 // on les désactive ici, les shaders sont vérifiés par les captures.
 const TSL: any = TSLTyped;
 const {
-  Fn, uniform, float, vec2, vec3, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
+  Fn, uniform, float, vec2, vec3, vec4, pow, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
   materialColor, materialRoughness, materialClearcoat, materialClearcoatRoughness, normalView, positionView, faceDirection, hash, smoothstep, length, step,
 } = TSL;
 
@@ -48,12 +48,16 @@ export interface WetnessOptions {
   dryTime?: number;
   /** mètres par unité d'UV (métadonnées de l'atlas) : convertit les tailles physiques en UV */
   metersPerUV?: number;
-  /** micro-condensation procédurale : part des cellules de 1 mm occupées (0 = désactivée) */
+  /** buée : part des cellules occupées par une gouttelette (0 = aucune ; au-delà de 0,3, voile entre les gouttelettes) */
   microDensity?: number;
-  /** rayon des micro-gouttes, mm (min, max) */
-  microRadius?: [number, number];
   /** temps de repousse après le passage d'une goutte, s */
   regrowTime?: number;
+  /** quantité de buée (0..1), multiplie `microDensity` */
+  condensation?: number;
+  /** échelle des gouttelettes de buée */
+  fogScale?: number;
+  /** force du voile */
+  fogVeil?: number;
 }
 
 /**
@@ -90,11 +94,18 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     filmHeight: uniform(opts.filmHeight ?? 1),
     metersPerUV: uniform(opts.metersPerUV ?? 1),
     microDensity: uniform(opts.microDensity ?? 0),
-    microRMin: uniform((opts.microRadius?.[0] ?? 0.1) * 1e-3),
-    microRMax: uniform((opts.microRadius?.[1] ?? 0.4) * 1e-3),
-    /** masque global de la micro-condensation (0..1) */
+    /** niveau de détail : 0 retire les gouttelettes de buée (le voile reste) */
     microMask: uniform(1),
+    /** temps de formation de la buée (gouttelettes à pleine taille), s */
     regrowTime: uniform(opts.regrowTime ?? 6),
+    /** quantité de buée 0..1, pilotable par le jeu (canette sortie du frigo : 0 → 1) */
+    condensation: uniform(opts.condensation ?? 1),
+    /** âge de la buée sur tout le support, s (remettre à 0 à son apparition ; grand = établie) */
+    fogAge: uniform(1e6),
+    /** échelle des gouttelettes de buée (1 = 0,25 / 0,6 / 1,4 mm) */
+    fogScale: uniform(opts.fogScale ?? 1),
+    /** force du voile entre les gouttelettes */
+    fogVeil: uniform(opts.fogVeil ?? 1),
     /** diagnostic : 1 = affiche (humidité, hauteur du film, couverture micro) en RVB à la place du rendu */
     debugView: uniform(0),
     /** humidité constante (≥ 0) à la place de la carte, sans relief : niveau de détail lointain. −1 = carte */
@@ -134,7 +145,10 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     // hauteur est constante par texel et le reflet du relief apparaît en blocs.
     const g = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10));
     const wh = mix(mix(a.x, b.x, g.x), mix(c.x, d.x, g.x), g.y);
-    const since = min(min(a.y, b.y), min(c.y, d.y));
+    // ancienneté : bornée à quelques temps de repousse puis interpolée (bords de traînée lisses pour la buée) ;
+    // au-delà de la borne, la buée est de toute façon établie
+    const cap = u.regrowTime.mul(4);
+    const since = mix(mix(min(a.y, cap), min(b.y, cap), g.x), mix(min(c.y, cap), min(d.y, cap), g.x), g.y);
     const k = u.intensity.mul(float(1).sub(u.dryness));
     const ov = u.wetOverride.greaterThanEqual(0);
     return vec3(ov.select(u.wetOverride, w).mul(k), since, ov.select(float(0), wh).mul(k));
@@ -153,29 +167,59 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   mat.clearcoatNode = max(baseCoat, wet.mul(0.4));
   mat.clearcoatRoughnessNode = mix(baseCoatRough, float(0.05), wet);
 
-  // micro-condensation (PLAN §5.3.4) : une goutte au plus par cellule de 1 mm, cellules hachées en espace UV.
-  // Rayon 0,1 à 0,4 mm ; présence = intensité × masque × saturate(sinceWet / regrowTime) : une goutte qui
-  // passe les efface, elles repoussent ensuite. Renvoie (hauteur en mètres, couverture 0..1).
-  const MICRO_CELL = 1e-3;
+  // Condensation (PLAN §13.3, remplace la micro-condensation du §5.3.4) : buée de figures de souffle en trois octaves de
+  // cellules hachées en espace UV (0,25, 0,6 et 1,4 mm × fogScale), une gouttelette au plus par cellule. Âge de la buée
+  // = min(fogAge, temps depuis le dernier passage) : une goutte qui passe balaie la buée, qui se reforme d'abord en voile
+  // puis en gouttelettes qui grossissent (∝ √ de l'âge, puis les octaves plus grosses apparaissent, comme les fusions),
+  // sur `regrowTime`. Les grosses gouttelettes chassent les petites autour d'elles (zone sèche). Sous ~2 pixels par
+  // cellule, l'octave fond dans le voile (niveau de détail). Renvoie (hauteur en m, couverture, bord, voile).
+  const OCT = [
+    { cell: 1.4e-3, dens: 0.45, r: 0.34, t0: 0.55, t1: 1.0, salt: 31.7 },
+    { cell: 0.6e-3, dens: 0.75, r: 0.36, t0: 0.2, t1: 0.75, salt: 17.3 },
+    { cell: 0.25e-3, dens: 0.8, r: 0.38, t0: 0.0, t1: 0.4, salt: 5.1 },
+  ];
   const micro = Fn(() => {
-    const q = uvNode.mul(u.metersPerUV.div(MICRO_CELL)); // en cellules de 1 mm
-    const cell = floor(q);
-    const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)));
-    const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(7.0));
-    const h2 = hash(cell.x.mul(13.7).add(cell.y.mul(171.3)).add(3.3));
-    const h3 = hash(cell.x.mul(53.9).add(cell.y.mul(29.1)).add(11.0));
-    const rM = mix(u.microRMin, u.microRMax, h2.mul(h2)); // plus de petites que de grosses
-    const rC = rM.div(MICRO_CELL); // rayon en cellules (≤ 0,4)
-    const center = vec2(h0, h1).mul(float(1).sub(rC.mul(2))).add(rC);
-    const d = length(fract(q).sub(center)).div(rC);
-    const present = step(h3, u.microDensity)
-      .mul(saturate(ws.y.div(u.regrowTime))).mul(u.intensity).mul(float(1).sub(u.dryness)).mul(u.microMask).mul(maskTex.r);
-    const dome = saturate(float(1).sub(d.mul(d))).mul(present);
-    // calotte d'angle de contact ~60° : hauteur au centre ≈ 0,58 r
-    return vec2(dome.mul(rM).mul(0.58), smoothstep(0, 0.15, dome));
+    const age = min(u.fogAge, ws.y);
+    const T = u.regrowTime.max(1e-3);
+    const pres = u.condensation.mul(u.intensity).mul(float(1).sub(u.dryness)).mul(maskTex.r).toVar();
+    const height = float(0).toVar(), cover = float(0).toVar(), rim = float(0).toVar(), unresolved = float(0).toVar();
+    const free = float(1).toVar(); // part non chassée par une gouttelette plus grosse
+    for (const o of OCT) {
+      const q = uvNode.mul(u.metersPerUV.div(u.fogScale.mul(o.cell)));
+      const cell = floor(q);
+      const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)).add(o.salt));
+      const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(o.salt + 7.0));
+      const h2 = hash(cell.x.mul(13.7).add(cell.y.mul(171.3)).add(o.salt + 3.3));
+      const h3 = hash(cell.x.mul(53.9).add(cell.y.mul(29.1)).add(o.salt + 11.0));
+      const present = step(h3, u.microDensity.mul(o.dens)).mul(pres).mul(free);
+      const g = pow(saturate(age.sub(T.mul(o.t0)).div(T.mul(o.t1 - o.t0))), 0.5);
+      const rC = mix(float(o.r * 0.45), float(o.r), h2).mul(g); // rayon en cellules
+      const center = vec2(h0, h1).mul(1 - 2 * o.r).add(o.r);
+      const d = length(fract(q).sub(center)).div(rC.max(1e-4));
+      // cellules par pixel : sous ~2 pixels par cellule, la gouttelette n'est plus résolue
+      const fw = max(length(vec2(q.x.dFdx(), q.y.dFdx())), length(vec2(q.x.dFdy(), q.y.dFdy())));
+      const vis = float(1).sub(smoothstep(0.12, 0.3, fw)).mul(u.microMask);
+      const inside = step(d, 1).mul(step(1e-4, rC)).mul(present);
+      const dome = saturate(float(1).sub(d.mul(d))).mul(present).mul(vis);
+      // calotte d'angle de contact ~70° : hauteur ≈ 0,7 r
+      height.assign(max(height, dome.mul(rC).mul(u.fogScale.mul(o.cell)).mul(0.7)));
+      cover.assign(max(cover, inside.mul(vis)));
+      rim.assign(max(rim, inside.mul(vis).mul(smoothstep(0.5, 1.0, d))));
+      unresolved.assign(unresolved.add(present.mul(float(1).sub(vis)).mul(rC.mul(rC).mul(3.14))));
+      // zone sèche autour de la gouttelette : les octaves plus petites n'y naissent pas
+      free.assign(free.mul(float(1).sub(present.mul(step(d, 1.3)).mul(step(1e-4, rC)))));
+    }
+    // voile : gouttelettes sous le pixel ; se forme en ~0,15 T après le passage d'une goutte
+    // (buée dense seulement : la sueur, clairsemée, n'a pas de voile)
+    const veil = pres.mul(smoothstep(0.2, 0.5, u.microDensity)).mul(saturate(age.div(T.mul(0.15)))).mul(float(0.55).add(unresolved.mul(0.6)).min(1)).mul(float(1).sub(cover)).mul(u.fogVeil);
+    return vec4(height, cover, rim, veil);
   });
   const mc = micro().toVar('dsMicro');
-  mat.roughnessNode = mix(mix(baseRough, u.wetRoughness, wet), float(0.03), mc.y);
+  const veil = mc.w;
+  mat.roughnessNode = mix(mix(mix(baseRough, u.wetRoughness, wet), float(0.55), veil), float(0.03), mc.y);
+  // voile : albédo éclairci (diffusion des gouttelettes), vernis éteint ; gouttelettes : bord sombre, cœur clair
+  mat.colorNode = mix(mat.colorNode as any, vec3(0.62, 0.64, 0.66), veil.mul(0.32)).mul(mix(float(1), mix(float(1.18), float(0.5), mc.z), mc.y));
+  mat.clearcoatNode = (mat.clearcoatNode as any).mul(float(1).sub(veil.mul(0.85)));
 
   const baseNormal = mat.normalNode;
   const height = wetH.mul(u.filmHeight).mul(0.002).add(mc.x);
@@ -192,7 +236,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   mat.normalNode = perturbed();
   const dbg = u.debugView.greaterThan(0.5);
   mat.colorNode = dbg.select(vec3(0), mat.colorNode as any);
-  mat.emissiveNode = dbg.select(vec3(wet, wetH, mc.y), (mat.emissiveNode as any) ?? vec3(0));
+  mat.emissiveNode = dbg.select(vec3(wet, mc.w, mc.y), (mat.emissiveNode as any) ?? vec3(0));
   mat.needsUpdate = true;
   void vec3; void step;
 

@@ -227,7 +227,7 @@ export interface DropSweatLiveOptions {
 }
 
 /** micro-condensation par défaut selon le preset (mêmes valeurs que le Studio) */
-const MICRO_DENSITY: Record<string, number> = { sweat: 0.12, condensation: 0.6, dew: 0.5 };
+const MICRO_DENSITY: Record<string, number> = { sweat: 0.12, condensation: 0.6, dew: 0.35 };
 
 const _q = new Quaternion(), _g = new Vector3(), _p = new Vector3(), _v = new Vector3(), _m = new Matrix4();
 

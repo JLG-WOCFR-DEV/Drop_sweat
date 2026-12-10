@@ -1,0 +1,9 @@
+[
+ { "name": "53_can_condensation_close", "query": "scene=can&preset=condensation&t=40&cam=close" },
+ { "name": "53_can_condensation_front", "query": "scene=can&preset=condensation&t=40&cam=front" },
+ { "name": "53_can_fog_onset_1s", "query": "scene=can&preset=condensation&t=40&cam=close&fogage=1" },
+ { "name": "53_can_fog_onset_3s", "query": "scene=can&preset=condensation&t=40&cam=close&fogage=3" },
+ { "name": "53_plane_condensation_close", "query": "scene=plane&preset=condensation&t=40&cam=close" },
+ { "name": "53_plant_dew_close", "query": "scene=plant&preset=dew&t=120&cam=close" },
+ { "name": "53_sphere_sweat_close", "query": "scene=sphere&preset=sweat&t=25&cam=close" }
+]
