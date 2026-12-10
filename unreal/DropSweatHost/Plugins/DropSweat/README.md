@@ -169,6 +169,18 @@ Pour la logique de jeu, `GetCurrentFrame()` et l'événement `OnEvaluated` donne
 du support, en cm. On y trouve les positions, les rayons et les impacts de l'image, par exemple pour jouer un son de
 goutte.
 
+**Évaluation en tâche de fond (support statique).** En jeu, quand la cible n'est pas un maillage skinné, une seconde
+fonction de tick du composant (`TG_PrePhysics`) lance dans une tâche l'évaluation de la trame, le gel et la
+préparation des instances. Le tick principal (`TG_PostUpdateWork`, inchangé) attend la tâche, diffuse `OnEvaluated`,
+écrit les ISM et règle les matériaux. Le fil de jeu ne paie que le lancement, l'attente et l'écriture ISM.
+
+- Une propriété changée par le jeu après `TG_PrePhysics` (`Intensity`, `Dryness`, `Frost`, `ForcedLod`…) compte à
+  l'image suivante.
+- `Seek` et `Refresh` concluent d'abord l'évaluation en cours.
+- `GetCurrentFrame()` appelé pendant l'évaluation attend la tâche.
+- Un support skinné reste évalué dans le tick principal, après sa pose.
+- `DropSweat.Async=0` remet tout dans le tick principal, comme avant.
+
 ### Mesurer
 
 - `stat DropSweat` en jeu donne quatre compteurs :
@@ -209,6 +221,7 @@ goutte.
   | `DropSweat.UploadGap` | 8 | Deux plages réécrites séparées d'au plus ce nombre d'emplacements propres sont fusionnées en un appel. |
   | `DropSweat.InstanceParallel` | 3 | 0 : un fil ; 1 : poses en parallèle pendant l'attribution des emplacements, écriture sur un fil ; 2 : attribution, puis poses et écriture en parallèle ; 3 : comme 1, écriture en parallèle. |
   | `DropSweat.EvalChunks` | −1 | Blocs de l'évaluation des pistes : −1 automatique (jusqu'à 4 par fil), 1 un seul fil. |
+  | `DropSweat.Async` | 1 | Évaluation en tâche de fond d'un support non skinné, en jeu (voir plus haut). 0 : tout dans le tick du composant. |
 - **Balayage des niveaux** : `build.ps1 -Shots -LodSweep -Scene character`. La caméra recule de 0,45 à 20 m puis
   revient. Le journal donne une ligne par palier (px/mm, niveau, gouttes, `WetOverride`, `MicroMask`), et une capture
   est prise à l'entrée de chaque niveau (`tools/shots/out/ue38/ue-char-lod*.png`).
@@ -266,11 +279,36 @@ Mesures du 11 décembre 2026, ISM, `-NoTrace`, 2 000 images par phase. L'ancien 
 Points à retenir :
 
 - Le composant statique coûte 24 % de moins qu'avec l'ancien chemin.
-- Le budget statique de 0,3 ms reste dépassé en moyenne, de 7 % (3 passages sur 8 sont dessous). La médiane est dans le budget.
+- Sur ce chemin synchrone, le budget statique de 0,3 ms reste dépassé en moyenne, de 7 % (3 passages sur 8 sont dessous). La médiane est dans le budget. L'évaluation en tâche de fond, plus bas, règle ce point.
 - La mise à jour du proxy ISM en fin d'image (`FISMCInstanceDataSceneProxy_Update`, hors du compteur du composant) passe de 110 à 47 µs par image sous trace.
 - Sur la surface statique, l'évaluation en jeu (0,15 à 0,19 ms) reste la plus grosse part. Elle est en parallèle, mais pas plus rapide que le test de performance sur un seul fil (0,165 ms, caches chauds).
 - Le personnage bouge : 600 gouttes environ sur 3 000 sont épargnées.
 - Les captures fixes sont identiques à celles faites avec `DropSweat.UploadTolerance=0` (écart moyen 0,04 sur 255).
+
+Évaluation en tâche de fond (11 décembre 2026, même poste, 2 000 images par phase, `-NoTrace`, 2 passages par ligne).
+Le composant compte le temps du fil de jeu : lancement, attente, écriture ISM et poussée Niagara. La tâche tourne hors
+du fil de jeu.
+
+| Scène | Gouttes | Composant (moyenne) | Médiane | Tâche de fond | Synchrone (`DropSweat.Async=0`) | Budget |
+| --- | --- | --- | --- | --- | --- | --- |
+| rebord | 822 | **0,024 à 0,025** | 0,020 à 0,022 | 0,16 à 0,17 | — | 0,3 |
+| statique, intensité 0,3 | 1 524 | **0,069 à 0,080** | 0,053 à 0,055 | 0,26 | 0,290 à 0,299 | 0,3 |
+| statique | 2 996 | 0,147 à 0,149 | 0,116 à 0,123 | 0,33 | — | — |
+| statique, intensité 0,3, Niagara | 1 526 | 0,170 à 0,172 | 0,145 à 0,146 | 0,18 | 0,309 à 0,338 | 0,3 |
+| personnage (synchrone) | 2 998 | 0,498 à 0,531 | 0,457 à 0,485 | — | — | 0,8 |
+
+- Le budget statique de 0,3 ms est tenu, avec une marge d'un facteur 4.
+- Sous trace, l'attente du fil de jeu est de 7 µs par image : la tâche est finie avant le tick principal.
+- Ce qui reste sur le fil de jeu :
+  - écriture ISM : 54 µs ;
+  - matériaux : 9 µs ;
+  - avec Niagara, poussée des paramètres : 0,155 ms.
+- Le fil de jeu entier, gouttes affichées moins gouttes cachées, passe d'environ 0,34 à 0,15 ms.
+- Les captures en tâche de fond et en synchrone sont identiques (plante, plante givrée, statique : écart moyen au
+  plus 0,2 sur 255, mêmes nombres de gouttes).
+- Le contrôle Niagara (gouttes et éclaboussures) ne trouve aucun écart.
+- Le GPU était partagé pendant ces mesures : les coûts GPU des gouttes vont de 0,10 à 0,81 ms selon le passage et ne
+  sont pas exploitables. Les mesures précédentes, plus calmes, donnaient 0,20 à 0,25 ms.
 
 ## Insérer `MF_DropSweat_Wetness` dans un matériau existant
 

@@ -1,6 +1,7 @@
 #include "DropSweatComponent.h"
 
 #include "Async/ParallelFor.h"
+#include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
 #include <limits>
@@ -29,6 +30,11 @@ DECLARE_CYCLE_STAT(TEXT("DropSweat Evaluate"), STAT_DropSweatEvaluate, STATGROUP
 DECLARE_CYCLE_STAT(TEXT("DropSweat Instances"), STAT_DropSweatInstances, STATGROUP_DropSweat);
 DECLARE_CYCLE_STAT(TEXT("DropSweat Materials"), STAT_DropSweatMaterials, STATGROUP_DropSweat);
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("DropSweat Drops"), STAT_DropSweatDrops, STATGROUP_DropSweat);
+
+// évaluation en tâche de fond d'un support non skinné, lancée en TG_PrePhysics et reprise en TG_PostUpdateWork
+static int32 GDropSweatAsync = 1;
+static FAutoConsoleVariableRef CVarDropSweatAsync(TEXT("DropSweat.Async"), GDropSweatAsync,
+	TEXT("1 : évaluation et préparation des instances d'un support non skinné en tâche de fond pendant l'image (jeu seulement) ; 0 : tout dans le tick du composant."));
 
 namespace
 {
@@ -77,6 +83,9 @@ UDropSweatComponent::UDropSweatComponent()
 	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.bStartWithTickEnabled = true;
 	PrimaryComponentTick.TickGroup = TG_PostUpdateWork;
+	KickTick.bCanEverTick = true;
+	KickTick.bStartWithTickEnabled = true;
+	KickTick.TickGroup = TG_PrePhysics;
 	bTickInEditor = true;
 	bAutoActivate = true;
 }
@@ -95,6 +104,10 @@ void UDropSweatComponent::OnRegister()
 
 void UDropSweatComponent::OnUnregister()
 {
+	// évaluation en cours abandonnée : les emplacements sont remis à zéro avec les ISM
+	WaitAsync();
+	AsyncTask = UE::Tasks::FTask();
+	AsyncState = EAsyncState::Idle;
 	DestroyRenderComponents();
 	Super::OnUnregister();
 }
@@ -113,6 +126,7 @@ void UDropSweatComponent::BeginPlay()
 
 void UDropSweatComponent::Seek(float Seconds)
 {
+	SettleAsync();
 	const double L = Evaluator ? Evaluator->GetLoopSeconds() : (Asset ? Asset->LoopDuration : 0.0);
 	LoopTime = L > 0 ? float(FMath::Fmod(FMath::Fmod(double(Seconds), L) + L, L)) : 0.f;
 	bHasPrev = false;
@@ -120,6 +134,7 @@ void UDropSweatComponent::Seek(float Seconds)
 
 void UDropSweatComponent::Refresh()
 {
+	SettleAsync();
 	Evaluate(0.f, false);
 	UpdateInstances();
 	UpdateMaterials();
@@ -128,29 +143,157 @@ void UDropSweatComponent::Refresh()
 void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	const float Dt = bAutoPlay ? DeltaTime : 0.f;
-	const UWorld* World = GetWorld();
-	const UMeshComponent* Mesh = GetTargetMeshComponent();
-	if (bPauseWhenNotRendered && World && World->IsGameWorld() && Mesh)
+	const EAsyncState State = AsyncState;
+	AsyncState = EAsyncState::Idle;
+	if (State == EAsyncState::Launched)
 	{
-		// hors champ ou caché : le temps avance, rien n'est évalué ni réécrit (reprise sans rafale d'impacts)
-		const bool bRendered = Mesh->WasRecentlyRendered(0.25f);
-		bSeenRendered |= bRendered;
-		if (bSeenRendered && !bRendered)
-		{
-			AdvanceTime(Dt);
-			bHasPrev = false;
-			bPaused = true;
-			StatEvalMs = StatUpdateMs = 0;
-			return;
-		}
+		FinishAsync();
+		return;
 	}
+	// suspendue au lancement, ou déjà conclue par Seek ou Refresh : le temps a avancé
+	if (State != EAsyncState::Idle) return;
+	const float Dt = bAutoPlay ? DeltaTime : 0.f;
+	if (PauseIfNotRendered(Dt)) return;
 	bPaused = false;
 	// le gel avance au temps réel, même boucle en pause (captures figées, ralenti)
 	FrostDeltaSeconds = DeltaTime;
 	Evaluate(Dt, true);
 	UpdateInstances();
 	UpdateMaterials();
+	StatAsyncMs = 0;
+}
+
+bool UDropSweatComponent::PauseIfNotRendered(float Dt)
+{
+	const UWorld* World = GetWorld();
+	const UMeshComponent* Mesh = GetTargetMeshComponent();
+	if (!bPauseWhenNotRendered || !World || !World->IsGameWorld() || !Mesh) return false;
+	// hors champ ou caché : le temps avance, rien n'est évalué ni réécrit (reprise sans rafale d'impacts)
+	const bool bRendered = Mesh->WasRecentlyRendered(0.25f);
+	bSeenRendered |= bRendered;
+	if (!bSeenRendered || bRendered) return false;
+	AdvanceTime(Dt);
+	bHasPrev = false;
+	bPaused = true;
+	StatEvalMs = StatUpdateMs = StatAsyncMs = 0;
+	return true;
+}
+
+bool UDropSweatComponent::IsTargetSkinned() const
+{
+	// support squelettique : pose de l'image (et horloge de l'animation) connues seulement après sa mise à jour
+	return Cast<USkinnedMeshComponent>(GetTargetMeshComponent()) != nullptr;
+}
+
+void UDropSweatComponent::RegisterComponentTickFunctions(bool bRegister)
+{
+	Super::RegisterComponentTickFunctions(bRegister);
+	if (bRegister)
+	{
+		if (!KickTick.IsTickFunctionRegistered() && SetupActorComponentTickFunction(&KickTick))
+		{
+			KickTick.Target = this;
+			// la reprise suit toujours le lancement de la même image
+			PrimaryComponentTick.AddPrerequisite(this, KickTick);
+		}
+	}
+	else if (KickTick.IsTickFunctionRegistered())
+	{
+		PrimaryComponentTick.RemovePrerequisite(this, KickTick);
+		KickTick.UnRegisterTickFunction();
+	}
+}
+
+void UDropSweatComponent::BeginDestroy()
+{
+	WaitAsync();
+	AsyncTask = UE::Tasks::FTask();
+	Super::BeginDestroy();
+}
+
+void FDropSweatKickTickFunction::ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+{
+	FActorComponentTickFunction::ExecuteTickHelper(Target, Target && Target->bTickInEditor, DeltaTime, TickType, [this](float DilatedTime)
+	{
+		Target->KickAsync(DilatedTime);
+	});
+}
+
+FString FDropSweatKickTickFunction::DiagnosticMessage()
+{
+	return Target ? Target->GetFullName() + TEXT("[KickAsync]") : TEXT("<null>[KickAsync]");
+}
+
+FName FDropSweatKickTickFunction::DiagnosticContext(bool bDetailed)
+{
+	return FName(TEXT("DropSweatKickAsync"));
+}
+
+void UDropSweatComponent::KickAsync(float DeltaTime)
+{
+	const UWorld* World = GetWorld();
+	if (AsyncState != EAsyncState::Idle || GDropSweatAsync <= 0 || !FApp::ShouldUseThreadingForPerformance() || !World || !World->IsGameWorld()) return;
+	if (!PrimaryComponentTick.IsTickFunctionEnabled() || IsTargetSkinned()) return;
+	const double T0 = FPlatformTime::Seconds();
+	const float Dt = bAutoPlay ? DeltaTime : 0.f;
+	if (PauseIfNotRendered(Dt))
+	{
+		AsyncState = EAsyncState::Paused;
+		return;
+	}
+	bPaused = false;
+	FrostDeltaSeconds = DeltaTime;
+	AsyncJob = FEvalJob();
+	// sans fichier : le tick principal suit le chemin synchrone (trame vide)
+	if (!BeginEvaluate(Dt, true, AsyncJob)) return;
+	AsyncJob.bInstances = PrepareRender();
+	AsyncJob.Contact = GetContactAngle();
+	AsyncJob.DrawnContact = GetDrawnCapContactAngle();
+	AsyncState = EAsyncState::Launched;
+	// la tâche n'écrit que la trame, l'évaluateur, le maintien du gel et les emplacements : aucun objet du moteur
+	AsyncTask = UE::Tasks::Launch(TEXT("DropSweat_Async"), [this]()
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(DropSweat_Async);
+		const double S = FPlatformTime::Seconds();
+		RunEvaluate(AsyncJob);
+		if (AsyncJob.bInstances) PrepareInstances(AsyncJob.Contact, AsyncJob.DrawnContact);
+		AsyncJob.TaskMs = (FPlatformTime::Seconds() - S) * 1e3;
+	}, UE::Tasks::ETaskPriority::High);
+	AsyncKickMs = (FPlatformTime::Seconds() - T0) * 1e3;
+}
+
+void UDropSweatComponent::FinishAsync()
+{
+	const double T0 = FPlatformTime::Seconds();
+	{
+		SCOPE_CYCLE_COUNTER(STAT_DropSweatEvaluate);
+		TRACE_CPUPROFILER_EVENT_SCOPE(DropSweat_Wait);
+		AsyncTask.Wait();
+		AsyncTask = UE::Tasks::FTask();
+	}
+	// lancement et attente ; OnEvaluated (pont Niagara) a sa propre mesure, comme sur le chemin synchrone
+	StatEvalMs = AsyncKickMs + (FPlatformTime::Seconds() - T0) * 1e3;
+	StatAsyncMs = AsyncJob.TaskMs;
+	EndEvaluate(AsyncJob);
+	const double T1 = FPlatformTime::Seconds();
+	if (AsyncJob.bInstances)
+	{
+		SCOPE_CYCLE_COUNTER(STAT_DropSweatInstances);
+		FlushInstances();
+		StatUpdateMs = (FPlatformTime::Seconds() - T1) * 1e3;
+	}
+	else
+	{
+		StatUpdateMs = 0;
+	}
+	UpdateMaterials();
+}
+
+void UDropSweatComponent::SettleAsync()
+{
+	if (AsyncState != EAsyncState::Launched) return;
+	FinishAsync();
+	AsyncState = EAsyncState::Consumed;
 }
 
 void UDropSweatComponent::AdvanceTime(float DeltaSeconds)
@@ -534,42 +677,67 @@ bool UDropSweatComponent::EnsureEvaluator()
 void UDropSweatComponent::Evaluate(float DeltaSeconds, bool bCollectImpacts)
 {
 	SCOPE_CYCLE_COUNTER(STAT_DropSweatEvaluate);
+	FEvalJob Job;
+	if (!BeginEvaluate(DeltaSeconds, bCollectImpacts, Job)) return;
+	const double T0 = FPlatformTime::Seconds();
+	RunEvaluate(Job);
+	StatEvalMs = Job.bLod2 ? 0 : (FPlatformTime::Seconds() - T0) * 1e3;
+	EndEvaluate(Job);
+}
+
+bool UDropSweatComponent::BeginEvaluate(float DeltaSeconds, bool bCollectImpacts, FEvalJob& Job)
+{
 	if (!EnsureEvaluator())
 	{
 		Frame.Num = 0;
 		Frame.Impacts.Reset();
-		return;
+		StatDrops = 0;
+		return false;
 	}
-	const double Prev = LoopTime;
+	Job.Prev = LoopTime;
 	AdvanceTime(DeltaSeconds);
+	Job.LoopTime = LoopTime;
 	Lod = ComputeLod();
-	if (Lod == 2)
-	{
-		// niveau 2 : aucune piste évaluée, trame vide (le support garde une humidité constante, UpdateMaterials)
-		Frame.Num = 0;
-		Frame.Impacts.Reset();
-		Frame.LoopTime = LoopTime;
-		StatEvalMs = 0;
-		bHasPrev = true;
-		OnEvaluated.Broadcast(Frame);
-		return;
-	}
-	const double Effective = FMath::Clamp(double(Intensity) * (1.0 - FMath::Clamp(double(Dryness), 0.0, 1.0)), 0.0, 1.0);
-	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
-	const double T0 = FPlatformTime::Seconds();
-	const bool bImpacts = bCollectImpacts && bHasPrev;
-	Evaluator->Evaluate(LoopTime, Effective, CurrentSurface(), Frame, bImpacts ? &Prev : nullptr, Space);
-	if (Lod == 1 && StatPxPerMm > 0) FadeBySize(Frame, StatPxPerMm * 10.0, DropMinPixels); // sans vue (niveau imposé) : pas de fondu
+	// niveau 2 : aucune piste évaluée, trame vide (le support garde une humidité constante, UpdateMaterials)
+	Job.bLod2 = Lod == 2;
+	if (Job.bLod2) return true;
+	Job.Effective = FMath::Clamp(double(Intensity) * (1.0 - FMath::Clamp(double(Dryness), 0.0, 1.0)), 0.0, 1.0);
+	Job.Space = Binding ? Binding->GetSpace() : FallbackSpace();
+	Job.bImpacts = bCollectImpacts && bHasPrev;
+	Job.Surface = &CurrentSurface();
+	// sans vue (niveau imposé) : pas de fondu
+	Job.FadePxPerCm = Lod == 1 && StatPxPerMm > 0 ? StatPxPerMm * 10.0 : 0.0;
+	Job.DropMinPixels = DropMinPixels;
 	// givre (PLAN §13.4) : gouttes figées par le front de gel, nées après le front cachées
 	if (Frost > 0.f || FrostHold.FrozenCount() > 0)
 	{
 		EnsureFrostSeeds();
 		FrostHold.Frost = FMath::Clamp(Frost, 0.f, 1.f);
-		FrostHold.Apply(Frame, FrostDeltaSeconds);
+		Job.bFrost = true;
 	}
+	Job.FrostDeltaSeconds = FrostDeltaSeconds;
 	FrostDeltaSeconds = 0.f;
-	StatEvalMs = (FPlatformTime::Seconds() - T0) * 1e3;
-	INC_DWORD_STAT_BY(STAT_DropSweatDrops, Frame.Num);
+	return true;
+}
+
+void UDropSweatComponent::RunEvaluate(const FEvalJob& Job)
+{
+	if (Job.bLod2)
+	{
+		Frame.Num = 0;
+		Frame.Impacts.Reset();
+		Frame.LoopTime = Job.LoopTime;
+		return;
+	}
+	Evaluator->Evaluate(Job.LoopTime, Job.Effective, *Job.Surface, Frame, Job.bImpacts ? &Job.Prev : nullptr, Job.Space);
+	if (Job.FadePxPerCm > 0) FadeBySize(Frame, Job.FadePxPerCm, Job.DropMinPixels);
+	if (Job.bFrost) FrostHold.Apply(Frame, Job.FrostDeltaSeconds);
+}
+
+void UDropSweatComponent::EndEvaluate(const FEvalJob& Job)
+{
+	StatDrops = Frame.Num;
+	if (!Job.bLod2) INC_DWORD_STAT_BY(STAT_DropSweatDrops, Frame.Num);
 	bHasPrev = true;
 	OnEvaluated.Broadcast(Frame);
 }
@@ -731,25 +899,30 @@ namespace
 void UDropSweatComponent::UpdateInstances()
 {
 	SCOPE_CYCLE_COUNTER(STAT_DropSweatInstances);
+	const double T0 = FPlatformTime::Seconds();
+	if (!PrepareRender()) return;
+	PrepareInstances(GetContactAngle(), GetDrawnCapContactAngle());
+	FlushInstances();
+	StatUpdateMs = (FPlatformTime::Seconds() - T0) * 1e3;
+}
+
+bool UDropSweatComponent::PrepareRender()
+{
 	if (!bRenderWithInstancedMesh)
 	{
 		if (CapInstances || SphereInstances) DestroyRenderComponents();
 		StatUpdateMs = 0;
-		return;
+		return false;
 	}
 	if (!CapInstances || !SphereInstances) EnsureRenderComponents();
-	if (!CapInstances || !SphereInstances || !Evaluator) return;
-	if (Frame.Num == 0 && bInstancesEmpty)
-	{
-		// trame vide déjà écrite (niveau 2, intensité nulle) : rien à réécrire
-		StatUpdateMs = 0;
-		return;
-	}
-	const double T0 = FPlatformTime::Seconds();
+	return CapInstances && SphereInstances && Evaluator;
+}
 
-	const double Contact = GetContactAngle();
-	// calotte unité dessinée : CapMesh (CapMeshContactAngle) ou la calotte construite
-	const double DrawnContact = GetDrawnCapContactAngle();
+void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
+{
+	// trame vide déjà écrite (niveau 2, intensité nulle) : rien à réécrire
+	bFlushPending = !(Frame.Num == 0 && bInstancesEmpty);
+	if (!bFlushPending) return;
 
 	// identité d'une goutte : sa source (nature, piste ou arc, copie), suivie d'une mise à jour à la suivante
 	const int32 Sources = Evaluator->GetSourceCount();
@@ -769,7 +942,7 @@ void UDropSweatComponent::UpdateInstances()
 			S->Used.SetNumUninitialized(S->Current.Num());
 			if (S->Used.Num()) FMemory::Memzero(S->Used.GetData(), S->Used.Num());
 		}
-		// 1. gouttes déjà présentes : même emplacement (pointeurs bruts : boucle du fil de jeu, chemin critique)
+		// 1. gouttes déjà présentes : même emplacement (pointeurs bruts : boucle sur un fil, chemin critique)
 		Pending.Reset();
 		FSlotEntry* const Table = SlotTable.GetData();
 		const uint32 TableNum = uint32(SlotTable.Num());
@@ -901,12 +1074,17 @@ void UDropSweatComponent::UpdateInstances()
 			S->Dirty[K] = 1;
 		}
 	}
+}
+
+void UDropSweatComponent::FlushInstances()
+{
 	StatRuns = 0;
 	StatWritten = 0;
+	if (!bFlushPending) return;
+	bFlushPending = false;
 	Flush(CapInstances, CapSlots);
 	Flush(SphereInstances, SphereSlots);
 	bInstancesEmpty = Frame.Num == 0;
-	StatUpdateMs = (FPlatformTime::Seconds() - T0) * 1e3;
 }
 
 double UDropSweatComponent::GetContactAngle() const

@@ -2501,3 +2501,75 @@ Conditions : 2 560 × 1 440, `-NoTrace`, 2 000 images par phase. L'ancien chemin
 - Images animées : l'écart avec la référence est du même ordre que d'un passage à l'autre avec le même réglage (900 à 1 000 pixels au-delà de 16). Sur le personnage, la différence vient de la pose du bras, liée à l'horloge, et les gouttes sont les mêmes (regardé).
 - Captures givre (`ue-plant-frost100-a`) et buée (`ue-micro60-fog100-a`) comparées à celles du jalon 5.6, faites avant le cache des matériaux : écart moyen 0,02 et 0,3 sur 255.
 - TypeScript non relancé : aucun fichier TypeScript n'a changé.
+
+## 2026-12-11 — Évaluation en tâche de fond (support statique)
+
+Demande : « oui, tente l'évaluation en tâche de fond », suite de l'optimisation du budget. Seul le composant C++ change.
+
+### Ce qui a été fait
+
+1. **Seconde fonction de tick** `FDropSweatKickTickFunction`, en `TG_PrePhysics`.
+   - Elle est enregistrée par `RegisterComponentTickFunctions`. Le tick principal en dépend.
+   - En jeu, quand la cible n'est pas un `USkinnedMeshComponent`, elle prépare l'évaluation sur le fil de jeu :
+     - pause hors rendu, temps, niveau de détail, repère, surface ;
+     - seuils de gel (`EnsureFrostSeeds` crée une texture) ;
+     - composants ISM.
+   - Elle lance ensuite une tâche `UE::Tasks::Launch` (priorité haute) qui fait l'évaluation, le fondu par taille, `FrostHold.Apply` et la préparation des instances (emplacements, poses, envoi sélectif).
+   - La tâche ne touche aucun objet du moteur. Les `ParallelFor` existants tournent dedans.
+2. **Le tick principal** (`TG_PostUpdateWork`, inchangé) attend la tâche, diffuse `OnEvaluated`, écrit les ISM (`Flush`) et règle les matériaux.
+3. **Découpage** : `Evaluate` devient `BeginEvaluate`, `RunEvaluate` et `EndEvaluate`. `UpdateInstances` devient `PrepareRender`, `PrepareInstances` et `FlushInstances`. Le chemin synchrone appelle les mêmes morceaux à la suite.
+4. **Garde-fous** :
+   - `Seek` et `Refresh` concluent d'abord l'évaluation lancée, et le tick principal ne refait rien.
+   - `GetCurrentFrame()` et `GetFrozenCount()` attendent la tâche.
+   - `OnUnregister` et `BeginDestroy` l'attendent aussi.
+   - `GetStatInstances()` lit un compteur du fil de jeu, pour que le banc n'attende pas la tâche.
+5. **Mesures** :
+   - `GetStatAsyncMs()` donne la durée de la tâche, et le banc l'écrit (« tâche de fond »).
+   - `GetStatEvalMs()` compte, en tâche de fond, le lancement et l'attente.
+   - La diffusion `OnEvaluated` est exclue, comme sur le chemin synchrone. Un premier essai la comptait : la poussée Niagara, déjà mesurée par le pont, était alors comptée deux fois (0,174 ms d'« évaluation » en mode Niagara).
+6. **Variable console** `DropSweat.Async`, 1 par défaut ; 0 revient au tick unique.
+
+### Écart au plan
+
+Le PLAN (§8.3, §12) fait de l'ordre du tick un contrat : le composant tique après l'animation de la cible.
+
+- Pour un support skinné (ou tout `USkinnedMeshComponent`), rien ne change : l'évaluation reste synchrone en `TG_PostUpdateWork`, après la pose.
+- Pour un support statique, la trame ne dépend d'aucune pose. Elle est maintenant calculée à partir de `TG_PrePhysics`. Deux conséquences :
+  - une propriété changée par le jeu entre `TG_PrePhysics` et `TG_PostUpdateWork` (intensité, sécheresse, givre, niveau imposé) ne compte qu'à l'image suivante ;
+  - le niveau de détail lit la caméra au lancement.
+- Ce retard d'une image sur les commandes du jeu est le prix du gain. `DropSweat.Async=0` revient au comportement d'avant.
+
+### Mesures
+
+Conditions : 2 560 × 1 440, `-NoTrace`, 2 000 images par phase, 2 passages. Durées en ms de fil de jeu :
+
+| Scène | Composant (moyenne) | Médiane | Tâche de fond | Synchrone |
+| --- | --- | --- | --- | --- |
+| rebord, 822 gouttes | 0,024 à 0,025 | 0,020 à 0,022 | 0,16 à 0,17 | — |
+| statique, intensité 0,3, 1 524 gouttes | **0,069 à 0,080** | 0,053 à 0,055 | 0,26 | 0,290 à 0,299 |
+| statique, 2 996 gouttes | 0,147 à 0,149 | 0,116 à 0,123 | 0,33 | — |
+| statique, intensité 0,3, Niagara | 0,170 à 0,172 (poussée 0,155 comprise) | 0,145 | 0,18 | 0,309 à 0,338 |
+| personnage (reste synchrone) | 0,498 à 0,531 | 0,457 à 0,485 | — | — |
+
+- **Budget statique de 0,3 ms tenu**, avec un facteur 4 de marge en ISM. Il est aussi tenu avec le pont Niagara.
+- Trace, par image :
+  - attente du fil de jeu : 6,6 µs ;
+  - tâche : 268 µs ;
+  - écriture ISM : 54 µs ;
+  - matériaux : 9 µs.
+- Fil de jeu entier, gouttes affichées moins cachées : environ 0,15 ms au lieu d'environ 0,34.
+- Le banc a peu d'autre travail sur le fil de jeu entre `TG_PrePhysics` et `TG_PostUpdateWork`. La tâche finit pourtant avant la reprise. Dans un jeu dont les fils de travail sont saturés, l'attente pourrait réapparaître : elle est comptée dans le composant.
+- GPU partagé pendant ces passages : coûts GPU des gouttes de 0,10 à 0,81 ms, inexploitables. Rien ne change côté GPU : mêmes instances, mêmes données.
+
+### Vérification
+
+- `build.ps1 -Build` : réussi.
+- `build.ps1 -Test` : 17 tests verts.
+- Captures en tâche de fond comparées au pixel à `DropSweat.Async=0`, avec les mêmes nombres de gouttes :
+  - plante `a`, `b` : écart moyen 0,03 sur 255 ;
+  - plante givrée `frost100-a`, `-b` : 0,03 ;
+  - statique `a`, `b` : 0,10 ;
+  - images animées : 0,12 à 0,19, bruit de TSR.
+- Captures Niagara du rebord :
+  - gouttes : 252 images vérifiées, nombres différents 0 fois, étiquettes fausses 0 ;
+  - éclaboussures : 30 gouttelettes pour 5 impacts, images en écart 0.

@@ -708,7 +708,7 @@ void ADropSweatShotMode::StartBench()
 	BenchCount = 0;
 	UE_LOG(LogDropSweatShot, Display, TEXT("banc : %d images par phase, intensité %.2f, rendu %s"), BenchFrames, Drops->Intensity, Niagara ? (Drops->bRenderWithInstancedMesh ? TEXT("ISM + Niagara") : TEXT("Niagara")) : TEXT("ISM"));
 	// réglages de mesure du plugin (-dpcvars de build.ps1 -CVars)
-	for (const TCHAR* Name : { TEXT("DropSweat.EvalChunks"), TEXT("DropSweat.UploadTolerance"), TEXT("DropSweat.UploadGap"), TEXT("DropSweat.InstanceParallel") })
+	for (const TCHAR* Name : { TEXT("DropSweat.Async"), TEXT("DropSweat.EvalChunks"), TEXT("DropSweat.UploadTolerance"), TEXT("DropSweat.UploadGap"), TEXT("DropSweat.InstanceParallel") })
 	{
 		IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(Name);
 		UE_LOG(LogDropSweatShot, Display, TEXT("banc : %s = %s"), Name, V ? *V->GetString() : TEXT("absent"));
@@ -732,6 +732,7 @@ void ADropSweatShotMode::TickBench()
 		Bench.Drops += Drops->GetStatInstances();
 		Bench.Written += Drops->GetStatWritten();
 		Bench.Runs += Drops->GetStatRuns();
+		Bench.Async += Drops->GetStatAsyncMs();
 		Bench.Gpu.Add(float(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles())));
 		Bench.Game += FPlatformTime::ToMilliseconds(GGameThreadTime);
 		Bench.Render += FPlatformTime::ToMilliseconds(GRenderThreadTime);
@@ -755,8 +756,8 @@ void ADropSweatShotMode::TickBench()
 			Names[BenchPhase], N, double(Bench.Drops) / N, (Bench.Eval + Bench.Update + Bench.Push) / N, Bench.Eval / N, Bench.Update / N, Bench.Push / N,
 			Percentile(Bench.Component, 0.5), Percentile(Bench.Component, 0.95), Percentile(Bench.Component, 1.0), Bench.Game / N, Bench.Render / N, GpuMean,
 			Percentile(Bench.Gpu, 0.5));
-		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : %.0f instances réécrites par image en moyenne, %.1f appels ISM"), Names[BenchPhase],
-			double(Bench.Written) / N, double(Bench.Runs) / N);
+		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : %.0f instances réécrites par image en moyenne, %.1f appels ISM ; tâche de fond %.3f ms (hors fil de jeu)"), Names[BenchPhase],
+			double(Bench.Written) / N, double(Bench.Runs) / N, Bench.Async / N);
 		if (BenchPhase == 1) BenchGpuOn = Percentile(Bench.Gpu, 0.5);
 		else UE_LOG(LogDropSweatShot, Display, TEXT("banc : coût GPU des gouttes (médianes on − off) %.3f ms"), BenchGpuOn - Percentile(Bench.Gpu, 0.5));
 	}

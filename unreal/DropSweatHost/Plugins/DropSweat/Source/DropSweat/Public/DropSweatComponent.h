@@ -7,6 +7,8 @@
 #include "Components/SceneComponent.h"
 #include "DropSweatEvaluator.h"
 #include "DropSweatFrost.h"
+#include "Engine/EngineBaseTypes.h"
+#include "Tasks/Task.h"
 #include "DropSweatComponent.generated.h"
 
 class UDropSweatAsset;
@@ -19,6 +21,31 @@ class UTexture2D;
 class UStaticMesh;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnDropSweatEvaluated, const FDropSweatFrame& /*Frame*/);
+
+class UDropSweatComponent;
+
+/**
+ * Lancement anticipé (TG_PrePhysics) de l'évaluation d'un support non skinné : l'évaluation et la préparation des
+ * instances tournent dans une tâche pendant le reste de l'image ; le tick principal (TG_PostUpdateWork) l'attend et
+ * écrit les instances. Un support skinné garde l'évaluation synchrone après la pose (PLAN §8.3).
+ */
+USTRUCT()
+struct FDropSweatKickTickFunction : public FTickFunction
+{
+	GENERATED_BODY()
+
+	UDropSweatComponent* Target = nullptr;
+
+	virtual void ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent) override;
+	virtual FString DiagnosticMessage() override;
+	virtual FName DiagnosticContext(bool bDetailed) override;
+};
+
+template<>
+struct TStructOpsTypeTraits<FDropSweatKickTickFunction> : public TStructOpsTypeTraitsBase2<FDropSweatKickTickFunction>
+{
+	enum { WithCopy = false };
+};
 
 UCLASS(ClassGroup = (Rendering), meta = (BlueprintSpawnableComponent))
 class DROPSWEAT_API UDropSweatComponent : public USceneComponent
@@ -152,7 +179,7 @@ public:
 	float Sag = 1.f;
 
 	/** gouttes gelées maintenues (givre) */
-	int32 GetFrozenCount() const { return FrostHold.FrozenCount(); }
+	int32 GetFrozenCount() const { WaitAsync(); return FrostHold.FrozenCount(); }
 
 	/**
 	 * Règle les paramètres DropSweat_* (carte, temps, boucle, séchage, intensité, sécheresse, mètres par UV) des
@@ -165,8 +192,11 @@ public:
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "DropSweat")
 	float LoopTime = 0.f;
 
-	/** trame de la dernière évaluation (repère local du maillage, cm) */
-	const FDropSweatFrame& GetCurrentFrame() const { return Frame; }
+	/**
+	 * Trame de la dernière évaluation (repère local du maillage, cm). Pendant une évaluation en tâche de fond (entre
+	 * TG_PrePhysics et TG_PostUpdateWork), attend la tâche et rend la trame de l'image en cours.
+	 */
+	const FDropSweatFrame& GetCurrentFrame() const { WaitAsync(); return Frame; }
 
 	/** appelé après chaque évaluation */
 	FOnDropSweatEvaluated OnEvaluated;
@@ -218,10 +248,15 @@ public:
 	 */
 	double MeasureSkeletonLag();
 
-	/** dernière mesure : instances, durée de l'évaluation et de la mise à jour des instances (ms) */
-	int32 GetStatInstances() const { return Frame.Num; }
+	/**
+	 * Dernière mesure : instances, puis temps du fil de jeu passé à évaluer et à mettre à jour les instances (ms). En
+	 * tâche de fond, l'évaluation compte le lancement et l'attente, et la tâche elle-même est GetStatAsyncMs (hors fil
+	 * de jeu, 0 sans tâche).
+	 */
+	int32 GetStatInstances() const { return StatDrops; }
 	double GetStatEvalMs() const { return StatEvalMs; }
 	double GetStatUpdateMs() const { return StatUpdateMs; }
+	double GetStatAsyncMs() const { return StatAsyncMs; }
 	/** instances réécrites dans l'ISM à la dernière mise à jour, et appels de l'API ISM (mise à jour sélective) */
 	int32 GetStatWritten() const { return StatWritten; }
 	int32 GetStatRuns() const { return StatRuns; }
@@ -242,6 +277,11 @@ public:
 	virtual void OnUnregister() override;
 	virtual void BeginPlay() override;
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	virtual void RegisterComponentTickFunctions(bool bRegister) override;
+	virtual void BeginDestroy() override;
+
+	/** lancement anticipé de l'évaluation (FDropSweatKickTickFunction) */
+	void KickAsync(float DeltaTime);
 
 private:
 	/** horloge du clip (s) du maillage cible s'il joue un asset d'animation (nœud unique) et que l'asset a un clip */
@@ -253,6 +293,42 @@ private:
 	void DestroyRenderComponents();
 	void Evaluate(float DeltaSeconds, bool bCollectImpacts);
 	void UpdateInstances();
+
+	/** une évaluation : préparée sur le fil de jeu, exécutée sur place ou en tâche de fond, conclue sur le fil de jeu */
+	struct FEvalJob
+	{
+		double LoopTime = 0, Prev = 0, Effective = 0, FadePxPerCm = 0, DropMinPixels = 0;
+		FDropSweatSpace Space;
+		const IDropSweatSurface* Surface = nullptr;
+		bool bImpacts = false, bLod2 = false, bFrost = false, bInstances = false;
+		float FrostDeltaSeconds = 0.f;
+		double Contact = 0, DrawnContact = 0;
+		double TaskMs = 0;
+	};
+	bool BeginEvaluate(float DeltaSeconds, bool bCollectImpacts, FEvalJob& Job);
+	void RunEvaluate(const FEvalJob& Job);
+	void EndEvaluate(const FEvalJob& Job);
+	/** composants ISM prêts (fil de jeu) ; faux sans rendu ISM */
+	bool PrepareRender();
+	/** emplacements et poses des instances, sans toucher aux ISM (tâche possible) */
+	void PrepareInstances(double Contact, double DrawnContact);
+	/** écriture des emplacements modifiés dans les ISM (fil de jeu) */
+	void FlushInstances();
+	/** suspension hors rendu (temps avancé, rien d'évalué) ; vrai si suspendu */
+	bool PauseIfNotRendered(float Dt);
+	bool IsTargetSkinned() const;
+	/** attente de la tâche, puis fin de l'évaluation, écriture des instances et des matériaux */
+	void FinishAsync();
+	/** termine une évaluation lancée avant une commande (Seek, Refresh) : le tick principal ne refait rien */
+	void SettleAsync();
+	void WaitAsync() const { AsyncTask.Wait(); }
+	enum class EAsyncState : uint8 { Idle, Launched, Paused, Consumed };
+	EAsyncState AsyncState = EAsyncState::Idle;
+	UE::Tasks::FTask AsyncTask;
+	FEvalJob AsyncJob;
+	double AsyncKickMs = 0;
+	FDropSweatKickTickFunction KickTick;
+	bool bFlushPending = false;
 
 	FDropSweatFrame Frame;
 	/** temps réel écoulé depuis la dernière évaluation, pour la progression du gel (indépendant de la lecture) */
@@ -355,6 +431,8 @@ private:
 
 	double StatEvalMs = 0;
 	double StatUpdateMs = 0;
+	double StatAsyncMs = 0;
+	int32 StatDrops = 0;
 	int32 StatWritten = 0;
 	int32 StatRuns = 0;
 
