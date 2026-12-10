@@ -2202,3 +2202,79 @@ souffle, toujours dans le matériau du support (`wetness.ts`), sans changer le s
   - `plane_condensation_close` : traînées récentes nettes, anciennes à moitié rembuées ;
   - `plant_dew_close` : rosée argentée entre les perles ;
   - `sphere_sweat_close` : sueur sans voile, inchangée.
+
+## 2026-12-10 — Jalon 5.4 : givre
+
+### Réalisé
+
+- **Seuil de gel par sommet** : `frostSeed(proxy, { up, edgeAngle, reach, noiseScale, seed })` dans `core`
+  (`mesh/frost.ts`).
+  - Le seuil vaut 0,12 + 0,45 · arête + 0,22 · (exposition au sol) + 0,22 · bruit, borné à [0,05 ; 0,95].
+  - Arête = distance géodésique (Dijkstra multi-sources le long des arêtes du proxy) aux bords et aux arêtes vives
+    (> 60°), rapportée à 15 mm.
+  - Une zone gèle quand `frost` dépasse son seuil.
+- **Côté Three.js** (`packages/three/src/frost.ts`) :
+  - `ProxyVertexGrid` : sommet du proxy le plus proche ;
+  - `setFrostSeedAttribute` : attribut `dsFrost` de l'hôte, réécrit sur place s'il existe (valeur d'attente 0,5) ;
+  - `objectUp(obj)` : le haut du monde en repère objet ;
+  - `FrostHold` : maintien des gouttes gelées après le remplissage du champ (live, lecteur, Studio).
+- **`FrostHold`** :
+  - une goutte posée que le front atteint est copiée et redessinée telle quelle ; la piste du solveur continue
+    dessous mais n'est plus dessinée ;
+  - une goutte née après le passage du front reste cachée : dans une zone gelée, la vapeur se dépose en givre ;
+  - dégel sous seuil − 0,02 ; les gouttes en vol ne gèlent pas ;
+  - encodage sans toucher la trame : `misc.y` = −avancement (0 à 1 : prise en 0,4 s ; 1 à 2 : givre sur la goutte) ;
+  - une scène chargée déjà gelée apparaît prise, sans animation.
+  - `DropField.ids` porte les identifiants (solveur, fantômes, arcs) pour suivre les gouttes d'une image à l'autre.
+- **Goutte gelée** (`dropMaterial`) : volume +9 %, pointe à l'apex (normale inclinée), légère teinte de glace,
+  rugosité 0,03 → 0,18 → 0,3 avec le givre, givre plus marqué vers le bord apparent, caustique éteinte.
+- **Givre de surface** (`applyWetness`, uniforme `frost`) :
+  - front au seuil `dsFrost` (0,5 sans attribut), bord dentelé par bruit ;
+  - plumes : bruit « en crête » sur deux échelles (≈ 2 et 0,7 mm) ;
+  - épaisseur croissante après le passage du front : d'abord les crêtes, puis un givre ajouré (plaques
+    centimétriques, franges plus blanches près des arêtes) où le support transparaît ;
+  - buée gelée en grains blancs, traînées encore mouillées en verglas (lisse, vernis) ;
+  - scintillement : facettes hachées par cellule de 0,3 mm, allumées selon la direction de vue ;
+  - relief de 0,25 mm sur les plumes ; canal bleu de la vue de débogage = givre.
+- **Live** : `live.frost` ; le solveur s'arrête à `frost` ≥ 0,999.
+- **Lecteur** : `player.frost`, avec seuils calculés au premier givre non nul.
+- **Studio** : curseurs « givre » et « vitesse givre /s », paramètres d'URL `frost` et `frostrate`.
+
+### Écarts et constats
+
+1. **Goutte gelée vitreuse, pas laiteuse.** Le plan prévoyait un cœur blanc laiteux. En variante « backdrop », la
+   teinte de glace est un mélange vers une couleur claire : à 45 %, chaque perle devenait une bille blanche, même sur
+   fond noir (vue de débogage). La perle reste donc vitreuse (10 % de teinte, puis jusqu'à 30 % de givre vers le
+   bord), ce qui correspond mieux aux photos de rosée gelée.
+2. **Givre trop blanc.** Une couverture pleine à 0,84 d'albédo sur une feuille sombre donnait une plante en plâtre.
+   Le givre épais reste ajouré (20 à 80 % selon les plumes et les plaques), avec des plumes plus grosses
+   (≈ 2 mm au lieu de 0,7) pour rester lisibles à 10 cm.
+3. **Ciel en repère objet.** `frostSeed` lisait le ciel en repère objet ; le plan du Studio (normale +z, incliné à 75°)
+   n'avait donc aucune face « exposée ». Le haut du monde est maintenant converti (`objectUp`, rotation de la scène
+   dans le Studio). En live, il est lu à la construction : l'hôte doit être placé avant.
+4. **Deux défauts trouvés par le test.**
+   - Une goutte née derrière le front était cachée, mais notée comme vue ; à l'image suivante, elle gelait et
+     apparaissait.
+   - Au dégel, les gouttes disparaissaient une image (dégel fait après la passe principale). Le dégel passe en tête.
+5. **Saut au dégel.** La piste du solveur a continué sous la glace : une goutte qui dégèle reprend sa position
+   courante, qui peut différer de la copie figée. C'est accepté : le dégel est rare et lent dans un jeu.
+6. **Coût de chargement du lecteur.** Le lecteur ne construisait pas de proxy. `buildProxy` + `frostSeed` coûtent
+   155 ms pour la plante (15 500 triangles) et environ 4,1 s pour 330 000 triangles (icosphère de niveau 7, dont
+   3,9 s pour le proxy). Ce budget serait dépassé, d'où le calcul paresseux au premier givre non nul. En live, le
+   proxy existe déjà : `frostSeed` ajoute 32 ms (plante) à 200 ms (330 000 triangles) à la construction.
+7. **Front du plan.** Sur une surface sans arête ni exposition au ciel, l'intérieur gèle tard (seuil ≈ 0,76) : la
+   capture du plan est faite à 0,85. C'est le modèle du givre de rayonnement, pas celui d'une vitre de congélateur.
+8. **Unreal.** Rien encore côté plugin (jalon 5.6).
+
+### Vérification
+
+- Tests : 83 verts (+2, `packages/three/test/frost.test.ts` : seuils bords < intérieur et ciel < sol ; gel, gouttes
+  cachées, prise progressive, dégel). Typecheck propre.
+- Solveur, format et hachages de référence inchangés.
+- Captures (`tools/shots/frost54.json`, `tools/shots/out/s54`), regardées :
+  - rosée sur la plante à 0, 25, 50, 75 et 100 % : le front part des bords des feuilles et de la tige ; à 50 %, moitié
+    de feuille blanche en plumes et moitié verte perlée ; à 100 %, givre ajouré, perles vitreuses à pointe ;
+  - `plant_dew_frost100_front` : plante entière givrée ;
+  - `can_condensation_frost80` : canette de congélateur, buée gelée, coulures en verglas ;
+  - `plane_condensation_frost85` : dentelle de givre, gouttes figées, traînées glacées ;
+  - `plant_rain_file_frost70` (lecteur, calcul paresseux) : goutte pendante figée à la pointe d'une feuille.

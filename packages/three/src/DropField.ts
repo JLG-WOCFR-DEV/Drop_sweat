@@ -22,6 +22,8 @@ export class DropField extends Mesh {
   readonly normalStretch: Float32Array;
   readonly dirPend: Float32Array;
   readonly misc: Float32Array;
+  /** identifiant de goutte par instance (rempli par le live et le lecteur ; sert au maintien des gouttes gelées) */
+  readonly ids: Uint32Array;
   declare material: ReturnType<typeof createDropMaterial>;
 
   constructor(opts: DropFieldOptions = {}) {
@@ -37,6 +39,7 @@ export class DropField extends Mesh {
     this.normalStretch = arr('iNormalStretch');
     this.dirPend = arr('iDirPend');
     this.misc = arr('iMisc');
+    this.ids = new Uint32Array(max);
   }
 
   get instanceCount(): number { return (this.geometry as any).instanceCount; }

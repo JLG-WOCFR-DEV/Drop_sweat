@@ -4,6 +4,7 @@ export * from './noise.ts';
 export * from './mesh/atlas.ts';
 export * from './mesh/bvh.ts';
 export * from './mesh/proxy.ts';
+export * from './mesh/frost.ts';
 export * from './sim/params.ts';
 export * from './sim/wetgrid.ts';
 export * from './sim/sim.ts';

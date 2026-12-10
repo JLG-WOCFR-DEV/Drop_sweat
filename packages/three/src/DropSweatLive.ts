@@ -17,10 +17,11 @@
  * ```
  */
 import { Vector3, Quaternion, Matrix4, AttachedBindMode, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
-import { DropSim, buildProxy, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy } from '@drop-sweat/core';
+import { DropSim, buildProxy, frostSeed, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy } from '@drop-sweat/core';
 import { WetMapRasterizer, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH } from '@drop-sweat/bake';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
+import { FrostHold, ProxyVertexGrid, objectUp, setFrostSeedAttribute } from './frost.ts';
 import { hostPxPerMm, nextLod, lodDefaults, type DropSweatLodOptions, type DropSweatPlayerOptions } from './DropSweatPlayer.ts';
 
 type Attr = BufferAttribute | InterleavedBufferAttribute;
@@ -116,6 +117,7 @@ function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number
     if (Math.hypot(dx, dy, dz) < 1e-9) { dx = 0; dy = -1; dz = 0; }
     const fade = Math.min(1, (intensity - g.rank) / 0.05);
     const str = g.str + (MERGE_GHOST_STRETCH - g.str) * f;
+    field.ids[n] = g.id;
     field.set(n++, P_[0] + (Q_[0] - P_[0]) * f, P_[1] + (Q_[1] - P_[1]) * f, P_[2] + (Q_[2] - P_[2]) * f, r, nx, ny, nz, str, dx, dy, dz, g.pend, fade, 0, (hash32(g.id) & 0xffff) / 65535, g.run ? Math.min(0.45, 0.24 * (str - 1)) : 0);
   }
   return n;
@@ -155,6 +157,7 @@ export function fillFromSim(sim: DropSim, field: DropField, intensity: number, p
     const running = sim.state[i] === RUNNING;
     const a = blend ? blend.displayRadius(i) : sim.radiusOf(sim.vol[i]);
     const seed = (hash32(sim.id[i]) & 0xffff) / 65535;
+    field.ids[n] = sim.id[i];
     field.set(n++, P_[0], P_[1], P_[2], a, nx, ny, nz, running ? 1 + Math.min(2.2, sp / 0.08) : 1, dx, dy, dz, sim.pend[i], fade, 0, seed, running ? Math.min(0.45, sp * 3) : 0);
   }
   if (blend) n = fillGhosts(sim, blend, field, n, intensity, posed, N);
@@ -169,6 +172,7 @@ export function fillFromSim(sim: DropSim, field: DropField, intensity: number, p
     const r = Math.cbrt((3 * sim.arcVol[k]) / (4 * Math.PI));
     // arc : suit le déplacement de son triangle de départ (comme l'ancre d'un arc du fichier)
     if (posed) { posed.offset(sim.arcTri[k], 1 / 3, 1 / 3, D_); A_[0] += D_[0]; A_[1] += D_[1]; A_[2] += D_[2]; }
+    field.ids[n] = sim.arcId[k];
     field.set(n++, A_[0], A_[1], A_[2], r, vx / sp, vy / sp, vz / sp, 1 + Math.min(1.5, sp * 0.4), 1, 0, 0, 0, 1, 1, (hash32(sim.arcId[k]) & 0xffff) / 65535, 0);
   }
   field.commit(n);
@@ -250,6 +254,14 @@ export class DropSweatLive {
   dryness = 0;
   inertia: number;
   paused = false;
+  /** maintien des gouttes gelées (givre) */
+  readonly frostHold: FrostHold;
+  /** givre 0..1 (PLAN §13.4) : gèle les gouttes au passage du front et fait pousser le givre ; à 1, le solveur s'arrête */
+  get frost(): number { return this.frostHold.frost; }
+  set frost(v: number) {
+    this.frostHold.frost = Math.min(1, Math.max(0, v));
+    if (this.wet) this.wet.uniforms.frost.value = this.frostHold.frost;
+  }
   /**
    * Dernière image : ticks simulés et abandonnés, durées (ms) de la pose, de la pluie, des ticks et du remplissage,
    * instances, gouttes vivantes, arcs, niveau de détail ; `rainRebuilds` compte les recalculs d'exposition aboutis.
@@ -320,6 +332,12 @@ export class DropSweatLive {
     this.ownsField = !opts.field;
     this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.min(this.sim.cap + this.sim.arcCap, 16384), quality: opts.quality ?? 'game', contactAngle: this.sim.p.contactAngle });
     if (this.ownsField) host.add(this.field);
+
+    // givre (PLAN §13.4) : seuil de gel par sommet, porté par l'hôte pour le matériau et lu par le maintien des gouttes
+    const grid = new ProxyVertexGrid(this.proxy);
+    const seeds = frostSeed(this.proxy, { up: objectUp(host) });
+    this.frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
+    if (!opts.wet && opts.wetness !== false && !host.geometry.getAttribute('dsFrost')) setFrostSeedAttribute(host.geometry, grid, seeds);
 
     // humidité : carte rastérisée au fil des dépôts du solveur
     if (opts.wet) { this.wet = opts.wet; this.raster = null; this.ownsWet = false; }
@@ -402,6 +420,7 @@ export class DropSweatLive {
     this.acc += dt * this.timeScale;
     const maxTicks = this.opts.maxTicksPerFrame ?? 4, budget = this.opts.maxStepMs ?? 4;
     let want = Math.floor(this.acc / DT + 1e-9);
+    if (this.frostHold.frost >= 0.999) { want = 0; this.acc = 0; } // tout est gelé : plus rien ne bouge
     while (want > 0 && st.ticks < maxTicks && performance.now() - t1 < budget) {
       this.sim.step();
       st.ticks++; want--;
@@ -413,6 +432,10 @@ export class DropSweatLive {
 
     // gouttes
     st.instances = fillFromSim(this.sim, this.field, intensity, this.posed, this.blend);
+    if (this.frostHold.frost > 0 || this.frostHold.frozenCount > 0) {
+      st.instances = this.frostHold.apply(this.field, st.instances, this.field.ids, dt);
+      this.field.commit(st.instances);
+    }
     st.alive = this.sim.alive; st.arcs = this.sim.arcCount;
 
     // humidité

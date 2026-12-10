@@ -1,0 +1,10 @@
+[
+ { "name": "54_plant_dew_frost0", "query": "scene=plant&preset=dew&t=120&cam=close" },
+ { "name": "54_plant_dew_frost25", "query": "scene=plant&preset=dew&t=120&cam=close&frost=0.25" },
+ { "name": "54_plant_dew_frost50", "query": "scene=plant&preset=dew&t=120&cam=close&frost=0.5" },
+ { "name": "54_plant_dew_frost75", "query": "scene=plant&preset=dew&t=120&cam=close&frost=0.75" },
+ { "name": "54_plant_dew_frost100", "query": "scene=plant&preset=dew&t=120&cam=close&frost=1" },
+ { "name": "54_plant_dew_frost100_front", "query": "scene=plant&preset=dew&t=120&cam=front&frost=1" },
+ { "name": "54_can_condensation_frost80", "query": "scene=can&preset=condensation&t=40&cam=close&frost=0.8" },
+ { "name": "54_plane_condensation_frost85", "query": "scene=plane&preset=condensation&t=40&cam=close&frost=0.85" }
+]

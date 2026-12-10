@@ -160,6 +160,13 @@ renderer.setAnimationLoop(() => {
   balayées nettes qui se rembuent en `regrowTime`. Le jeu pilote `wet.uniforms.condensation` (0 à 1) et `fogAge`
   (secondes depuis l'apparition de la buée) ; `fogScale` et `fogVeil` règlent la taille et le voile. Au-delà de
   quelques mètres, les gouttelettes fondent dans le voile.
+- Givre (PLAN §13.4) : `live.frost` ou `player.frost` (0 à 1, piloté par le jeu) fait passer un front de gel qui part
+  des bords et des arêtes vives, puis des faces tournées vers le ciel (`frostSeed` de `@drop-sweat/core`, seuil par
+  sommet porté par l'attribut `dsFrost` de l'hôte ; le haut du monde est lu à la construction du live et au premier
+  givre du lecteur, l'hôte doit donc être placé avant). Les gouttes atteintes se figent (perle vitreuse, volume +9 %,
+  pointe à l'apex), celles nées après le front sont cachées, et tout dégèle quand `frost` redescend. Dans le matériau du
+  support : givre en plumes ajouré, scintillement, buée gelée en grains, traînées mouillées en verglas. Sans live ni
+  lecteur, `wet.uniforms.frost` pilote le matériau seul. En live, le solveur s'arrête à `frost` = 1.
 - Coût mesuré (`pnpm bench:live`, 60 images/s, 2 ticks par image) :
   - canette de l'exemple (1 024 triangles, 1 130 gouttes) : 1,9 ms par image ;
   - tête de 17 700 triangles avec 3 600 gouttes : 4,0 ms (1,7 ms par tick) depuis l'optimisation de la fusion

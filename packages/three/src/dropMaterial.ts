@@ -6,7 +6,7 @@ import { WATER_CAPILLARY_LENGTH } from './dropShape.ts';
 const TSL: any = TSLTyped;
 const {
   Fn, attribute, uniform, float, vec2, vec3, sin, cos, select, min, max, normalize, cross, dot, abs, mix,
-  normalLocal, normalView, screenUV, viewportSharedTexture, PI, clamp, pow, positionLocal,
+  normalLocal, normalView, screenUV, viewportSharedTexture, PI, clamp, pow, positionLocal, saturate,
   varyingProperty, modelViewMatrix, modelWorldMatrixInverse, cameraProjectionMatrix, vec4, smoothstep,
 } = TSL;
 
@@ -59,6 +59,8 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
   const uCapillary = uniform(opts.capillaryLength ?? WATER_CAPILLARY_LENGTH);
   const uSag = uniform(opts.sag ?? 1);
   const vHeight = varyingProperty('float', 'vDropHeight');
+  /** 0 liquide, 0..1 gel (opacification, pointe), 1..2 givre sur la goutte */
+  const vFrozen = varyingProperty('float', 'vDropFrozen');
 
   // Forme selon la taille (PLAN §13.1, docs/SHAPE.md) : copie conforme de `dropShapePoint` (dropShape.ts).
   mat.positionNode = Fn(() => {
@@ -122,10 +124,17 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const F2 = F.mul(F);
     const dz = F2.mul(F2).mul(F).mul(dz0);
     const nl2 = vec2(drho, dz).length().max(1e-12);
+    // goutte gelée (PLAN §13.4, misc.y < 0) : +9 % de hauteur (dilatation de la glace) et pointe conique à l'apex
+    // (angle ~139°, Marín et coll. 2014) ; fz = 0 pour une goutte liquide
+    const fz = clamp(misc.y.negate(), 0, 1);
+    const tipW = saturate(float(1).sub(sc.div(0.3)));
     const rhoP = select(onCap, rhoC, a.mul(float(2).sub(s)));
-    const zP = select(onCap, zC, float(0));
-    const nrP = select(onCap, dz.negate().div(nl2), float(0));
-    const nzP = select(onCap, drho.div(nl2), float(-1));
+    const zP = select(onCap, zC.mul(float(1).add(fz.mul(0.09))).add(fz.mul(0.15).mul(h1).mul(tipW).mul(tipW)), float(0));
+    const nrRaw = dz.negate().div(nl2), nzRaw = drho.div(nl2);
+    const nrTip = nrRaw.add(fz.mul(0.37).mul(tipW).mul(nzRaw));
+    const nTipL = vec2(nrTip, nzRaw).length().max(1e-9);
+    const nrP = select(onCap, nrTip.div(nTipL), float(0));
+    const nzP = select(onCap, nzRaw.div(nTipL), float(-1));
 
     // --- en vol : sphère de même rayon, étirée le long de z
     const phiF = s.mul(PI.mul(0.5));
@@ -156,6 +165,7 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     // bord : 0 à l'apex, 1 à l'angle de contact ; échelle écran de la goutte pour la loupe
     vRim.assign(select(isFalling, float(0.5), select(onCap, clamp(float(1).sub(nzP.sub(cosT).div(float(1).sub(cosT).max(1e-4))), 0, 1), float(1))));
     vHeight.assign(select(isFalling, a.mul(2), h1));
+    vFrozen.assign(select(isFalling, float(0), clamp(misc.y.negate(), 0, 2)));
     const centerView = modelViewMatrix.mul(vec4(pr.xyz, 1));
     vScale.assign(a.div(centerView.z.negate().max(1e-4)));
     // fausse caustique : la goutte concentre la lumière sur le support du côté opposé à la lumière ;
@@ -186,14 +196,21 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const bg = viewportSharedTexture(screenUV.sub(offset)).rgb;
     const rimDark = mix(float(1), float(1).sub(uRimDark), smoothstep(0.55, 1.0, vRim));
     const tinted = mix(bg, bg.mul(uTint), uTintStrength).mul(rimDark);
+    // glace : légèrement laiteuse en gelant, voile de givre ensuite ; la perle reste vitreuse (le support transparaît)
+    const fr = min(vFrozen, 1), rime = saturate(vFrozen.sub(1));
+    // (la teinte de glace est un mélange vers une couleur claire : il doit rester faible, sinon la perle devient une bille
+    // blanche même sur fond noir ; le givre se dépose surtout vers le bord apparent)
+    const iceCol = mix(vec3(0.6, 0.66, 0.72), vec3(0.85, 0.89, 0.94), rime);
+    const iced = mix(tinted, iceCol, smoothstep(0, 1, fr).mul(0.1).add(rime.mul(mix(float(0.06), float(0.3), smoothstep(0.4, 0.95, vRim)))));
     mat.color.set(0xffffff);
-    mat.backdropNode = tinted;
+    mat.backdropNode = iced;
     mat.backdropAlphaNode = float(1);
     mat.transparent = true;
     void pow;
   }
   // commun aux deux variantes
-  mat.emissiveNode = vec3(1, 0.98, 0.94).mul(uCaustic).mul(vCaustic).mul(smoothstep(0.45, 0.9, vRim));
+  mat.emissiveNode = vec3(1, 0.98, 0.94).mul(uCaustic).mul(vCaustic).mul(smoothstep(0.45, 0.9, vRim)).mul(float(1).sub(min(vFrozen, 1)));
+  mat.roughnessNode = mix(mix(float(0.03), float(0.18), min(vFrozen, 1)), float(0.3), saturate(vFrozen.sub(1)));
   void vec2; void max; void positionLocal;
   return Object.assign(mat, { dropUniforms: { contactAngle: uContact, tint: uTint, tintStrength: uTintStrength, refract: uRefract, rimDark: uRimDark, lightDir: uLightDir, caustic: uCaustic, gravity: uGravity, capillaryLength: uCapillary, sag: uSag } });
 }

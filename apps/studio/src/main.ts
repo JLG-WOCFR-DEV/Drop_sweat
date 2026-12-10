@@ -2,9 +2,9 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Pane } from 'tweakpane';
-import { DropField, DropSweatPlayer, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
+import { DropField, DropSweatPlayer, FrostHold, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
 import { decodeDsweat, parseMeta } from '@drop-sweat/format';
-import { PRESETS, PRESET_NAMES, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
+import { PRESETS, PRESET_NAMES, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
 import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
 import { MaskPainter } from './maskPaint.ts';
@@ -77,6 +77,10 @@ const state = {
   /** support animé : joue le clip dans le live et le bake (0 = pose de repos) */
   animate: Q.get('anim') !== '0',
   glbInfo: '',
+  /** givre 0..1 (PLAN §13.4) ; ?frost=x */
+  frost: qn('frost', 0),
+  /** vitesse de montée du givre (par seconde, négative pour le dégel) ; ?frostrate=x */
+  frostRate: qn('frostrate', 0),
 };
 /** ?p={"maxDrops":3000,…} : paramètres du solveur imposés par-dessus le preset (contrôles, parité avec le bake en ligne de commande) */
 const paramOverrides: Partial<DropParams> = Q.has('p') ? JSON.parse(Q.get('p')!) : {};
@@ -98,6 +102,7 @@ let ts: TestScene = state.scene === 'glb' ? buildScene('sphere') : buildScene(st
 let painter: MaskPainter | null = null;
 /** instant (s simulées) où la buée a été effacée pour se reformer ; null = buée établie */
 let fogStart: number | null = null;
+let frostHold: FrostHold | null = null;
 /** scène glb chargée, contenu d'un fichier glissé-déposé (remplace l'url) */
 let glb: GlbScene | null = null;
 let dropped: { name: string; data: ArrayBuffer } | null = null;
@@ -139,6 +144,12 @@ async function rebuildScene() {
   const maskSpec = Q.get('mask');
   if (maskSpec) painter.procedural(maskSpec); else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
   updateMaskInfo();
+  // givre (PLAN §13.4) : seuil de gel par sommet sur la géométrie de rendu, maintien des gouttes gelées
+  {
+    const grid = new ProxyVertexGrid(painter.proxy), seeds = frostSeed(painter.proxy, { up: (() => { const v = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion().setFromEuler(ts.rotation).invert()); return [v.x, v.y, v.z] as [number, number, number]; })() });
+    setFrostSeedAttribute(ts.geometry, grid, seeds);
+    frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
+  }
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
   if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
@@ -319,6 +330,8 @@ if (!shot) {
   fA.addBinding(wet!.uniforms.condensation, 'value', { min: 0, max: 1, label: 'buée' });
   fA.addBinding(wet!.uniforms.fogScale, 'value', { min: 0.3, max: 3, label: 'taille buée' });
   fA.addBinding(wet!.uniforms.fogVeil, 'value', { min: 0, max: 2, label: 'voile' });
+  fA.addBinding(state, 'frost', { min: 0, max: 1, label: 'givre' });
+  fA.addBinding(state, 'frostRate', { min: -0.2, max: 0.2, label: 'vitesse givre /s' });
   fA.addButton({ title: 'Rembuer' }).on('click', () => { fogStart = live ? live.sim.tick * DT : 0; });
   fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
   fA.addBinding(field!.material.dropUniforms.capillaryLength, 'value', { min: 0.0005, max: 0.01, step: 0.0001, label: 'long. capillaire (m)' });
@@ -577,7 +590,17 @@ renderer.setAnimationLoop(() => {
       player.seek((sim.tick - bakeStart) / 120);
       player.update(0, camera);
       evalMs = evalMs * 0.9 + player.stats.evalMs * 0.1;
-    } else fillFromSim(sim, field, state.intensity, posed, live.blend);
+    } else {
+      let n = fillFromSim(sim, field, state.intensity, posed, live.blend);
+      if (frostHold && (state.frost > 0 || frostHold.frozenCount > 0)) {
+        frostHold.frost = state.frost;
+        n = frostHold.apply(field, n, field.ids, dt);
+        field.commit(n);
+      }
+    }
+    if (state.frostRate) state.frost = Math.min(1, Math.max(0, state.frost + state.frostRate * dt));
+    wet.uniforms.frost.value = state.frost;
+    if (player) player.frost = state.frost;
     // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant)
     const ld = field.material.dropUniforms.lightDir.value;
     ld.copy(sun.position).normalize().applyQuaternion(host!.quaternion.clone().invert());

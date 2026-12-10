@@ -6,6 +6,7 @@ const TSL: any = TSLTyped;
 const {
   Fn, uniform, float, vec2, vec3, vec4, pow, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
   materialColor, materialRoughness, materialClearcoat, materialClearcoatRoughness, normalView, positionView, faceDirection, hash, smoothstep, length, step,
+  attribute, positionLocal, positionWorld, cameraPosition, normalize, mx_noise_float,
 } = TSL;
 
 /**
@@ -104,6 +105,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     fogAge: uniform(1e6),
     /** échelle des gouttelettes de buée (1 = 0,25 / 0,6 / 1,4 mm) */
     fogScale: uniform(opts.fogScale ?? 1),
+    /** givre 0..1, pilotable par le jeu (PLAN §13.4) */
+    frost: uniform(0),
     /** force du voile entre les gouttelettes */
     fogVeil: uniform(opts.fogVeil ?? 1),
     /** diagnostic : 1 = affiche (humidité, hauteur du film, couverture micro) en RVB à la place du rendu */
@@ -221,8 +224,41 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   mat.colorNode = mix(mat.colorNode as any, vec3(0.62, 0.64, 0.66), veil.mul(0.32)).mul(mix(float(1), mix(float(1.18), float(0.5), mc.z), mc.y));
   mat.clearcoatNode = (mat.clearcoatNode as any).mul(float(1).sub(veil.mul(0.85)));
 
+  // Givre (PLAN §13.4) : une zone gèle quand `frost` dépasse son seuil (attribut `dsFrost`, voir frostSeed ; 0,5 sans
+  // attribut). Bord du front et cristaux en plumes par bruit « en crête » multi-échelle en espace objet ; épaisseur
+  // croissante après le passage du front ; la buée gèle en grains blancs ; les traînées mouillées gèlent en verglas
+  // (lisse et clair) ; scintillement de facettes selon la direction de vue.
+  const seedNode = mesh.geometry.getAttribute('dsFrost') ? attribute('dsFrost', 'float') : float(0.5);
+  const fr = Fn(() => {
+    const p = positionLocal;
+    const r1 = float(1).sub(mx_noise_float(p.mul(520)).abs());
+    const r2 = float(1).sub(mx_noise_float(p.mul(1500).add(7.1)).abs());
+    const plume = pow(r1, 3).mul(0.6).add(pow(r2, 4).mul(0.4));
+    const low = mx_noise_float(p.mul(160).add(3.3));
+    const q = u.frost.sub(seedNode).add(low.mul(0.03)).add(plume.sub(0.5).mul(0.05));
+    const cov = smoothstep(0, 0.04, q);
+    const thick = saturate(u.frost.sub(seedNode).div(0.35));
+    // couverture partielle en plumes : les crêtes du bruit d'abord, puis un voile texturé quand le givre épaissit ;
+    // épais, il reste ajouré (20 à 80 % selon les plumes et des plaques centimétriques, le support transparaît) ;
+    // franges plus blanches près des arêtes (seuil bas)
+    const patch = smoothstep(-0.4, 0.5, low);
+    const full = smoothstep(0.15, 0.75, plume).mul(0.55).add(patch.mul(0.3)).add(smoothstep(0.35, 0.1, seedNode).mul(0.25));
+    const density = cov.mul(mix(smoothstep(0.35, 0.8, plume.add(thick.mul(0.45))).mul(thick.mul(0.6).add(0.4)), saturate(full), smoothstep(0.6, 1, thick)));
+    return vec4(density.mul(float(1).sub(wet.mul(0.6))), cov, plume, cov.mul(wet));
+  });
+  const fz = fr().toVar('dsFrostV');
+  const frostAmt = fz.x, frozen = fz.y, glaze = fz.w;
+  // scintillement : une facette sur ~70 par cellule de 0,3 mm s'allume pour une direction de vue donnée
+  const sparkCell = floor(positionLocal.mul(3000));
+  const viewQ = floor(normalize(positionWorld.sub(cameraPosition)).mul(7));
+  const sparkle = step(0.986, hash(sparkCell.x.mul(12.9).add(sparkCell.y.mul(78.2)).add(sparkCell.z.mul(37.7)).add(viewQ.x.mul(3.1)).add(viewQ.y.mul(5.7)).add(viewQ.z.mul(9.3))));
+  mat.colorNode = mix(mix(mat.colorNode as any, vec3(0.9, 0.93, 0.97), frozen.mul(mc.y).mul(0.3).mul(float(1).sub(frostAmt))), vec3(0.84, 0.88, 0.93), frostAmt.mul(0.7)).add(glaze.mul(0.06));
+  mat.roughnessNode = mix(mix(mat.roughnessNode as any, float(0.75), frostAmt), float(0.06), glaze.mul(0.8));
+  mat.clearcoatNode = max((mat.clearcoatNode as any).mul(float(1).sub(frostAmt)), glaze);
+  const frostGlow = vec3(1.4, 1.45, 1.6).mul(sparkle).mul(frostAmt).mul(u.intensity);
+
   const baseNormal = mat.normalNode;
-  const height = wetH.mul(u.filmHeight).mul(0.002).add(mc.x);
+  const height = wetH.mul(u.filmHeight).mul(0.002).add(mc.x).add(frostAmt.mul(fz.z).mul(2.5e-4));
   const perturbed = Fn(() => {
     const dH = vec2(height.dFdx(), height.dFdy());
     const vSigmaX = positionView.dFdx().normalize();
@@ -236,7 +272,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   mat.normalNode = perturbed();
   const dbg = u.debugView.greaterThan(0.5);
   mat.colorNode = dbg.select(vec3(0), mat.colorNode as any);
-  mat.emissiveNode = dbg.select(vec3(wet, mc.w, mc.y), (mat.emissiveNode as any) ?? vec3(0));
+  mat.emissiveNode = dbg.select(vec3(wet, mc.w, frostAmt), ((mat.emissiveNode as any) ?? vec3(0)).add(frostGlow));
   mat.needsUpdate = true;
   void vec3; void step;
 

@@ -5,6 +5,8 @@ import {
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromImage, maskTextureFromImage, type WetnessOptions } from './wetness.ts';
+import { FrostHold, ProxyVertexGrid, objectUp, setFrostSeedAttribute } from './frost.ts';
+import { buildProxy, frostSeed } from '@drop-sweat/core';
 
 /** Fichier `.dsweat` décodé, prêt pour un ou plusieurs lecteurs. */
 export interface DropSweatAsset {
@@ -287,8 +289,23 @@ export class DropSweatPlayer {
     // l'évaluateur écrit directement dans les tampons d'instances du champ
     this.buf = {
       capacity: f.maxInstances, posRadius: f.posRadius, normalStretch: f.normalStretch, dirPend: f.dirPend, misc: f.misc,
-      id: new Uint32Array(f.maxInstances), kind: new Uint8Array(f.maxInstances), time: new Float64Array(f.maxInstances),
+      id: f.ids, kind: new Uint8Array(f.maxInstances), time: new Float64Array(f.maxInstances),
     };
+
+    // givre (PLAN §13.4) : seuil de gel par sommet du proxy du fichier, porté par l'hôte et lu par le maintien des gouttes
+    // calcul paresseux, au premier givre non nul : le proxy du fichier coûte ~0,15 s pour 15 k triangles, ~4 s pour 330 k
+    // (le haut du monde est pris à ce moment-là) ; d'ici là l'attribut vaut 0,5
+    let seedAt: ((x: number, y: number, z: number) => number) | null = null;
+    const ownsSeedAttr = !opts.wet && opts.wetness !== false && !!file.wetMap && !host.geometry.getAttribute('dsFrost');
+    this.initFrost = () => {
+      if (seedAt) return;
+      const fpx = buildProxy({ positions: file.positions, indices: file.indices });
+      const grid = new ProxyVertexGrid(fpx), seeds = frostSeed(fpx, { up: objectUp(host) });
+      seedAt = (x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; };
+      if (ownsSeedAttr) setFrostSeedAttribute(host.geometry, grid, seeds);
+    };
+    this.frostHold = new FrostHold((x, y, z) => { this.initFrost(); return seedAt!(x, y, z); });
+    if (ownsSeedAttr) setFrostSeedAttribute(host.geometry, null, null);
 
     // humidité
     this.ownsWet = !opts.wet && opts.wetness !== false && !!file.wetMap;
@@ -338,6 +355,17 @@ export class DropSweatPlayer {
     return nextLod(this.lod, pxPerMm, o);
   }
 
+  /** maintien des gouttes gelées (givre) */
+  readonly frostHold: FrostHold;
+  private readonly initFrost: () => void;
+  /** givre 0..1 (PLAN §13.4) : gèle les gouttes au passage du front et fait pousser le givre */
+  get frost(): number { return this.frostHold.frost; }
+  set frost(v: number) {
+    if (v > 0) this.initFrost();
+    this.frostHold.frost = Math.min(1, Math.max(0, v));
+    if (this.wet) this.wet.uniforms.frost.value = this.frostHold.frost;
+  }
+
   /** À chaque image : avance le temps, choisit le niveau de détail, évalue les pistes et met à jour l'humidité. */
   update(deltaSeconds: number, camera?: Camera): void {
     const L = this.loopSeconds;
@@ -384,8 +412,10 @@ export class DropSweatPlayer {
         m[i * 4] *= x * x * (3 - 2 * x);
       }
     }
-    this.field.commit(n);
-    this.stats.instances = n;
+    let nn = n;
+    if (this.frostHold.frost > 0 || this.frostHold.frozenCount > 0) nn = this.frostHold.apply(this.field, n, this.field.ids, deltaSeconds);
+    this.field.commit(nn);
+    this.stats.instances = nn;
     this.stats.evalMs = performance.now() - t0;
   }
 
