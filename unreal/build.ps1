@@ -1,5 +1,6 @@
 # Commandes du plugin DropSweat (PLAN §8.6).
-#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x] [-Posed] [-AnimSeconds x] [-UV]]
+#   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static|plant] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x] [-Posed] [-AnimSeconds x] [-UV]
+#     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace]]
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
 # -NoHotReloadFromIDE (sinon « Unable to build while Live Coding is active »).
@@ -14,12 +15,17 @@ param(
     [switch]$Posed,
     [double]$AnimSeconds = -1,
     [switch]$UV,
+    [double]$Frost = -1,
+    [double]$Condensation = -1,
+    [double]$FogAge = -1,
+    [switch]$Close,
+    [string]$Times = '',
     [switch]$Bench,
     [switch]$NoTrace,
     [int]$BenchFrames = 600,
     [double]$Intensity = -1,
     [string]$Filter = 'DropSweat',
-    [ValidateSet('ledge', 'character', 'map', 'static')] [string]$Scene = 'ledge',
+    [ValidateSet('ledge', 'character', 'map', 'static', 'plant')] [string]$Scene = 'ledge',
     [ValidateSet('', 'drops', 'splash')] [string]$Niagara = '',
     [string]$Engine = 'C:\Program Files\Epic Games\UE_5.9\Engine'
 )
@@ -83,9 +89,13 @@ if ($Shots) {
     # glisse à la gravité (tools/shots/out/ue42 ; aussi pour la boucle au repos avec -AnimSeconds seul)
     # -UV (étape 4.3, -Scene character) : variante aux UV de texture repliées, carte des traînées dans le second canal
     # (DS_CharacterSweatUV sur SK_CharacterUV, tools/shots/out/ue43) ; même simulation que la boucle au repos
-    $out = Join-Path (Split-Path -Parent $root) $(if ($LodSweep) { 'tools\shots\out\ue38' } elseif ($UV) { 'tools\shots\out\ue43' } elseif ($Posed -or $AnimSeconds -ge 0) { 'tools\shots\out\ue42' } elseif ($Masked -or $Micro -ge 0) { 'tools\shots\out\ue41' } elseif ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
+    # -Scene plant (jalon 5.6, « pnpm plant ») : plante à feuilles sous la pluie ; -Frost x, -Condensation x, -FogAge s :
+    # givre et buée du composant (toutes scènes) ; -Close : vue rapprochée de la plante ; -Times a,b : instants des
+    # captures fixes (tools/shots/out/ue56)
+    $step5 = $Scene -eq 'plant' -or $Frost -ge 0 -or $Condensation -ge 0 -or $FogAge -ge 0
+    $out = Join-Path (Split-Path -Parent $root) $(if ($step5) { 'tools\shots\out\ue56' } elseif ($LodSweep) { 'tools\shots\out\ue38' } elseif ($UV) { 'tools\shots\out\ue43' } elseif ($Posed -or $AnimSeconds -ge 0) { 'tools\shots\out\ue42' } elseif ($Masked -or $Micro -ge 0) { 'tools\shots\out\ue41' } elseif ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
     New-Item -ItemType Directory -Force $out | Out-Null
-    $logName = $(if ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($UV) { "DropSweatShot-$Scene-43.log" } elseif ($Posed -or $AnimSeconds -ge 0) { "DropSweatShot-$Scene-42$(if ($Posed) { '-posed' }).log" } elseif ($Masked -or $Micro -ge 0) { "DropSweatShot-$Scene-41.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
+    $logName = $(if ($step5) { "DropSweatShot-$Scene-56.log" } elseif ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($UV) { "DropSweatShot-$Scene-43.log" } elseif ($Posed -or $AnimSeconds -ge 0) { "DropSweatShot-$Scene-42$(if ($Posed) { '-posed' }).log" } elseif ($Masked -or $Micro -ge 0) { "DropSweatShot-$Scene-41.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
     # -Scene map : carte de démonstration générée par -Content, ouverte telle quelle
     $map = $(if ($Scene -eq 'map') { '/Game/DropSweatDemo/L_DropSweat_Demo' } else { '/Engine/Maps/Entry' })
     $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-windowed',
@@ -97,6 +107,11 @@ if ($Shots) {
     if ($Posed) { $shotArgs += '-DropSweatPosed' }
     if ($UV) { $shotArgs += '-DropSweatUV' }
     if ($AnimSeconds -ge 0) { $shotArgs += "-DropSweatAnimSeconds=$($AnimSeconds.ToString([Globalization.CultureInfo]::InvariantCulture))" }
+    if ($Frost -ge 0) { $shotArgs += "-DropSweatFrost=$($Frost.ToString([Globalization.CultureInfo]::InvariantCulture))" }
+    if ($Condensation -ge 0) { $shotArgs += "-DropSweatCondensation=$($Condensation.ToString([Globalization.CultureInfo]::InvariantCulture))" }
+    if ($FogAge -ge 0) { $shotArgs += "-DropSweatFogAge=$($FogAge.ToString([Globalization.CultureInfo]::InvariantCulture))" }
+    if ($Close) { $shotArgs += '-DropSweatClose' }
+    if ($Times) { $shotArgs += "-DropSweatTimes=$Times" }
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $shotArgs -PassThru -Wait
     Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatShot' | ForEach-Object { Write-Host $_.Line }
     if ($p.ExitCode -ne 0) { throw "captures : code $($p.ExitCode)" }

@@ -31,13 +31,13 @@ namespace DropSweatContent
 	UTexture2D* BuildDryTexture(const FString& Path, FReport& Report);
 
 	/** Texture 1 × 1 pleine (émet partout) : défaut du paramètre DropSweat_MaskMap, même format que les masques importés. */
-	UTexture2D* BuildFullMaskTexture(const FString& Path, FReport& Report);
+	UTexture2D* BuildFullMaskTexture(const FString& Path, FReport& Report, uint8 Value = 255);
 
 	/** Goutte translucide couvrante : fond lu dans la couleur de scène à l'UV de la loupe (émissif) + spéculaire. */
 	UMaterial* BuildDropMaterial(const FString& Path, bool bCompile, FReport& Report);
 	/** Instance du matériau des gouttes pour les gouttes en vol (DropSweat_Falling = 1), pour Niagara. */
 	UMaterialInstanceConstant* BuildFallingDropInstance(const FString& Path, UMaterialInterface* Drop, FReport& Report);
-	UMaterialFunction* BuildWetnessFunction(const FString& Path, UTexture2D* Dry, UTexture2D* FullMask, FReport& Report);
+	UMaterialFunction* BuildWetnessFunction(const FString& Path, UTexture2D* Dry, UTexture2D* FullMask, UTexture2D* NoFrost, FReport& Report);
 	UMaterial* BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, bool bCompile, FReport& Report);
 
 	bool Save(UObject* Asset, FReport& Report);

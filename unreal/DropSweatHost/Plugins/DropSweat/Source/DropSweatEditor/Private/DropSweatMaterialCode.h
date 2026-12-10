@@ -6,9 +6,13 @@ namespace DropSweatMaterialCode
 {
 	/**
 	 * Humidité (PLAN §5.3, §5.4) : 4 lectures `Load` et interpolation bilinéaire faite à la main sur l'humidité
-	 * évaluée (jamais sur les instants), micro-condensation, normale perturbée (méthode de wetness.ts : gradient
-	 * d'écran de la hauteur, repère normalisé). Entrées : UV, WetMap (texture), NormalWS, paramètres.
-	 * Sortie : (humidité, couverture micro, hauteur du film, ancienneté) ; sortie additionnelle WetNormal (monde).
+	 * évaluée (jamais sur les instants) ; ancienneté bornée à 4 × RegrowTime puis interpolée (bords de traînée lisses) ;
+	 * buée en trois octaves (PLAN §13.3) ; givre (PLAN §13.4) ; normale perturbée (méthode de wetness.ts : gradient
+	 * d'écran de la hauteur, repère normalisé). Entrées : UV, WetMap (texture), NormalWS, LocalPosM (position objet en
+	 * mètres), FrostSeed (seuil de gel lu à l'UV), paramètres.
+	 * Sortie : (humidité, couverture des gouttelettes, bord des gouttelettes, voile) ; sorties additionnelles WetNormal
+	 * (monde), FrostOut (givre, zone gelée, plumes, verglas) et Sparkle (scintillement).
+	 * Bruit : gradient 3D haché (pcg3d) au lieu de mx_noise_float de three/tsl : même rôle, valeurs différentes.
 	 */
 	inline const TCHAR* Wetness = TEXT(R"HLSL(
 struct FDropSweatHash
@@ -19,6 +23,36 @@ struct FDropSweatHash
 		uint S = uint(Seed) * 747796405u + 2891336453u;
 		uint W = ((S >> ((S >> 28u) + 4u)) ^ S) * 277803737u;
 		return float((W >> 22u) ^ W) * (1.0 / 4294967296.0);
+	}
+	uint3 Pcg3(uint3 V)
+	{
+		V = V * 1664525u + 1013904223u;
+		V.x += V.y * V.z; V.y += V.z * V.x; V.z += V.x * V.y;
+		V ^= V >> 16u;
+		V.x += V.y * V.z; V.y += V.z * V.x; V.z += V.x * V.y;
+		return V;
+	}
+	float3 Grad(float3 C)
+	{
+		uint3 R = Pcg3(asuint(int3(C)));
+		return float3(R & 0xffffu) / 32767.5 - 1.0;
+	}
+	// bruit de gradient 3D, environ [−1, 1]
+	float Noise(float3 P)
+	{
+		float3 I = floor(P), F = P - I;
+		float3 U = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
+		float N000 = dot(Grad(I), F);
+		float N100 = dot(Grad(I + float3(1, 0, 0)), F - float3(1, 0, 0));
+		float N010 = dot(Grad(I + float3(0, 1, 0)), F - float3(0, 1, 0));
+		float N110 = dot(Grad(I + float3(1, 1, 0)), F - float3(1, 1, 0));
+		float N001 = dot(Grad(I + float3(0, 0, 1)), F - float3(0, 0, 1));
+		float N101 = dot(Grad(I + float3(1, 0, 1)), F - float3(1, 0, 1));
+		float N011 = dot(Grad(I + float3(0, 1, 1)), F - float3(0, 1, 1));
+		float N111 = dot(Grad(I + float3(1, 1, 1)), F - float3(1, 1, 1));
+		float X0 = lerp(lerp(N000, N100, U.x), lerp(N010, N110, U.x), U.y);
+		float X1 = lerp(lerp(N001, N101, U.x), lerp(N011, N111, U.x), U.y);
+		return lerp(X0, X1, U.z) * 1.6;
 	}
 };
 FDropSweatHash Hs;
@@ -33,7 +67,8 @@ int2 Hi = int2(Size) - 1;
 int2 C0 = clamp(int2(I0), int2(0, 0), Hi);
 int2 C1 = clamp(int2(I0) + 1, int2(0, 0), Hi);
 float W[4];
-float Since = 1e6;
+float Sn[4];
+float Cap = max(RegrowTime, 1e-3) * 4.0;
 [unroll] for (int S = 0; S < 4; ++S)
 {
 	int2 C = int2((S & 1) ? C1.x : C0.x, (S & 2) ? C1.y : C0.y);
@@ -44,54 +79,202 @@ float Since = 1e6;
 	float W1 = T.b * saturate(1.0 - Age.x / DryTime);
 	float W2 = T.a * saturate(1.0 - Age.y / DryTime);
 	W[S] = max(W1, W2);
-	Since = min(Since, min(T.b > 0 ? Age.x : 1e6, T.a > 0 ? Age.y : 1e6));
+	Sn[S] = min(Cap, min(T.b > 0 ? Age.x : 1e6, T.a > 0 ? Age.y : 1e6));
 }
 float Wl = lerp(lerp(W[0], W[1], F.x), lerp(W[2], W[3], F.x), F.y);
 // relief : poids quintiques (dérivée continue d'un texel à l'autre)
 float2 G = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
 float Wh = lerp(lerp(W[0], W[1], G.x), lerp(W[2], W[3], G.x), G.y);
+float Since = lerp(lerp(Sn[0], Sn[1], G.x), lerp(Sn[2], Sn[3], G.x), G.y);
 if (WetOverride >= 0) { Wl = WetOverride; Wh = 0; }
 float Wet = Wl * K;
 float WetH = Wh * K;
 
-// micro-condensation : une goutte au plus par cellule de 1 mm, cellules hachées en espace UV
-float2 Q = UV * (MetersPerUV / 1e-3);
-float2 Cell = floor(Q);
-float H0 = Hs.H(Cell.x * 157.1 + Cell.y * 311.7);
-float H1 = Hs.H(Cell.x * 91.3 + Cell.y * 47.9 + 7.0);
-float H2 = Hs.H(Cell.x * 13.7 + Cell.y * 171.3 + 3.3);
-float H3 = Hs.H(Cell.x * 53.9 + Cell.y * 29.1 + 11.0);
-float RM = lerp(MicroRMin, MicroRMax, H2 * H2);
-float RC = RM / 1e-3;
-float2 Center = float2(H0, H1) * (1.0 - RC * 2.0) + RC;
-float D = length(frac(Q) - Center) / RC;
-float Present = step(H3, MicroDensity) * saturate(Since / RegrowTime) * K * MicroMask;
-float Dome = saturate(1.0 - D * D) * Present;
-float MicroH = Dome * RM * 0.58;
-float Coverage = smoothstep(0.0, 0.15, Dome);
+// buée (figures de souffle, PLAN §13.3) : trois octaves de cellules (1,4, 0,6 et 0,25 mm × FogScale) ; une gouttelette
+// au plus par cellule, qui grossit en √âge ; les grosses n'apparaissent qu'après un temps plus long ; zone sèche de
+// 1,3 r autour d'une gouttelette pour les octaves plus petites ; sous ~3 à 8 pixels par cellule, la gouttelette fond
+// dans le voile
+float FAge = min(FogAge, Since);
+float RT = max(RegrowTime, 1e-3);
+float Pres = Condensation * Intensity * (1.0 - Dryness) * MicroMask;
+float FogH = 0, Cover = 0, Rim = 0, Unres = 0, Free = 1;
+const float OCell[3] = { 1.4e-3, 0.6e-3, 0.25e-3 };
+const float ODens[3] = { 0.45, 0.75, 0.8 };
+const float ORad[3] = { 0.34, 0.36, 0.38 };
+const float OT0[3] = { 0.55, 0.2, 0.0 };
+const float OT1[3] = { 1.0, 0.75, 0.4 };
+const float OSalt[3] = { 31.7, 17.3, 5.1 };
+[unroll] for (int O = 0; O < 3; ++O)
+{
+	float2 Q = UV * (MetersPerUV / (FogScale * OCell[O]));
+	float2 Cell = floor(Q);
+	float H0 = Hs.H(Cell.x * 157.1 + Cell.y * 311.7 + OSalt[O]);
+	float H1 = Hs.H(Cell.x * 91.3 + Cell.y * 47.9 + OSalt[O] + 7.0);
+	float H2 = Hs.H(Cell.x * 13.7 + Cell.y * 171.3 + OSalt[O] + 3.3);
+	float H3 = Hs.H(Cell.x * 53.9 + Cell.y * 29.1 + OSalt[O] + 11.0);
+	float Present = step(H3, MicroDensity * ODens[O]) * Pres * Free;
+	float Gr = pow(saturate((FAge - RT * OT0[O]) / (RT * (OT1[O] - OT0[O]))), 0.5);
+	float RC = lerp(ORad[O] * 0.45, ORad[O], H2) * Gr;
+	float2 Center = float2(H0, H1) * (1.0 - 2.0 * ORad[O]) + ORad[O];
+	float D = length(frac(Q) - Center) / max(RC, 1e-4);
+	float Fw = max(length(float2(ddx(Q.x), ddx(Q.y))), length(float2(ddy(Q.x), ddy(Q.y))));
+	float Vis = (1.0 - smoothstep(0.12, 0.3, Fw)) * LodMask;
+	float Inside = step(D, 1.0) * step(1e-4, RC) * Present;
+	float Dome = saturate(1.0 - D * D) * Present * Vis;
+	FogH = max(FogH, Dome * RC * FogScale * OCell[O] * 0.7);
+	Cover = max(Cover, Inside * Vis);
+	Rim = max(Rim, Inside * Vis * smoothstep(0.5, 1.0, D));
+	Unres += Present * (1.0 - Vis) * RC * RC * 3.14;
+	Free *= 1.0 - Present * step(D, 1.3) * step(1e-4, RC);
+}
+// voile : gouttelettes sous le pixel ; se forme en ~0,15 T après le passage d'une goutte ; buée dense seulement
+float Veil = Pres * smoothstep(0.2, 0.5, MicroDensity) * saturate(FAge / (RT * 0.15)) * min(0.55 + Unres * 0.6, 1.0) * (1.0 - Cover) * FogVeil;
+
+// givre (PLAN §13.4) : front au seuil FrostSeed ; plumes (bruit « en crête » sur deux échelles, ~2 et 0,7 mm) ;
+// épaisseur croissante après le passage du front, ajourée ; buée gelée ; verglas sur les traînées mouillées
+float3 PL = LocalPosM;
+// saturate : le bruit de gradient dépasse parfois 1 en valeur absolue, et pow d'un négatif donne NaN (exp2(log2))
+float R1 = saturate(1.0 - abs(Hs.Noise(PL * 520.0)));
+float R2 = saturate(1.0 - abs(Hs.Noise(PL * 1500.0 + 7.1)));
+float Plume = pow(R1, 3.0) * 0.6 + pow(R2, 4.0) * 0.4;
+float Low = Hs.Noise(PL * 160.0 + 3.3);
+float FQ = Frost - FrostSeed + Low * 0.03 + (Plume - 0.5) * 0.05;
+float Cov = Frost > 0 ? smoothstep(0.0, 0.04, FQ) : 0.0;
+float Thick = saturate((Frost - FrostSeed) / 0.35);
+float Patch = smoothstep(-0.4, 0.5, Low);
+float Full = smoothstep(0.15, 0.75, Plume) * 0.55 + Patch * 0.3 + smoothstep(0.35, 0.1, FrostSeed) * 0.25;
+float Density = Cov * lerp(smoothstep(0.35, 0.8, Plume + Thick * 0.45) * (Thick * 0.6 + 0.4), saturate(Full), smoothstep(0.6, 1.0, Thick));
+FrostOut = float4(Density * (1.0 - Wet * 0.6), Cov, Plume, Cov * Wet);
+// scintillement : une facette sur ~70 par cellule de 0,3 mm s'allume pour une direction de vue donnée
+float3 SC = floor(PL * 3000.0);
+float3 VQ = floor(-Parameters.CameraVector * 7.0);
+Sparkle = step(0.986, Hs.H(abs(SC.x * 12.9 + SC.y * 78.2 + SC.z * 37.7 + VQ.x * 3.1 + VQ.y * 5.7 + VQ.z * 9.3) + 0.5)) * FrostOut.x;
 
 // normale : gradient d'écran de la hauteur (m), repère d'écran normalisé, comme wetness.ts
-float Height = WetH * FilmHeight * 0.002 + MicroH;
+float Height = WetH * FilmHeight * 0.002 + FogH + FrostOut.x * Plume * 2.5e-4;
 float2 DH = float2(ddx(Height), ddy(Height));
 float3 Pos = Parameters.WorldPosition_CamRelative;
 float3 SX = normalize(ddx(Pos));
 float3 SY = normalize(ddy(Pos));
 float3 N = normalize(NormalWS);
-float3 R1 = cross(SY, N);
-float3 R2 = cross(N, SX);
-float Det = dot(SX, R1);
-float3 Grad = sign(Det) * (DH.x * R1 + DH.y * R2);
-WetNormal = normalize(abs(Det) * N - Grad);
-return float4(Wet, Coverage, WetH, Since);
+float3 R1v = cross(SY, N);
+float3 R2v = cross(N, SX);
+float Det = dot(SX, R1v);
+float3 Grad = sign(Det) * (DH.x * R1v + DH.y * R2v);
+float3 WN = abs(Det) * N - Grad;
+// repli sur la normale géométrique si le repère d'écran dégénère (dérivées nulles ou non finies)
+WetNormal = dot(WN, WN) > 1e-20 && all(abs(WN) < 1e10) ? normalize(WN) : N;
+return float4(Wet, Cover, Rim, Veil);
 )HLSL");
 
-	/** Application aux attributs : couleur (sortie principale), rugosité, vernis et sa rugosité (sorties additionnelles). */
+	/**
+	 * Application aux attributs : couleur (sortie principale), rugosité, vernis et sa rugosité, émissif (sorties
+	 * additionnelles). Humidité, puis buée (voile éclairci et mat, gouttelettes à bord sombre et cœur clair), puis givre
+	 * (blanc rugueux, buée gelée en grains, verglas lisse, scintillement), comme wetness.ts.
+	 */
 	inline const TCHAR* WetApply = TEXT(R"HLSL(
-float Wet = Sample.x;
-OutRoughness = lerp(lerp(Roughness, WetRoughness, Wet), 0.03, Sample.y);
-OutClearCoat = max(ClearCoat, Wet * 0.4);
+float Wet = Sample.x, Cover = Sample.y, Rim = Sample.z, Veil = Sample.w;
+float Amt = FrostS.x, Frozen = FrostS.y, Glaze = FrostS.w;
+float R = lerp(lerp(lerp(Roughness, WetRoughness, Wet), 0.55, Veil), 0.03, Cover);
+OutRoughness = lerp(lerp(R, 0.75, Amt), 0.06, Glaze * 0.8);
+float Coat = max(ClearCoat, Wet * 0.4) * (1.0 - Veil * 0.85);
+OutClearCoat = max(Coat * (1.0 - Amt), Glaze);
 OutClearCoatRoughness = lerp(ClearCoatRoughness, 0.05, Wet);
-return BaseColor * lerp(1.0, Darken, Wet * Porosity);
+OutEmissive = float3(1.4, 1.45, 1.6) * Sparkle * Intensity;
+float3 C = BaseColor * lerp(1.0, Darken, Wet * Porosity);
+C = lerp(C, float3(0.62, 0.64, 0.66), Veil * 0.32) * lerp(1.0, lerp(1.18, 0.5, Rim), Cover);
+C = lerp(lerp(C, float3(0.9, 0.93, 0.97), Frozen * Cover * 0.3 * (1.0 - Amt)), float3(0.84, 0.88, 0.93), Amt * 0.7) + Glaze * 0.06;
+return C;
+)HLSL");
+
+	/**
+	 * Forme d'une goutte selon sa taille (PLAN §13.1, contrat docs/SHAPE.md, port de dropShapePoint de
+	 * packages/three/src/dropShape.ts), au sommet : calotte de rayon R aplatie par la gravité normale (hauteur de
+	 * flaque 2 ℓc sin(θ/2)), anneaux tirés vers rhoMax, arrière allongé et resserré en coin, hauteur basculée et
+	 * pendante, affaissement le long de la pente borné à 0,35 a ; goutte gelée : +9 % de hauteur et pointe à l'apex.
+	 * Calotte unité générée (UV.x = s de 0 à l'apex à 1 au bord, UV.y = azimut / 2π). Données par instance (composant) :
+	 * fondu, pendant, graine, asymétrie, étirement, rayon de contact A (unités de la trame), gel. A = 0 (Niagara, sans
+	 * données par instance) ou goutte en vol : pas de déformation. Renvoie le décalage en espace d'instance (la
+	 * transformation d'instance de ComputeDropTransform reste celle de l'ancienne calotte étirée, pour les bornes) ;
+	 * sorties additionnelles ShapeN (normale monde) et RimFz (bord, gel 0..2).
+	 */
+	inline const TCHAR* DropWPO = TEXT(R"HLSL(
+ShapeN = normalize(VertexN);
+RimFz = float2(saturate(UV.x * UV.x), 0);
+float A = CA;
+if (Falling > 0.5 || A <= 0) return float3(0, 0, 0);
+float3 Tw = normalize(AxisX), Bw = normalize(AxisY), Nw = normalize(AxisZ);
+float GT = dot(Gravity, Tw), GB = dot(Gravity, Bw), GN = dot(Gravity, Nw);
+float Seed = CSeed, St = max(1.0, CStretch), Pend = CPend, Asym = CAsym;
+float Fz = saturate(CFrozen);
+// grandeurs par goutte (dropShapeConsts)
+float Theta = clamp(radians(ContactDeg) * (1.0 + (Seed - 0.5) * 0.25), 0.05, 3.0);
+float SinT = sin(Theta), CosT = cos(Theta);
+float R = A / SinT;
+float H0 = R * (1.0 - CosT);
+float Hp = 2.0 * Capillary * sin(Theta * 0.5);
+float Cc = max(0.0, -GN) / Hp;
+float Qa = H0 * Cc;
+float Fa = pow(1.0 + Qa * Qa * Qa * Qa, -0.25);
+float H1 = H0 * Fa, Loss = 1.0 - Fa;
+float RhoMax = Theta <= 1.5707963 ? A : R;
+float Stt = length(float2(GT, GB));
+float Bo = (A / Capillary) * (A / Capillary);
+float HF = H1 * (1.0 + 1.2 * Pend);
+float Ks = min(0.5 * Sag * Bo * Stt, 0.35 * A / max(HF, 1e-9));
+float2 Dd = Stt > 1e-9 ? float2(GT, GB) / Stt : float2(0, 0);
+// point du dôme (dropShapePoint)
+float S = saturate(UV.x);
+float Az = UV.y * 6.28318530718;
+float Ca = cos(Az), Sa = sin(Az);
+float Ey = 1.0 + (Seed - 0.5) * 0.12;
+float Phi = S * Theta;
+float Rho0 = R * sin(Phi), Z0 = R * (cos(Phi) - CosT);
+float Drho0 = R * cos(Phi) * Theta, Dz0 = -R * sin(Phi) * Theta;
+float Qz = Z0 * Cc;
+float Ff = pow(1.0 + Qz * Qz * Qz * Qz, -0.25);
+float M = sin(3.14159265 * S), Dm = 3.14159265 * cos(3.14159265 * S);
+float Rho = Rho0 + (RhoMax - Rho0) * Loss * M;
+float Zz = Z0 * Ff;
+float Drho = Drho0 * (1.0 - Loss * M) + (RhoMax - Rho0) * Loss * Dm;
+float Ff2 = Ff * Ff;
+float Dz = Ff2 * Ff2 * Ff * Dz0;
+float L = max(length(float2(Drho, Dz)), 1e-12);
+float Nr = -Dz / L, Nzp = Drho / L;
+// goutte gelée (PLAN §13.4) : +9 % de hauteur et pointe conique à l'apex
+float TipW = saturate(1.0 - S / 0.3);
+Zz = Zz * (1.0 + 0.09 * Fz) + Fz * 0.15 * H1 * TipW * TipW;
+Nr += Fz * 0.37 * TipW * Nzp;
+float Lt = max(length(float2(Nr, Nzp)), 1e-9);
+Nr /= Lt; Nzp /= Lt;
+float Rim = saturate(1.0 - (Nzp - CosT) / max(1.0 - CosT, 1e-4));
+float X = Rho * Ca, Y = Rho * Sa * Ey;
+float Nx = Nr * Ca, Ny = Nr * Sa / Ey, Nz = Nzp;
+// glisse : arrière allongé et resserré en coin au-delà d'un étirement de 1,3
+float Sx = X < 0 ? St : 1.0;
+float Corner = X < 0 ? min(0.7, max(0.0, (St - 1.3) / 0.9)) * pow(min(1.0, -X / A), 1.5) : 0.0;
+X *= Sx; Y *= 1.0 - Corner;
+Nx /= Sx; Ny /= max(1.0 - Corner, 0.05);
+// hauteur basculée vers l'avant, pendante : allongement et col
+float Tilt = max(0.2, 1.0 + Asym * (X / Sx) / A);
+float Sz = (1.0 + 1.2 * Pend) * Tilt;
+float Neck = 1.0 - 0.25 * Pend * Zz / max(H1, 1e-9);
+X *= Neck; Y *= Neck;
+float Zf = Zz * Sz;
+Nx /= Neck; Ny /= Neck; Nz /= Sz;
+// affaissement le long de la pente
+X += Ks * Dd.x * Zf; Y += Ks * Dd.y * Zf;
+Nz -= Ks * (Dd.x * Nx + Dd.y * Ny);
+float3 Nl = normalize(float3(Nx, Ny, Nz));
+ShapeN = normalize(Tw * Nl.x + Bw * Nl.y + Nw * Nl.z);
+RimFz = float2(Rim, clamp(CFrozen, 0.0, 2.0));
+// espace d'instance de ComputeDropTransform : calotte dessinée (angle DrawnDeg) mise à l'échelle
+// (A (1 + étirement) / 2, A · Ey, A · Hr · (1 + 1,2 pendant)), centre reculé de A (étirement − 1) / 2
+float ThC = radians(clamp(ContactDeg * (1.0 + (Seed - 0.5) * 0.25), 5.0, 175.0));
+float ThD = radians(clamp(DrawnDeg, 5.0, 175.0));
+float Hr = ((1.0 - cos(ThC)) / sin(ThC)) / ((1.0 - cos(ThD)) / sin(ThD));
+float3 Pl = float3((X + A * (St - 1.0) * 0.5) / (A * (1.0 + St) * 0.5), Y / (A * Ey), Zf / (A * Hr * (1.0 + 1.2 * Pend)));
+return Pl - LocalPos;
 )HLSL");
 
 	/**
@@ -104,7 +287,7 @@ return BaseColor * lerp(1.0, Darken, Wet * Porosity);
 	 * (DeferredShadingRenderer.cpp, r.Translucency.StandardSeparated à 0 par défaut).
 	 */
 	inline const TCHAR* DropShape = TEXT(R"HLSL(
-float Rim = Falling > 0.5 ? 0.5 : saturate(UV.x * UV.x);
+float Rim = Falling > 0.5 ? 0.5 : RimIn;
 float3 N = normalize(AxisZ);
 float3 T = normalize(AxisX);
 float3 B = normalize(AxisY);
@@ -120,7 +303,7 @@ float Caustic = Falling > 0.5 ? 0.0 : Away * Away * saturate(Ln) * smoothstep(0.
 // (repère vue d'Unreal : x à droite, y en haut, comme celui de Three.js ; UV de vue vers le bas dans les deux)
 float A = length(AxisY); // rayon de contact (largeur de l'instance, à la variation de graine près)
 float S = A / max(Depth, 1e-3) * 0.5 * Refract;
-float3 NV = normalize(TransformWorldVectorToView(Parameters.WorldNormal));
+float3 NV = normalize(TransformWorldVectorToView(ShapeNWS));
 float2 P = float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]);
 SceneUV = GetViewportUV(Parameters) - float2(NV.x * P.x, -NV.y * P.y) * S;
 return float4(Rim, Caustic * smoothstep(0.45, 0.9, Rim), 0, 0);

@@ -19,6 +19,9 @@
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionLocalPosition.h"
+#include "Materials/MaterialExpressionDivide.h"
+#include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
@@ -242,13 +245,13 @@ UTexture2D* DropSweatContent::BuildDryTexture(const FString& Path, FReport& Repo
 	return Tex;
 }
 
-UTexture2D* DropSweatContent::BuildFullMaskTexture(const FString& Path, FReport& Report)
+UTexture2D* DropSweatContent::BuildFullMaskTexture(const FString& Path, FReport& Report, uint8 Value)
 {
 	UTexture2D* Tex = FindOrCreate<UTexture2D>(Path, Report);
 	if (!Tex) return nullptr;
 	FDropSweatImage Full;
 	Full.Width = Full.Height = 1;
-	Full.Data.Init(255, 1);
+	Full.Data.Init(Value, 1);
 	UDropSweatAssetFactory::FillMaskTexture(Tex, Full);
 	Report.Assets.Add(Tex);
 	return Tex;
@@ -271,6 +274,8 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	M->bScreenSpaceReflections = true;
 	M->RefractionMethod = RM_None;
 	M->TwoSided = false;
+	// normale de la forme (DropWPO) donnée en monde
+	M->bTangentSpaceNormal = false;
 	bool bRecompile = false;
 	for (EMaterialUsage Usage : { MATUSAGE_InstancedStaticMeshes, MATUSAGE_NiagaraMeshParticles }) UMaterialEditingLibrary::SetMaterialUsage(M, Usage, bRecompile);
 
@@ -297,9 +302,61 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	auto* AxisY = InstanceAxis(M, FLinearColor(0, 1, 0, 0), Origin, -2400, -200);
 	auto* AxisZ = InstanceAxis(M, FLinearColor(0, 0, 1, 0), Origin, -2400, -100);
 
+	// forme selon la taille (étape 5, docs/SHAPE.md) : décalage des sommets de la calotte, au sommet. Données par
+	// instance écrites par le composant (UpdateInstances) : 0 fondu, 1 pendant, 2 graine, 3 asymétrie, 4 étirement,
+	// 5 rayon de contact (unités de la trame), 6 gel ; 0 par défaut (Niagara) : pas de déformation
+	auto* Contact = Scalar(M, TEXT("DropSweat_ContactAngle"), 90.f, -3000, 400);
+	auto* Drawn = Scalar(M, TEXT("DropSweat_DrawnContact"), 90.f, -3000, 500);
+	auto* Capillary = Scalar(M, TEXT("DropSweat_CapillaryLength"), 0.27f, -3000, 600);
+	auto* Sag = Scalar(M, TEXT("DropSweat_Sag"), 1.f, -3000, 700);
+	auto* Gravity = Vector(M, TEXT("DropSweat_Gravity"), FLinearColor(0.f, 0.f, -1.f, 0.f), -3000, 800);
+	auto Data = [&](int32 Index) {
+		auto* D = Node<UMaterialExpressionPerInstanceCustomData>(M, -3000, 900 + Index * 100);
+		D->DataIndex = Index;
+		D->ConstDefaultValue = 0.f;
+		return D;
+	};
+	auto VertexAxis = [&](const FLinearColor& Axis, int32 Y) {
+		auto* C = Node<UMaterialExpressionConstant3Vector>(M, -3200, Y);
+		C->Constant = Axis;
+		auto* T = Node<UMaterialExpressionTransform>(M, -3000, Y);
+		T->TransformSourceType = TRANSFORMSOURCE_Instance;
+		T->TransformType = TRANSFORM_World;
+		T->Input.Connect(0, C);
+		return T;
+	};
+	auto* LocalPos = Node<UMaterialExpressionLocalPosition>(M, -3000, -700);
+	LocalPos->LocalOrigin = ELocalPositionOrigin::Instance;
+	LocalPos->IncludedOffsets = EPositionIncludedOffsets::ExcludeOffsets;
+	auto* VertexN = Node<UMaterialExpressionVertexNormalWS>(M, -3000, -600);
+	auto* Wpo = Custom(M, TEXT("DropSweatDropWPO"), DropSweatMaterialCode::DropWPO, CMOT_Float3,
+		{ { TEXT("UV"), FPin(UV) }, { TEXT("LocalPos"), FPin(LocalPos) }, { TEXT("VertexN"), FPin(VertexN) },
+		  { TEXT("AxisX"), FPin(VertexAxis(FLinearColor(1, 0, 0, 0), -500)) }, { TEXT("AxisY"), FPin(VertexAxis(FLinearColor(0, 1, 0, 0), -400)) },
+		  { TEXT("AxisZ"), FPin(VertexAxis(FLinearColor(0, 0, 1, 0), -300)) },
+		  { TEXT("CPend"), FPin(Data(1)) }, { TEXT("CSeed"), FPin(Data(2)) }, { TEXT("CAsym"), FPin(Data(3)) },
+		  { TEXT("CStretch"), FPin(Data(4)) }, { TEXT("CA"), FPin(Data(5)) }, { TEXT("CFrozen"), FPin(Data(6)) },
+		  { TEXT("ContactDeg"), FPin(Contact) }, { TEXT("DrawnDeg"), FPin(Drawn) }, { TEXT("Capillary"), FPin(Capillary) },
+		  { TEXT("Sag"), FPin(Sag) }, { TEXT("Gravity"), FPin(Gravity) }, { TEXT("Falling"), FPin(Falling) } },
+		{ { TEXT("ShapeN"), CMOT_Float3 }, { TEXT("RimFz"), CMOT_Float2 } }, -2600, -500);
+	auto* WpoWorld = Node<UMaterialExpressionTransform>(M, -2300, -600);
+	WpoWorld->TransformSourceType = TRANSFORMSOURCE_Instance;
+	WpoWorld->TransformType = TRANSFORM_World;
+	WpoWorld->Input.Connect(0, Wpo);
+	auto* ShapeN = Node<UMaterialExpressionVertexInterpolator>(M, -2300, -500);
+	ShapeN->Input.Connect(1, Wpo);
+	auto* RimFz = Node<UMaterialExpressionVertexInterpolator>(M, -2300, -400);
+	RimFz->Input.Connect(2, Wpo);
+	auto* Rim = Node<UMaterialExpressionComponentMask>(M, -2000, -400);
+	Rim->R = true;
+	Rim->Input.Connect(0, RimFz);
+	auto* Frozen = Node<UMaterialExpressionComponentMask>(M, -2000, -300);
+	Frozen->G = true;
+	Frozen->Input.Connect(0, RimFz);
+
 	auto* Shape = Custom(M, TEXT("DropSweatDropShape"), DropSweatMaterialCode::DropShape, CMOT_Float4,
 		{ { TEXT("UV"), FPin(UV) }, { TEXT("AxisX"), FPin(AxisX) }, { TEXT("AxisY"), FPin(AxisY) }, { TEXT("AxisZ"), FPin(AxisZ) },
-		  { TEXT("LightDir"), FPin(LightDir) }, { TEXT("Falling"), FPin(Falling) }, { TEXT("Depth"), FPin(Depth) }, { TEXT("Refract"), FPin(Refract) } },
+		  { TEXT("LightDir"), FPin(LightDir) }, { TEXT("Falling"), FPin(Falling) }, { TEXT("Depth"), FPin(Depth) }, { TEXT("Refract"), FPin(Refract) },
+		  { TEXT("RimIn"), FPin(Rim) }, { TEXT("ShapeNWS"), FPin(ShapeN) } },
 		{ { TEXT("SceneUV"), CMOT_Float2 } }, -1000, -200);
 
 	// fond : couleur de scène (opaques seuls) à l'UV de la loupe (sortie 1 de DropShape)
@@ -313,17 +370,26 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 		TEXT("if (Debug > 1.5) return float3(frac(SceneUV * 8.0), 0);\n")
 		TEXT("if (Debug > 0.5) return float3(Shape.x, Shape.y, 0) * 4.0;\n")
 		TEXT("float3 Behind = Tint.rgb * (1.0 - smoothstep(0.55, 1.0, Shape.x) * RimDark);\n")
-		TEXT("return Scene.rgb * Behind + float3(1.0, 0.98, 0.94) * Caustic * Shape.y;"), CMOT_Float3,
+		// glace (dropMaterial.ts) : légère teinte en gelant, givre vers le bord apparent ensuite ; caustique éteinte
+		TEXT("float Fz = min(Frozen, 1.0), Rime = saturate(Frozen - 1.0);\n")
+		TEXT("float3 IceCol = lerp(float3(0.6, 0.66, 0.72), float3(0.85, 0.89, 0.94), Rime);\n")
+		TEXT("float3 Iced = lerp(Scene.rgb * Behind, IceCol, smoothstep(0.0, 1.0, Fz) * 0.1 + Rime * lerp(0.06, 0.3, smoothstep(0.4, 0.95, Shape.x)));\n")
+		TEXT("return Iced + float3(1.0, 0.98, 0.94) * Caustic * Shape.y * (1.0 - Fz);"), CMOT_Float3,
 		{ { TEXT("Shape"), FPin(Shape) }, { TEXT("SceneUV"), FPin(Shape, 1) }, { TEXT("Scene"), FPin(Scene) }, { TEXT("Tint"), FPin(Tint) },
-		  { TEXT("RimDark"), FPin(RimDark) }, { TEXT("Caustic"), FPin(Caustic) }, { TEXT("Debug"), FPin(Debug) } }, {}, -700, 150);
+		  { TEXT("RimDark"), FPin(RimDark) }, { TEXT("Caustic"), FPin(Caustic) }, { TEXT("Debug"), FPin(Debug) }, { TEXT("Frozen"), FPin(Frozen) } }, {}, -700, 150);
+	auto* IceRough = Custom(M, TEXT("DropSweatIceRoughness"),
+		TEXT("return lerp(lerp(Roughness, 0.18, min(Frozen, 1.0)), 0.3, saturate(Frozen - 1.0));"), CMOT_Float1,
+		{ { TEXT("Roughness"), FPin(Roughness) }, { TEXT("Frozen"), FPin(Frozen) } }, {}, -700, 350);
 	auto* Black = Node<UMaterialExpressionConstant3Vector>(M, -400, 200);
 	Black->Constant = FLinearColor(0, 0, 0, 0);
 
 	bool bOk = true;
 	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Black, FString(), MP_BaseColor);
 	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Const(M, 0.25f, -400, 250), FString(), MP_Specular);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Roughness, FString(), MP_Roughness);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(IceRough, FString(), MP_Roughness);
 	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Emissive, FString(), MP_EmissiveColor);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(WpoWorld, FString(), MP_WorldPositionOffset);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(ShapeN, FString(), MP_Normal);
 	// couvrante : le fond est déjà dans l'émissif, et le spéculaire n'est pas atténué par l'opacité
 	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Const(M, 1.f, -400, 300), FString(), MP_Opacity);
 	if (!bOk) Report.Errors.Add(Path + TEXT(" : sortie de matériau non connectée"));
@@ -334,7 +400,7 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	return M;
 }
 
-UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, UTexture2D* Dry, UTexture2D* FullMask, FReport& Report)
+UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, UTexture2D* Dry, UTexture2D* FullMask, UTexture2D* NoFrost, FReport& Report)
 {
 	UMaterialFunction* F = FindOrCreate<UMaterialFunction>(Path, Report);
 	if (!F || !Dry) return nullptr;
@@ -392,11 +458,15 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	auto* Film = P(TEXT("DropSweat_FilmHeight"), 1.f);
 	auto* Mpu = P(TEXT("DropSweat_MetersPerUV"), 1.f);
 	auto* MicroDensity = P(TEXT("DropSweat_MicroDensity"), 0.f);
-	auto* MicroRMin = P(TEXT("DropSweat_MicroRadiusMin"), 0.1e-3f);
-	auto* MicroRMax = P(TEXT("DropSweat_MicroRadiusMax"), 0.4e-3f);
 	auto* MicroMask = P(TEXT("DropSweat_MicroMask"), 1.f);
 	auto* Regrow = P(TEXT("DropSweat_RegrowTime"), 6.f);
 	auto* Override = P(TEXT("DropSweat_WetOverride"), -1.f);
+	// buée et givre (étape 5) : pilotés par le jeu à travers le composant (Condensation, FogAge, Frost)
+	auto* Condensation = P(TEXT("DropSweat_Condensation"), 1.f);
+	auto* FogAge = P(TEXT("DropSweat_FogAge"), 1e6f);
+	auto* FogScale = P(TEXT("DropSweat_FogScale"), 1.f);
+	auto* FogVeil = P(TEXT("DropSweat_FogVeil"), 1.f);
+	auto* Frost = P(TEXT("DropSweat_Frost"), 0.f);
 
 	// masque d'émission (bloc MASK, étape 4.1) : lu à l'UV du support, filtré, il multiplie la micro-condensation
 	// (PLAN §5.3.4 : présence = intensité × masque × repousse). Défaut : texture pleine.
@@ -406,29 +476,48 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	MaskMap->Texture = FullMask;
 	MaskMap->SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(FullMask);
 	MaskMap->Coordinates.Connect(0, InUV);
-	auto* MicroMasked = Node<UMaterialExpressionMultiply>(F, -1600, Y);
-	MicroMasked->A.Connect(0, MicroMask);
-	MicroMasked->B.Connect(1, MaskMap); // sortie R
+	// seuil de gel (frostSeed) rastérisé à l'UV du support par le composant ; défaut 0,5 (texture grise)
+	auto* FrostSeed = Node<UMaterialExpressionTextureSampleParameter2D>(F, -2000, Y + 250);
+	FrostSeed->ParameterName = TEXT("DropSweat_FrostSeed");
+	FrostSeed->Group = TEXT("DropSweat");
+	FrostSeed->Texture = NoFrost ? NoFrost : FullMask;
+	FrostSeed->SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(FrostSeed->Texture);
+	FrostSeed->Coordinates.Connect(0, InUV);
+	// position objet en mètres (unités Unreal / 100), avant skinning : le motif du givre suit la peau
+	auto* LocalPos = Node<UMaterialExpressionLocalPosition>(F, -2000, Y + 500);
+	LocalPos->LocalOrigin = ELocalPositionOrigin::InstancePreSkinning;
+	LocalPos->IncludedOffsets = EPositionIncludedOffsets::ExcludeOffsets;
+	auto* LocalPosM = Node<UMaterialExpressionMultiply>(F, -1700, Y + 500);
+	LocalPosM->A.Connect(0, LocalPos);
+	LocalPosM->ConstB = 0.01f;
+	// la position avant skinning n'existe qu'au sommet : interpolée vers le pixel
+	auto* LocalPosV = Node<UMaterialExpressionVertexInterpolator>(F, -1500, Y + 500);
+	LocalPosV->Input.Connect(0, LocalPosM);
 
 	auto* ToWorld = Node<UMaterialExpressionTransform>(F, -1600, -200);
 	ToWorld->TransformSourceType = TRANSFORMSOURCE_Tangent;
 	ToWorld->TransformType = TRANSFORM_World;
 	ToWorld->Input.Connect(0, InNormal);
 
+	// MicroMask : masque d'émission (R de la carte) ; LodMask : niveau de détail (paramètre DropSweat_MicroMask)
 	auto* Wet = Custom(F, TEXT("DropSweatWetness"), DropSweatMaterialCode::Wetness, CMOT_Float4,
 		{ { TEXT("UV"), FPin(InUV) }, { TEXT("WetMap"), FPin(WetMap) }, { TEXT("NormalWS"), FPin(ToWorld) },
+		  { TEXT("LocalPosM"), FPin(LocalPosV) }, { TEXT("FrostSeed"), FPin(FrostSeed, 1) },
 		  { TEXT("Time"), FPin(Time) }, { TEXT("Loop"), FPin(Loop) }, { TEXT("DryTime"), FPin(DryTime) },
 		  { TEXT("Intensity"), FPin(Intensity) }, { TEXT("Dryness"), FPin(Dryness) }, { TEXT("FilmHeight"), FPin(Film) },
-		  { TEXT("MetersPerUV"), FPin(Mpu) }, { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MicroRMin"), FPin(MicroRMin) },
-		  { TEXT("MicroRMax"), FPin(MicroRMax) }, { TEXT("MicroMask"), FPin(MicroMasked) }, { TEXT("RegrowTime"), FPin(Regrow) },
-		  { TEXT("WetOverride"), FPin(Override) } },
-		{ { TEXT("WetNormal"), CMOT_Float3 } }, -1200, 0);
+		  { TEXT("MetersPerUV"), FPin(Mpu) }, { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MicroMask"), FPin(MaskMap, 1) },
+		  { TEXT("LodMask"), FPin(MicroMask) }, { TEXT("RegrowTime"), FPin(Regrow) }, { TEXT("WetOverride"), FPin(Override) },
+		  { TEXT("Condensation"), FPin(Condensation) }, { TEXT("FogAge"), FPin(FogAge) }, { TEXT("FogScale"), FPin(FogScale) },
+		  { TEXT("FogVeil"), FPin(FogVeil) }, { TEXT("Frost"), FPin(Frost) } },
+		{ { TEXT("WetNormal"), CMOT_Float3 }, { TEXT("FrostOut"), CMOT_Float4 }, { TEXT("Sparkle"), CMOT_Float1 } }, -1200, 0);
 
 	auto* Apply = Custom(F, TEXT("DropSweatWetApply"), DropSweatMaterialCode::WetApply, CMOT_Float3,
-		{ { TEXT("Sample"), FPin(Wet) }, { TEXT("BaseColor"), FPin(InColor) }, { TEXT("Roughness"), FPin(InRough) },
+		{ { TEXT("Sample"), FPin(Wet) }, { TEXT("FrostS"), FPin(Wet, 2) }, { TEXT("Sparkle"), FPin(Wet, 3) },
+		  { TEXT("BaseColor"), FPin(InColor) }, { TEXT("Roughness"), FPin(InRough) },
 		  { TEXT("ClearCoat"), FPin(InCoat) }, { TEXT("ClearCoatRoughness"), FPin(InCoatRough) }, { TEXT("Darken"), FPin(Darken) },
-		  { TEXT("Porosity"), FPin(Porosity) }, { TEXT("WetRoughness"), FPin(WetRough) } },
-		{ { TEXT("OutRoughness"), CMOT_Float1 }, { TEXT("OutClearCoat"), CMOT_Float1 }, { TEXT("OutClearCoatRoughness"), CMOT_Float1 } }, -800, -300);
+		  { TEXT("Porosity"), FPin(Porosity) }, { TEXT("WetRoughness"), FPin(WetRough) }, { TEXT("Intensity"), FPin(Intensity) } },
+		{ { TEXT("OutRoughness"), CMOT_Float1 }, { TEXT("OutClearCoat"), CMOT_Float1 }, { TEXT("OutClearCoatRoughness"), CMOT_Float1 },
+		  { TEXT("OutEmissive"), CMOT_Float3 } }, -800, -300);
 
 	auto* ToTangent = Node<UMaterialExpressionTransform>(F, -800, 0);
 	ToTangent->TransformSourceType = TRANSFORMSOURCE_World;
@@ -453,6 +542,7 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	Output(TEXT("ClearCoat"), FPin(Apply, 2), -100);
 	Output(TEXT("ClearCoatRoughness"), FPin(Apply, 3), 0);
 	Output(TEXT("Wet"), FPin(WetMask), 100);
+	Output(TEXT("Emissive"), FPin(Apply, 4), 200);
 
 	UMaterialEditingLibrary::LayoutMaterialFunctionExpressions(F);
 	F->PostEditChange();
@@ -494,6 +584,7 @@ UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMateria
 	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Normal"), MP_Normal);
 	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoat"), MP_CustomData0);
 	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoatRoughness"), MP_CustomData1);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Emissive"), MP_EmissiveColor);
 	if (!bOk) Report.Errors.Add(Path + TEXT(" : connexion de la fonction d'humidité impossible"));
 	UMaterialEditingLibrary::LayoutMaterialExpressions(M);
 	M->PostEditChange();

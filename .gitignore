@@ -23,5 +23,7 @@ unreal/DropSweatHost/Content/DropSweatDemo/
 tools/envmap/room.hdr
 # personnage squelettique de démonstration (pnpm character)
 tools/character/out/
+# plante de démonstration pour Unreal (pnpm plant)
+tools/plant/out/
 # mesures du banc UE (unreal/build.ps1 -Bench)
 tools/bench/out/

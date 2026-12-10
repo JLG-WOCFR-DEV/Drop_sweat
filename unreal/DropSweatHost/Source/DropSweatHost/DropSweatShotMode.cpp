@@ -96,13 +96,15 @@ void ADropSweatShotMode::StartPlay()
 	// static (jalon 3.8) : la capsule du personnage en maillage statique, même boucle (mesures sur support statique)
 	const bool bStaticChar = Scene == TEXT("static");
 	const bool bCharLook = bCharacter || bStaticChar;
+	// plant (jalon 5.6) : plante à feuilles sous la pluie (pnpm plant), givre et buée en option
+	const bool bPlant = Scene == TEXT("plant");
 	FString TimesArg = bCharLook ? TEXT("20,45") : TEXT("7.3,15.9");
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatTimes="), TimesArg);
 	TArray<FString> Parts;
 	TimesArg.ParseIntoArray(Parts, TEXT(","));
 	for (const FString& P : Parts) Times.Add(FCString::Atof(*P));
 	bAnim = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAnim"));
-	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : TEXT("ue");
+	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : bPlant ? TEXT("ue-plant") : TEXT("ue");
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatBench="), BenchFrames);
 	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatBench")) && BenchFrames <= 0) BenchFrames = 600;
 
@@ -158,7 +160,8 @@ void ADropSweatShotMode::StartPlay()
 		: bPosed ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterAnim.DSB_CharacterAnim")
 		: bMasked ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterMask.DSB_CharacterMask")
 		: bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
-		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
+		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic")
+		: bPlant ? TEXT("/Game/DropSweatDemo/Plant/DSB_PlantLeafRain.DSB_PlantLeafRain") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
 	UAnimSequence* Anim = bCharacter ? LoadObject<UAnimSequence>(nullptr, bUVVariant ? TEXT("/Game/DropSweatDemo/Character/SK_CharacterUV_Anim.SK_CharacterUV_Anim")
 		: TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim")) : nullptr;
@@ -200,7 +203,8 @@ void ADropSweatShotMode::StartPlay()
 	if (UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost")))
 	{
 		// personnage : instance à la couleur de peau générée par le commandlet
-		UMaterialInterface* Skin = bCharLook ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn) : nullptr;
+		UMaterialInterface* Skin = bCharLook ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn)
+			: bPlant ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Plant/MI_DropSweat_Leaf.MI_DropSweat_Leaf"), nullptr, LOAD_NoWarn) : nullptr;
 		HostMesh->SetMaterial(0, Skin ? Skin : Host);
 	}
 	// -DropSweatMicro=densité : micro-condensation du support (MID repris par le composant), pour voir le masque
@@ -209,6 +213,24 @@ void ADropSweatShotMode::StartPlay()
 	{
 		if (UMaterialInstanceDynamic* Mid = HostMesh->CreateAndSetMaterialInstanceDynamic(0)) Mid->SetScalarParameterValue(TEXT("DropSweat_MicroDensity"), Micro);
 		Prefix += FString::Printf(TEXT("-micro%02d"), FMath::RoundToInt(Micro * 100.f));
+	}
+	// -DropSweatFrost=x, -DropSweatCondensation=x, -DropSweatFogAge=s (étape 5) : givre et buée du composant ; le gel
+	// progresse au temps réel pendant l'attente de la capture (0,4 s par goutte, largement couvert)
+	float FrostArg = -1.f, CondArg = -1.f, FogAgeArg = -1.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatFrost="), FrostArg) && FrostArg >= 0.f)
+	{
+		Drops->Frost = FMath::Clamp(FrostArg, 0.f, 1.f);
+		Prefix += FString::Printf(TEXT("-frost%03d"), FMath::RoundToInt(Drops->Frost * 100.f));
+	}
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatCondensation="), CondArg) && CondArg >= 0.f)
+	{
+		Drops->Condensation = FMath::Clamp(CondArg, 0.f, 1.f);
+		Prefix += FString::Printf(TEXT("-fog%03d"), FMath::RoundToInt(Drops->Condensation * 100.f));
+	}
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatFogAge="), FogAgeArg) && FogAgeArg >= 0.f)
+	{
+		Drops->FogAge = FogAgeArg;
+		Prefix += FString::Printf(TEXT("-age%g"), FogAgeArg);
 	}
 	// lumière de l'exemple : soleil en (0,4 ; 0,8 ; 0,5) vers l'origine, glTF → Unreal (x, z, y)
 	const FDropSweatSpace Space = Binding->GetSpace();
@@ -302,8 +324,12 @@ void ADropSweatShotMode::StartPlay()
 
 	// caméra de l'exemple : (0,12 ; 0,04 ; 0,25) vers (0 ; 0 ; 0,02), champ vertical 35° à 1280 × 800 ; personnage
 	// (capsule de 0,74 m) : vu de trois quarts à 1,3 m
-	const FVector Eye = bCharLook ? ToUE(0.55, 0.55, 1.15) : ToUE(0.12, 0.04, 0.25);
-	const FVector Target = bCharLook ? ToUE(0, 0.37, 0) : ToUE(0, 0, 0.02);
+	// plante : vue « front » du Studio (pied en y = 0 ici, la scène du Studio est abaissée de 0,16 m) ; -DropSweatClose :
+	// vue « close » sur les feuilles basses
+	const bool bClose = bPlant && FParse::Param(FCommandLine::Get(), TEXT("DropSweatClose"));
+	if (bClose) Prefix += TEXT("-close");
+	const FVector Eye = bCharLook ? ToUE(0.55, 0.55, 1.15) : bClose ? ToUE(0.08, 0.22, 0.2) : bPlant ? ToUE(0.1, 0.42, 0.46) : ToUE(0.12, 0.04, 0.25);
+	const FVector Target = bCharLook ? ToUE(0, 0.37, 0) : bPlant ? ToUE(0, 0.18, 0) : ToUE(0, 0, 0.02);
 	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharLook ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
 	CameraActor = CamC->GetOwner();

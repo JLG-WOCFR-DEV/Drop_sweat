@@ -18,6 +18,7 @@ Tout est généré par le commandlet (`unreal/build.ps1 -Content`), rien n'est f
 | `Materials/MI_DropSweat_DropFalling` | instance de `M_DropSweat_Drop` pour les gouttes en vol (`DropSweat_Falling` = 1) |
 | `Textures/T_DropSweat_Dry` | carte d'humidité nulle, défaut du paramètre `DropSweat_WetMap` |
 | `Textures/T_DropSweat_FullMask` | masque d'émission plein (G8 255), défaut du paramètre `DropSweat_MaskMap` |
+| `Textures/T_DropSweat_FrostSeed` | seuil de gel neutre (G8 128), défaut de `DropSweat_FrostSeed` avant le premier givre |
 | `Niagara/NS_DropSweat_Drops` | système d'exemple : gouttes dessinées par Niagara (mode Niagara seul) |
 | `Niagara/NS_DropSweat_Splash` | système d'exemple : éclaboussures sur les impacts (mode hybride) |
 
@@ -94,9 +95,14 @@ La carte d'humidité et le masque demandent un atlas sans chevauchement. Quand l
 - le rebord sous l'orage (`ledge.glb`, `ledge-storm.dsweat`) ;
 - le personnage en sueur : `pnpm character` produit `tools/character/out/character.glb`, capsule à trois os
   balancée en boucle, et `character-sweat.dsweat`, sueur de 60 s ;
-- la carte `L_DropSweat_Demo`, qui réunit les deux supports avec leur composant.
+- la plante à feuilles sous la pluie (jalon 5.6) : `pnpm plant` produit `tools/plant/out/plant.glb` (plante du
+  Studio, 15 900 triangles, atlas de boîte) et `plant-leafrain.dsweat` (preset `leafRain`, boucle de 20 s), importés
+  dans `/Game/DropSweatDemo/Plant` avec l'instance de feuille `MI_DropSweat_Leaf` ;
+- la carte `L_DropSweat_Demo`, qui réunit le rebord et le personnage avec leur composant.
 
-`unreal/build.ps1 -Shots [-Scene character|map]` capture ces scènes en jeu. Pour le personnage et la carte, le
+`unreal/build.ps1 -Shots [-Scene character|map|plant]` capture ces scènes en jeu. Givre et buée en option, sur toute
+scène : `-Frost 0.5`, `-Condensation 1` (avec `-Micro 0.6` pour une buée dense), `-FogAge 20` ; `-Close` rapproche la
+vue de la plante ; `-Times 7.3` choisit les instants (captures dans `tools/shots/out/ue56`). Pour le personnage et la carte, le
 journal donne aussi le retard des gouttes au squelette, mesuré après les ticks d'acteurs.
 
 ## Guide d'intégration en jeu
@@ -111,6 +117,11 @@ journal donne aussi le retard des gouttes au squelette, mesuré après les ticks
 | `MaxDrawDistance` | 0 | Distance (cm) au-delà de laquelle le composant passe au niveau 2. Règle aussi la distance de disparition des instances. |
 | `bRenderWithInstancedMesh` | vrai | Faux pour un rendu par Niagara seul. |
 | `bDriveHostMaterials` | vrai | Écrit les paramètres `DropSweat_*` des matériaux du support. |
+| `Frost` | 0 | Givre (étape 5), piloté par le jeu. Un front de gel part des bords et des arêtes vives, puis des faces tournées vers le ciel du fichier. Les gouttes atteintes se figent en perles de glace (0,4 s), celles nées après le front sont cachées, les gouttes en vol aussi à 1. Le support se couvre de givre. Dégel en redescendant. Les seuils sont calculés au premier givre non nul (`DropSweatFrost::ComputeSeeds`, 18 ms pour la plante de démonstration : 7 800 sommets, 15 900 triangles) et rastérisés dans une texture 512² à l'UV de la carte. Le gel avance au temps réel, même boucle en pause. `GetFrozenCount()` donne le nombre de gouttes gelées. |
+| `Condensation` | 1 | Buée du support (0 à 1) : multiplie la densité des gouttelettes (`DropSweat_MicroDensity` de l'instance, 0 par défaut : pas de buée). |
+| `FogAge` | 1e6 | Secondes depuis l'apparition de la buée : les gouttelettes grossissent avec elle ; grand = buée établie. |
+| `CapillaryLength` | 2,7 mm | Longueur capillaire de la forme des gouttes selon leur taille (`docs/SHAPE.md`) : au-delà, aplatissement en flaque et affaissement sur pente. |
+| `Sag` | 1 | Force de l'affaissement des grosses gouttes sur pente (0 = aucun). |
 
 `Intensity` et `Dryness` peuvent changer à chaque image (Blueprint ou C++), sans coût de reconstruction. Pour une
 averse qui monte, animer `Intensity`. Pour un personnage qui s'abrite, animer `Dryness` de 0 à 1 sur la durée de
@@ -213,6 +224,21 @@ Toutes les durées sont en ms. Le budget est celui du PLAN §11.
   dans le budget. Le dépassement vient de l'API ISM du moteur (détails dans `docs/JOURNAL.md`, jalon 3.8). Avec le
   pont Niagara, la même scène tient le budget.
 
+Depuis le jalon 5.6, chaque instance porte 8 flottants de données (forme selon la taille, gel) au lieu de 4. Mesures
+du 10 décembre 2026, ISM, `-NoTrace`, sur un poste plus chargé (fil de jeu sans gouttes 1,26 à 1,56 ms au lieu de
+1,17 à 1,25) :
+
+| Scène | Gouttes | Composant (moyenne) | Médiane | GPU des gouttes |
+| --- | --- | --- | --- | --- |
+| rebord | 817 | 0,171 | 0,163 | 0,130 |
+| statique, intensité 0,3 | 1 540 | **0,397** | 0,363 | 0,240 |
+| personnage (3 passages) | 3 011 à 3 027 | 0,46 à 0,61 | 0,42 à 0,55 | 0,20 à 0,50 |
+
+- Le budget statique de 0,3 ms est maintenant dépassé de 32 % en moyenne et la médiane le dépasse aussi. Le pont
+  Niagara (sans forme, voir plus bas) reste la parade.
+- Le GPU était partagé pendant ces mesures (temps sans gouttes de 3,0 à 7,0 ms selon le passage) : les coûts GPU du
+  personnage sont peu fiables. Le plus élevé atteint le budget de 0,5 ms.
+
 ## Insérer `MF_DropSweat_Wetness` dans un matériau existant
 
 1. Ouvrir le matériau du support et poser un nœud *Material Function Call* sur `MF_DropSweat_Wetness`.
@@ -228,14 +254,17 @@ Toutes les durées sont en ms. Le budget est celui du PLAN §11.
 4. Vernis de l'eau : passer le matériau en modèle d'ombrage **Clear Coat** et brancher `ClearCoat` et
    `ClearCoatRoughness`. Sinon, l'humidité se limite à l'assombrissement, à la rugosité et au relief.
 5. La sortie `Wet` (0 à 1) sert à d'autres effets (spéculaire, émissif de débogage, etc.).
+6. Givre : brancher la sortie `Emissive` (scintillement des facettes) sur l'émissif du matériau.
 
 Paramètres (groupe `DropSweat`) : le composant écrit `DropSweat_WetMap`, `DropSweat_MaskMap` (masque de l'asset, ou
 défaut plein), `DropSweat_LoopTime`,
 `DropSweat_LoopSeconds`, `DropSweat_DryTime`, `DropSweat_MetersPerUV`, `DropSweat_UVChannel`, `DropSweat_Intensity` et
 `DropSweat_Dryness`. Les réglages de rendu restent dans l'instance de matériau : `DropSweat_Darken` (0,6),
-`DropSweat_Porosity` (0,5), `DropSweat_WetRoughness` (0,08), `DropSweat_FilmHeight` (1), micro-condensation
-(`DropSweat_MicroDensity`, `DropSweat_MicroRadiusMin`/`Max`, `DropSweat_MicroMask`, `DropSweat_RegrowTime` ; elle est
-multipliée par `DropSweat_MaskMap`, lu à l'UV du support) et
+`DropSweat_Porosity` (0,5), `DropSweat_WetRoughness` (0,08), `DropSweat_FilmHeight` (1), buée
+(`DropSweat_MicroDensity`, `DropSweat_FogScale`, `DropSweat_FogVeil`, `DropSweat_MicroMask`, `DropSweat_RegrowTime` ;
+elle est multipliée par `DropSweat_MaskMap`, lu à l'UV du support ; `DropSweat_Condensation` et `DropSweat_FogAge`
+viennent du composant), givre (`DropSweat_Frost` et `DropSweat_FrostSeed`, écrits par le composant ; l'entrée
+`LocalPosition` de la fonction suppose un maillage statique ou la pose de repos d'un squelettique) et
 `DropSweat_WetOverride` (−1 : carte ; 0 à 1 : humidité imposée, pour régler le rendu).
 
 ## Matériau des gouttes
@@ -264,6 +293,11 @@ dans les paramètres `User.*` d'un `UNiagaraComponent`. Trois usages, sans chang
 2. **Hybride** : rendu ISM conservé, Niagara ne consomme que les impacts d'arcs pour des éclaboussures (exemple :
    `NS_DropSweat_Splash`).
 3. **Sans Niagara** : le module n'est pas utilisé.
+
+En mode Niagara seul, les gouttes gardent la calotte mise à l'échelle des étapes 1 à 4 : la forme selon la taille et
+l'aspect des gouttes gelées (étape 5) lisent les données par instance de l'ISM, que le Mesh Renderer ne fournit pas
+(le nœud `DropWPO` ne déforme rien quand le rayon de contact lu vaut 0). Le maintien des gouttes gelées, lui, agit sur
+la trame avant le pont : les gouttes figées et cachées le sont aussi dans Niagara.
 
 ### Branchement
 

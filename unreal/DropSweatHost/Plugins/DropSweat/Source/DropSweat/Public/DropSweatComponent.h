@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
 #include "DropSweatEvaluator.h"
+#include "DropSweatFrost.h"
 #include "DropSweatComponent.generated.h"
 
 class UDropSweatAsset;
@@ -14,6 +15,7 @@ class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UMeshComponent;
+class UTexture2D;
 class UStaticMesh;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnDropSweatEvaluated, const FDropSweatFrame& /*Frame*/);
@@ -125,6 +127,34 @@ public:
 	FVector LightDirection = FVector(0.4, 0.5, 0.8);
 
 	/**
+	 * Givre (PLAN §13.4), piloté par le jeu : un front de gel part des bords et des arêtes vives puis des faces
+	 * tournées vers le ciel du fichier (+Y glTF) ; les gouttes atteintes se figent (pointe, glace), celles nées après
+	 * sont cachées ; le support se couvre de givre (MF_DropSweat_Wetness, DropSweat_Frost). Dégel en redescendant.
+	 * Seuils calculés au premier givre non nul (DropSweatFrost::ComputeSeeds).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Givre et buée", meta = (ClampMin = "0", ClampMax = "1"))
+	float Frost = 0.f;
+
+	/** buée du support (PLAN §13.3), 0 à 1 : multiplie la densité des gouttelettes de MF_DropSweat_Wetness */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Givre et buée", meta = (ClampMin = "0", ClampMax = "1"))
+	float Condensation = 1.f;
+
+	/** temps depuis l'apparition de la buée (s) : les gouttelettes grossissent avec lui ; grand = buée établie */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Givre et buée", meta = (ClampMin = "0"))
+	float FogAge = 1e6f;
+
+	/** longueur capillaire (m) de la forme des gouttes selon leur taille (docs/SHAPE.md ; eau : 2,7 mm) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0.0001"))
+	float CapillaryLength = 2.7e-3f;
+
+	/** force de l'affaissement des grosses gouttes sur pente (1 = eau, 0 = aucun) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0"))
+	float Sag = 1.f;
+
+	/** gouttes gelées maintenues (givre) */
+	int32 GetFrozenCount() const { return FrostHold.FrozenCount(); }
+
+	/**
 	 * Règle les paramètres DropSweat_* (carte, temps, boucle, séchage, intensité, sécheresse, mètres par UV) des
 	 * matériaux du maillage cible qui les exposent (MF_DropSweat_Wetness), par un MID créé sur chaque emplacement.
 	 */
@@ -222,6 +252,13 @@ private:
 	void UpdateInstances();
 
 	FDropSweatFrame Frame;
+	/** temps réel écoulé depuis la dernière évaluation, pour la progression du gel (indépendant de la lecture) */
+	float FrostDeltaSeconds = 0.f;
+	FDropSweatFrostHold FrostHold;
+	/** seuil de gel rastérisé à l'UV de la carte (DropSweat_FrostSeed des matériaux du support) */
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> FrostSeedTexture;
+	void EnsureFrostSeeds();
 	TUniquePtr<FDropSweatEvaluator> Evaluator;
 	TUniquePtr<FDropSweatProxySurface> RestSurface;
 	TUniquePtr<FDropSweatSkinnedSurface> SkinnedSurface;

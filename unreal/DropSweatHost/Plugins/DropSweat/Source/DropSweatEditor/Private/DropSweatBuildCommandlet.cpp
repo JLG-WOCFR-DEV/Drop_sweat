@@ -157,7 +157,7 @@ namespace
 	}
 
 	/** Instance du matériau hôte d'exemple à la couleur de peau du personnage (tools/character : 0xc08a6c en sRGB). */
-	UMaterialInstanceConstant* BuildSkinMaterial(const FString& PackagePath)
+	UMaterialInstanceConstant* BuildSkinMaterial(const FString& PackagePath, FColor Color = FColor(0xc0, 0x8a, 0x6c), float Roughness = -1.f)
 	{
 		UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
 		if (!Host) return nullptr;
@@ -169,7 +169,8 @@ namespace
 			FAssetRegistryModule::AssetCreated(MI);
 		}
 		MI->SetParentEditorOnly(Host);
-		MI->SetVectorParameterValueEditorOnly(FMaterialParameterInfo(TEXT("HostColor")), FLinearColor::FromSRGBColor(FColor(0xc0, 0x8a, 0x6c)));
+		MI->SetVectorParameterValueEditorOnly(FMaterialParameterInfo(TEXT("HostColor")), FLinearColor::FromSRGBColor(Color));
+		if (Roughness >= 0.f) MI->SetScalarParameterValueEditorOnly(FMaterialParameterInfo(TEXT("HostRoughness")), Roughness);
 		MI->PostEditChange();
 		return SaveAsset(MI) ? MI : nullptr;
 	}
@@ -304,7 +305,9 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		UMaterial* Drop = BuildDropMaterial(R / TEXT("Materials/M_DropSweat_Drop"), bCompile, Report);
 		UMaterialInterface* Falling = BuildFallingDropInstance(R / TEXT("Materials/MI_DropSweat_DropFalling"), Drop, Report);
 		UTexture2D* FullMask = BuildFullMaskTexture(R / TEXT("Textures/T_DropSweat_FullMask"), Report);
-		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, FullMask, Report);
+		// seuil de gel neutre (0,5) tant que le composant n'a pas rastérisé le sien
+		UTexture2D* NoFrost = BuildFullMaskTexture(R / TEXT("Textures/T_DropSweat_FrostSeed"), Report, 128);
+		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, FullMask, NoFrost, Report);
 		BuildDemoHostMaterial(R / TEXT("Materials/M_DropSweat_DemoHost"), Wetness, bCompile, Report);
 		// systèmes Niagara d'exemple (jalon 3.7) : recette du README construite par l'API de pile de l'éditeur
 		DropSweatNiagaraContent::bListInputs = FParse::Param(*Params, TEXT("NiagaraInputs"));
@@ -480,6 +483,35 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 					Errors += BindAndSave(UVAsset, SkelUV, CharDest / TEXT("DSB_CharacterUV"));
 				}
 			}
+		}
+	}
+
+	// ---------------------------------------------------------------- plante à feuilles sous la pluie (jalon 5.6)
+	const FString PlantGlb = RepoPath(TEXT("tools/plant/out/plant.glb"));
+	const FString PlantDsweat = RepoPath(TEXT("tools/plant/out/plant-leafrain.dsweat"));
+	if (!FPaths::FileExists(PlantGlb) || !FPaths::FileExists(PlantDsweat))
+	{
+		UE_LOG(LogDropSweatBuild, Warning, TEXT("plante absente (%s) : lancer « pnpm plant »"), *PlantGlb);
+	}
+	else
+	{
+		const FString PlantDest = Dest / TEXT("Plant");
+		UStaticMesh* PlantMesh = FindFirst<UStaticMesh>(Import(PlantGlb, PlantDest, TEXT("SM_Plant")));
+		UDropSweatAsset* PlantAsset = FindFirst<UDropSweatAsset>(Import(PlantDsweat, PlantDest, TEXT("DS_PlantLeafRain")));
+		if (!PlantMesh || !PlantAsset || !PlantAsset->IsValidFile())
+		{
+			UE_LOG(LogDropSweatBuild, Error, TEXT("plante : maillage %s, boucle %s"), *GetPathNameSafe(PlantMesh), *GetPathNameSafe(PlantAsset));
+			++Errors;
+		}
+		else
+		{
+			UE_LOG(LogDropSweatBuild, Display, TEXT("plante : %s, boucle %.1f s, %d pistes, %d arcs"), *PlantMesh->GetPathName(), PlantAsset->LoopDuration,
+				PlantAsset->NumTracks, PlantAsset->NumArcs);
+			Errors += DisableNaniteWithoutUsage(PlantMesh);
+			if (PlantAsset->WetTexture) Errors += SaveAsset(PlantAsset->WetTexture) ? 0 : 1;
+			Errors += BindAndSave(PlantAsset, PlantMesh, PlantDest / TEXT("DSB_PlantLeafRain"));
+			// feuille cireuse : vert du limbe de la démo Three.js (plantColorNode, linéaire 0,03 ; 0,09 ; 0,018), plus lisse que la pierre
+			if (!BuildSkinMaterial(PlantDest / TEXT("MI_DropSweat_Leaf"), FColor(0x31, 0x55, 0x24), 0.45f)) ++Errors;
 		}
 	}
 

@@ -2327,3 +2327,84 @@ souffle, toujours dans le matériau du support (`wetness.ts`), sans changer le s
   - `demo_plant_phone` : format téléphone, panneau en bas.
 - Les fichiers publiés, servis seuls en local (avec l'intercepteur base64 du lecteur), fonctionnent : la plante gèle
   (3 048 gouttes gelées à 60 %), le lecteur de boucle tourne.
+
+## 2026-12-10 — Jalon 5.6 : Unreal (forme, buée, givre, plante)
+
+### Réalisé
+
+- **Seuils de gel en C++** (`DropSweat/Public/DropSweatFrost.h`, module autonome) : `DropSweatFrost::ComputeSeeds`
+  porte `frostSeed` de `core` (soudure, arêtes vives et bords, Dijkstra géodésique, exposition au ciel, bruit de
+  valeur `ValueNoise3` aux mêmes hachages `splitmix32` / `hash32`).
+- **`FDropSweatFrostHold`** : port de `FrostHold` (gouttes figées par le front, nées après cachées, dégel d'abord,
+  gouttes en vol cachées à `Frost` ≥ 0,999, encodage `Misc.Y = −avancement`). Identifiants : `Frame.Source`.
+- **Composant** : propriétés `Frost`, `Condensation`, `FogAge`, `CapillaryLength`, `Sag`, `GetFrozenCount()`.
+  - Au premier givre non nul, seuils calculés sur les positions du fichier, puis rastérisés à l'UV de la carte dans
+    une texture G8 512² transitoire (4 passes de dilatation, 0,5 hors des triangles) : paramètre `DropSweat_FrostSeed`.
+  - Le gel avance au temps réel (`FrostDeltaSeconds`), même quand la lecture de la boucle est en pause.
+  - Données par instance de l'ISM : 8 flottants (fondu, pendant, graine, asymétrie, étirement, rayon de contact, gel).
+- **Matériau des gouttes** : nœud Custom `DropWPO`, copie de `dropShapePoint` (`docs/SHAPE.md`), en décalage de
+  position de sommet. Le décalage est calculé en espace d'instance par rapport à la calotte mise à l'échelle par
+  `ComputeDropTransform` (inchangée, pour les bornes). Normale de la forme et bord interpolés vers le pixel. Goutte
+  gelée : +9 % de hauteur, pointe, aspect vitreux puis givré, rugosité 0,03 → 0,18 → 0,3.
+- **`MF_DropSweat_Wetness`** : buée en trois octaves avec voile (`DropSweat_Condensation`, `FogAge`, `FogScale`,
+  `FogVeil`), ancienneté bornée à 4 × `RegrowTime` et interpolée, givre (front au seuil, plumes, épaisseur ajourée,
+  buée gelée, verglas, scintillement en sortie `Emissive`).
+- **Plante pour l'hôte** : `pnpm plant` (`tools/plant/make.ts`) écrit `tools/plant/out/plant.glb` (plante du Studio,
+  pied à l'origine, atlas de boîte 2048, 15 874 triangles, 11 314 sommets soudés) et `plant-leafrain.dsweat`
+  (preset `leafRain`, boucle approchée de 20 s, 3 959 pistes, 84 arcs, 5,9 Mo, bake en 13 s). Le commandlet
+  l'importe dans `/Game/DropSweatDemo/Plant` avec `MI_DropSweat_Leaf` (instance de `M_DropSweat_DemoHost`).
+- **Captures** : `build.ps1 -Shots -Scene plant`, options `-Frost`, `-Condensation`, `-FogAge`, `-Close`, `-Times`
+  (aussi pour le rebord), sorties dans `tools/shots/out/ue56`.
+- **Tests d'automatisation** : `DropSweat.Frost.SeedParity` (seuils et bruit contre la référence TypeScript, à 1e-6)
+  et `DropSweat.Frost.Hold` (même scénario que le test TypeScript).
+
+### Écarts et constats
+
+1. **Bruit des plumes de givre.** Three.js utilise `mx_noise_float` (MaterialX) ; l'hôte un bruit de gradient 3D
+   haché par pcg3d, ×1,6. Même rôle et même échelle, motif différent : les captures ne se superposent pas au pixel.
+2. **Seuil de gel en texture**, pas en couleur de sommet : 512² à l'UV de la carte, pour ne pas imposer de canal de
+   couleur au maillage du jeu. Sur un squelettique, la position objet qui pilote les plumes est celle de la pose de
+   repos (`LocalPosition`, `ExcludeOffsets`), passée au pixel par un `VertexInterpolator` (la position avant skinning
+   n'est pas disponible au pixel).
+3. **Couleur de glace en émissif.** Le matériau des gouttes rend déjà le fond lu dans la couleur de scène en émissif ;
+   la teinte de glace et le givre de la goutte s'y ajoutent, la rugosité passe par `DropSweatIceRoughness`.
+4. **Pont Niagara sans forme.** Le Mesh Renderer ne fournit pas les données par instance : `DropWPO` ne déforme rien
+   quand le rayon lu vaut 0. Le gel des gouttes, appliqué à la trame avant le pont, reste valable.
+5. **Paramètres retirés** : `DropSweat_MicroRadiusMin` et `DropSweat_MicroRadiusMax` (micro-condensation du §5.3.4,
+   remplacée par la buée). Un matériau qui les fixait les perd sans erreur.
+6. **Points noirs sur le support** (vus sur le rebord après la régénération, environ 80 points de 1 à 3 pixels, fixes
+   sur la surface, absents avant le jalon) : la normale perturbée dégénérait par endroits. La normale retombe
+   maintenant sur la normale géométrique si le vecteur est nul ou non fini ; les plumes de givre sont saturées avant
+   `pow` (le bruit de gradient dépasse parfois 1 en valeur absolue). Cause exacte non isolée : les marqueurs `isnan`
+   posés pour la chercher n'ont rien coloré, mais les points disparaissent avec le repli.
+7. **Goutte pendante en pointe de feuille** : larme étirée (étirement 2,6, coin arrière), plus grosse et plus visible
+   que dans les captures Three.js de la plante (`s52`, autre bake), mais conforme au contrat : même forme en larme.
+8. **Feuille sans nervures** dans Unreal : `MI_DropSweat_Leaf` est une couleur unie (vert du limbe de la démo) ;
+   `plantColorNode` n'est pas porté. Les bords des feuilles paraissent ondulés : ce sont des gouttes posées sur le bord,
+   comme dans Three.js.
+9. **Coût** (2 560 × 1 440, `-NoTrace`, poste plus chargé qu'au jalon 3.8 : fil de jeu sans gouttes 1,26 à 1,56 ms
+   au lieu de 1,17 à 1,25) :
+   - rebord : composant 0,171 ms (0,162 au jalon 3.8), GPU des gouttes 0,130 ms ;
+   - statique à intensité 0,3 (1 540 gouttes) : **0,397 ms**, budget de 0,3 ms dépassé de 32 % (10 % au jalon 3.8),
+     médiane 0,363 aussi au-dessus. La part « instances » monte avec les 8 flottants par instance ;
+   - personnage : 0,46 à 0,61 ms selon le passage (0,416), sous le budget de 0,8 ms ; GPU des gouttes 0,20 à 0,50 ms,
+     peu fiable : le GPU était partagé (temps sans gouttes de 3,0 à 7,0 ms d'un passage à l'autre).
+10. **Avertissement transitoire** pendant `-Content` répété : « T_DropSweat_Dry contains no miplevels » (2 fois par
+    passage depuis la deuxième régénération). La texture est enregistrée et le contenu compile ; non corrigé.
+
+### Vérification
+
+- `build.ps1 -Build` et `-Content` : réussis, 0 erreur (2 avertissements, point 10).
+- `build.ps1 -Test` : 17 tests verts, dont `DropSweat.Frost.SeedParity` et `DropSweat.Frost.Hold` ; isolation du
+  module `DropSweat` vérifiée.
+- TypeScript : 83 tests verts, typecheck propre.
+- Captures regardées (`tools/shots/out/ue56`, `ue35`) :
+  - `ue-plant-a`, `-b` : pluie sur feuilles, gouttes perlées (angle de contact 115°), larmes aux pointes ;
+  - `ue-plant-close-a` : perles sphériques sur les feuilles, goutte pendante sous le bord ;
+  - `ue-plant-frost050-a` : front de gel parti des bords des feuilles et du haut de la tige ;
+  - `ue-plant-frost100-a`, `-close-a` : plante givrée, vert visible à travers la dentelle, gouttes gelées vitreuses ;
+    comparée à `s55/demo_plant_dew_frost` (Three.js), un peu moins blanche ;
+  - `ue-frost050-a` : rebord, givre en plumes le long des arêtes vives, faces planes encore nues ;
+  - `ue-micro60-fog100-a` : buée en figures de souffle avec voile, traînées balayées plus sombres ;
+  - `ue35/ue-a` comparée à la capture d'avant le jalon : gouttes du rebord inchangées à l’œil, sans points noirs.
+- Seuils de gel de la plante calculés en 18,2 ms (7 797 sommets du fichier).

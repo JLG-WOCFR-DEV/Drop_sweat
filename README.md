@@ -17,6 +17,7 @@ pnpm golden     # régénère tools/golden (hachages, sphere-sweat.dsweat + .eva
 pnpm bench:player [fichier.dsweat]  # coût CPU du lecteur (statique, niveaux de détail, squelettique)
 pnpm bake sweat sphere out.dsweat   # bake de boucle en ligne de commande (preset, sphere|wall, sortie facultative)
 pnpm bake-cli modele.glb --preset sweat -o modele.dsweat   # bake d'un glTF / GLB en ligne de commande (étape 4.4)
+pnpm plant      # plante de démonstration pour Unreal : tools/plant/out/plant.glb et plant-leafrain.dsweat (jalon 5.6)
 pnpm build:wasm  # recompile le solveur Rust (crates/drop-sweat-sim) en WebAssembly ; Rust + cible wasm32-unknown-unknown
 pnpm bench:sim   # solveur seul : TypeScript, WebAssembly (et scénario du banc natif : cargo run --release --example bench)
 pnpm example    # exemple minimal hors Studio sur http://localhost:5179 (ajouter ?webgl=1 pour WebGL 2)
@@ -167,6 +168,9 @@ renderer.setAnimationLoop(() => {
   pointe à l'apex), celles nées après le front sont cachées, et tout dégèle quand `frost` redescend. Dans le matériau du
   support : givre en plumes ajouré, scintillement, buée gelée en grains, traînées mouillées en verglas. Sans live ni
   lecteur, `wet.uniforms.frost` pilote le matériau seul. En live, le solveur s'arrête à `frost` = 1.
+- Unreal (jalon 5.6) : même forme selon la taille (nœud Custom `DropWPO`, décalage de sommet des calottes), même buée
+  et même givre (`MF_DropSweat_Wetness`), gel des gouttes sur le composant (`Frost`, `Condensation`, `FogAge`) ;
+  voir `unreal/DropSweatHost/Plugins/DropSweat/README.md`. `pnpm plant` exporte la plante pour l'hôte.
 - Coût mesuré (`pnpm bench:live`, 60 images/s, 2 ticks par image) :
   - canette de l'exemple (1 024 triangles, 1 130 gouttes) : 1,9 ms par image ;
   - tête de 17 700 triangles avec 3 600 gouttes : 4,0 ms (1,7 ms par tick) depuis l'optimisation de la fusion
