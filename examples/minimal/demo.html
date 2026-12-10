@@ -40,6 +40,7 @@
       <option value="can">canette froide</option>
       <option value="sphere">sphère</option>
       <option value="knot">nœud</option>
+      <option value="plant">plante</option>
     </select>
     <label for="preset">preset</label>
     <select id="preset">
@@ -48,6 +49,8 @@
       <option value="lightRain">pluie légère</option>
       <option value="storm">orage</option>
       <option value="viscous">visqueux</option>
+      <option value="leafRain">pluie sur feuilles</option>
+      <option value="dew">rosée</option>
     </select>
     <label for="auto">balancement</label><input id="auto" type="checkbox" checked />
     <label for="tilt">inclinaison</label><input id="tilt" type="range" min="-90" max="90" step="1" value="0" />
@@ -55,6 +58,9 @@
     <label for="speed">vitesse</label><input id="speed" type="range" min="0.25" max="2" step="0.25" value="1" />
     <label for="intensity">intensité</label><input id="intensity" type="range" min="0" max="1" step="0.01" value="1" />
     <div class="row"><button id="shake" type="button">secouer</button><button id="reset" type="button">sécher</button></div>
+    <label for="fog">buée</label><input id="fog" type="range" min="0" max="1" step="0.01" value="1" />
+    <label for="frost">givre <output id="frostv">0 %</output></label><input id="frost" type="range" min="0" max="1" step="0.01" value="0" />
+    <div class="row"><button id="freeze" type="button">geler</button><button id="thaw" type="button">dégeler</button></div>
     <output id="info">démarrage…</output>
     <div class="links"><a id="swap" href="#webgl">passer en WebGL 2</a><a id="player" href="./">boucle bakée (.dsweat)</a></div>
   </div>

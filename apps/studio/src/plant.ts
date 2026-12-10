@@ -5,6 +5,7 @@
 // Attribut `dsLeaf` par sommet : (s le long de la nervure 0..1, t en travers −1..1, face : 1 dessus, −1 dessous,
 // 0 tige ou pétiole) pour le matériau. Géométrie indexée, sans UV (l'atlas est fait par la scène).
 import * as THREE from 'three/webgpu';
+import { attribute, smoothstep, fract, max, vec3, mix, float, mx_noise_float, positionLocal } from 'three/tsl';
 
 export interface PlantOptions {
   /** longueur d'arête visée, m (le proxy du solveur en dépend) */
@@ -188,4 +189,23 @@ export function createPlantGeometry(opts: PlantOptions = {}): THREE.BufferGeomet
   g.setIndex(B.idx);
   g.computeVertexNormals();
   return g;
+}
+
+/**
+ * Couleur de la plante (nœud TSL, linéaire), d'après l'attribut `dsLeaf` : limbe vert soutenu dessus, plus pâle
+ * dessous ; nervure médiane et nervures secondaires plus claires, inclinées vers la pointe ; tige et pétioles
+ * vert-brun ; grain de bruit en espace objet. Partagée par le Studio et la démo.
+ */
+export function plantColorNode() {
+  const lf = attribute('dsLeaf', 'vec3');
+  const at = lf.y.abs();
+  const midrib = smoothstep(0.05, 0.0, at);
+  const lateral = smoothstep(0.08, 0.0, fract(lf.x.sub(at.mul(0.32)).mul(11)).sub(0.5).abs().sub(0.42).max(0)).mul(smoothstep(0.02, 0.12, at)).mul(smoothstep(1.0, 0.8, at));
+  const veins = max(midrib, lateral.mul(0.6));
+  const top = vec3(0.03, 0.09, 0.018), under = vec3(0.08, 0.15, 0.045), stem = vec3(0.07, 0.1, 0.03);
+  const blade = mix(under, top, lf.z.mul(0.5).add(0.5));
+  const isLeaf = lf.z.abs();
+  const grain = float(1).add(mx_noise_float(positionLocal.mul(900)).mul(0.12));
+  const leafCol = mix(blade, vec3(0.14, 0.22, 0.06), veins.mul(0.6)).mul(grain);
+  return mix(stem.mul(grain), leafCol, isLeaf);
 }

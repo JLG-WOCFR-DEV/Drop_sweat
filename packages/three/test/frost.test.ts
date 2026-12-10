@@ -55,6 +55,12 @@ describe('givre', () => {
     expect(hold.frozenCount).toBe(2);
     const m2 = Array.from(field.ids.subarray(0, n)).indexOf(2);
     expect(-field.misc[m2 * 4 + 1]).toBeLessThan(dt / FREEZE_SECONDS + 1e-6);
+    // tout gelé : une goutte en vol est cachée (le live ne fait plus de pas, elle resterait en l'air)
+    hold.frost = 1;
+    put([1, 2, 3, 4], [-0.03, 0.05, -0.02, 0]);
+    field.misc[3 * 4 + 1] = 1; // en vol
+    n = hold.apply(field, 4, field.ids, dt);
+    expect(Array.from(field.ids.subarray(0, n)).sort()).toEqual([1, 2]);
     // dégel sous le seuil (avec hystérésis) : les gouttes du solveur réapparaissent
     hold.frost = 0.2;
     n = hold.apply(field, put([1, 2, 3], [-0.03, 0.05, -0.02]), field.ids, dt);

@@ -176,8 +176,11 @@ renderer.setAnimationLoop(() => {
 
 Exemple : `examples/minimal/live.html` (canette froide qui se balance ; Maj + glisser pour l'incliner, « secouer »
 pour l'inertie). `node tools/shots/live-perf.mjs [--webgl]` mesure son coût dans Chrome. Banc d'essai :
-`examples/minimal/demo.html` (canette, sphère ou nœud, les cinq presets, inclinaison, inertie, vitesse ; `#webgl`
-force WebGL 2).
+`examples/minimal/demo.html` (canette, sphère, nœud ou plante, sept presets dont la pluie sur feuilles et la rosée,
+inclinaison, inertie, vitesse, buée, givre avec « geler » en 20 s et « dégeler » ; `#webgl` force WebGL 2).
+`node tools/shots/demo-shots.mjs` la capture depuis le build de production (`vite build --base ./`). Le live accepte
+`frostUp` (ciel en repère objet) pour un objet qui bouge à la construction ; `boxAtlas` est réexporté pour donner des
+UV à un maillage qui n'en a pas.
 
 Paquet publié : `three@0.187.0` en dépendance pair. `@drop-sweat/format`, et pour le mode live `@drop-sweat/core` et
 `@drop-sweat/bake`, sont inclus dans le module (ils ne sont pas publiés). Les types utiles de format sont réexportés

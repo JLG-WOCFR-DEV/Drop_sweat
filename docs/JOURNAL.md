@@ -2278,3 +2278,52 @@ souffle, toujours dans le matériau du support (`wetness.ts`), sans changer le s
   - `can_condensation_frost80` : canette de congélateur, buée gelée, coulures en verglas ;
   - `plane_condensation_frost85` : dentelle de givre, gouttes figées, traînées glacées ;
   - `plant_rain_file_frost70` (lecteur, calcul paresseux) : goutte pendante figée à la pointe d'une feuille.
+
+## 2026-12-10 — Jalon 5.5 : la plante dans la démo
+
+### Réalisé
+
+- **Banc d'essai en ligne** (`examples/minimal/demo.html`, `src/demo.ts`) :
+  - quatrième objet, « plante » : générateur du Studio (`apps/studio/src/plant.ts`, importé tel quel, 15 500
+    triangles) ;
+  - atlas de boîte 2048 fait dans la page ;
+  - pied posé sur le sol et pivot du balancement au pied (amplitude 0,12 de celle des autres objets) ;
+  - presets « pluie sur feuilles » et « rosée » ; la rosée est environ huit fois plus rapide que le preset
+    (`growthRate` 2e-10, sites en 6 s) ;
+  - curseur « buée » (`wet.uniforms.condensation`) et curseur « givre » ;
+  - boutons « geler » (montée en 20 s) et « dégeler » (descente en 10 s) ;
+  - nombre de gouttes gelées affiché.
+- **Matériau de la plante** : `plantColorNode()` dans `plant.ts`, partagé entre le Studio et la démo.
+- **API**, ajouts :
+  - `DropSweatLiveOptions.frostUp` : ciel en repère objet. La démo le fixe à +Y, car l'objet peut être incliné au
+    moment où le live est construit.
+  - `boxAtlas` réexporté par `@drop-sweat/three`.
+- **Gouttes en vol cachées** à `frost` ≥ 0,999 (`FrostHold`). Le live ne fait plus de pas à ce niveau, et les gouttes
+  en l'air restaient suspendues : défaut vu sur la démo, ajouté au test du givre.
+- **`tools/shots/demo-shots.mjs`** : captures de la démo construite (plante en rosée, rosée puis gel, pluie sur
+  feuilles, canette, format téléphone).
+- Démo republiée : https://claude.ai/artifact/AxbyT1o3aJXhscDkP1NnoL (version 3).
+
+### Écarts et constats
+
+1. **Studio.** La scène `plant`, les presets et les curseurs de buée et de givre existaient depuis les jalons 5.2 à
+   5.4 : rien à ajouter au Studio.
+2. **Coût de la rosée.** Environ 5 000 gouttes donnent 1,7 à 2,4 ms par image pour le solveur (2 pas par image) dans
+   Chrome sur la machine de développement. Au chargement de l'artefact, mesuré pendant la montée du gel, on a vu
+   4,0 ms : c'est la limite du budget de 4 ms. La pluie sur feuilles coûte 0,5 ms.
+3. **Givre à 100 % vu de loin.** La dentelle du givre se moyenne en blanc : la plante entière paraît blanche, comme
+   sous un vrai givre épais. Le vert transparaît jusqu'à environ 80 %.
+4. **Coût du bundle.** Le module de la démo passe de 4 à 9 kB (générateur de plante). Le paquet three gagne
+   12 kB (givre, forme).
+
+### Vérification
+
+- Tests : 83 verts. Typecheck propre.
+- Captures (`tools/shots/out/s55`) depuis le build de production, regardées :
+  - `demo_plant_dew` : rosée sur toute la plante ;
+  - `demo_plant_dew_frost` : rosée puis gel pendant 24 s, plante givrée, 4 756 gouttes gelées ;
+  - `demo_plant_rain` : pluie sur feuilles, gouttes aux pointes ;
+  - `demo_can` : canette inchangée ;
+  - `demo_plant_phone` : format téléphone, panneau en bas.
+- Les fichiers publiés, servis seuls en local (avec l'intercepteur base64 du lecteur), fonctionnent : la plante gèle
+  (3 048 gouttes gelées à 60 %), le lecteur de boucle tourne.

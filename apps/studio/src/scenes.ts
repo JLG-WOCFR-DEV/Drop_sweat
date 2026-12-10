@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { positionLocal, mx_noise_float, materialColor, float, attribute, uniform, mix, vec3, smoothstep, fract, max } from 'three/tsl';
+import { positionLocal, mx_noise_float, materialColor, float, attribute, uniform, mix, vec3 } from 'three/tsl';
 import { boxAtlas } from '@drop-sweat/core';
-import { createPlantGeometry } from './plant.ts';
+import { createPlantGeometry, plantColorNode } from './plant.ts';
 
 export type SceneName = 'plane' | 'sphere' | 'uvsphere' | 'torus' | 'ledge' | 'can' | 'plant';
 export const SCENES: SceneName[] = ['plane', 'sphere', 'uvsphere', 'torus', 'ledge', 'can', 'plant'];
@@ -174,20 +174,9 @@ export function supportMaterial(kind: TestScene['material']): THREE.MeshPhysical
     case 'leaf': m.color.set(0x3f7a2c); m.roughness = 0.5; m.clearcoat = 0.3; m.clearcoatRoughness = 0.35; break;
   }
   if (kind === 'leaf') {
-    // limbe : dessus vert soutenu, dessous plus pâle ; nervure médiane et nervures secondaires plus claires, inclinées
-    // vers la pointe ; tige et pétioles vert-brun. Attribut `dsLeaf` = (s, t, face) de createPlantGeometry.
-    const lf = attribute('dsLeaf', 'vec3');
-    const at = lf.y.abs();
-    const midrib = smoothstep(0.05, 0.0, at);
-    const lateral = smoothstep(0.08, 0.0, fract(lf.x.sub(at.mul(0.32)).mul(11)).sub(0.5).abs().sub(0.42).max(0)).mul(smoothstep(0.02, 0.12, at)).mul(smoothstep(1.0, 0.8, at));
-    const veins = max(midrib, lateral.mul(0.6));
-    const top = vec3(0.03, 0.09, 0.018), under = vec3(0.08, 0.15, 0.045), stem = vec3(0.07, 0.1, 0.03);
-    const blade = mix(under, top, lf.z.mul(0.5).add(0.5));
-    const isLeaf = lf.z.abs();
-    const grain = float(1).add(mx_noise_float(positionLocal.mul(900)).mul(0.12));
-    const leafCol = mix(blade, vec3(0.14, 0.22, 0.06), veins.mul(0.6)).mul(grain);
+    // limbe, nervures, tige : voir plantColorNode (partagé avec la démo)
     const tint = mix(vec3(0.85, 0.18, 0.15), vec3(0.15, 0.55, 1.0), attribute('dsMask', 'float'));
-    m.colorNode = mix(mix(stem.mul(grain), leafCol, isLeaf), tint, maskOverlay.mul(0.6));
+    m.colorNode = mix(plantColorNode(), tint, maskOverlay.mul(0.6));
     m.side = THREE.FrontSide;
     return m;
   }

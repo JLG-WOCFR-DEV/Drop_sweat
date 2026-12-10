@@ -228,6 +228,8 @@ export interface DropSweatLiveOptions {
   field?: DropField;
   wet?: ReturnType<typeof applyWetness>;
   onWarning?: (msg: string) => void;
+  /** direction du ciel en repère objet pour le front de givre (défaut : haut du monde, +Y, lu à la construction) */
+  frostUp?: [number, number, number];
 }
 
 /** micro-condensation par défaut selon le preset (mêmes valeurs que le Studio) */
@@ -335,7 +337,7 @@ export class DropSweatLive {
 
     // givre (PLAN §13.4) : seuil de gel par sommet, porté par l'hôte pour le matériau et lu par le maintien des gouttes
     const grid = new ProxyVertexGrid(this.proxy);
-    const seeds = frostSeed(this.proxy, { up: objectUp(host) });
+    const seeds = frostSeed(this.proxy, { up: opts.frostUp ?? objectUp(host) });
     this.frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
     if (!opts.wet && opts.wetness !== false && !host.geometry.getAttribute('dsFrost')) setFrostSeedAttribute(host.geometry, grid, seeds);
 

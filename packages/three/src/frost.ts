@@ -78,7 +78,7 @@ export const FREEZE_SECONDS = 0.4;
  *   quelle, la piste ou la goutte du solveur continue mais n'est plus dessinée ;
  * - cache les gouttes apparues après le passage du front (dans une zone gelée, la vapeur se dépose en givre) ;
  * - dégèle (retire la copie) quand `frost` repasse sous le seuil.
- * Les gouttes en vol ne gèlent pas. Encodage : `misc.y = −avancement` (0..1 gel en `FREEZE_SECONDS`, 1..2 givre sur
+ * Les gouttes en vol ne gèlent pas ; elles sont cachées à `frost` ≥ 0,999 (le live ne fait plus de pas). Encodage : `misc.y = −avancement` (0..1 gel en `FREEZE_SECONDS`, 1..2 givre sur
  * la goutte), voir dropMaterial.
  */
 export class FrostHold {
@@ -116,7 +116,10 @@ export class FrostHold {
     let w = 0;
     for (let i = 0; i < n; i++) {
       const o = i * 4, id = ids[i];
-      if (m[o + 1] > 0.5) { copy(field, i, w); fid[w++] = id; continue; } // en vol
+      if (m[o + 1] > 0.5) { // en vol ; à frost = 1 le live s'arrête : une goutte resterait suspendue en l'air
+        if (frost < 0.999) { copy(field, i, w); fid[w++] = id; }
+        continue;
+      }
       const known = first || this.lastSeen.has(id);
       this.lastSeen.set(id, frame);
       if (this.frozen.has(id)) { this.frozen.get(id)!.frame = frame; continue; }
