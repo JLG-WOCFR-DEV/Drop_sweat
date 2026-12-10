@@ -150,6 +150,11 @@ renderer.setAnimationLoop(() => {
   la survivante en rétrécissant, la survivante gonfle en rampe. Même transition dans les clés du bake
   (`MergeBlend` de `@drop-sweat/bake`, voir `docs/FORMAT.md`). `node tools/shots/merge-shots.mjs` capture une fusion
   tick par tick dans le Studio.
+- Forme selon la taille (`docs/SHAPE.md`, dans le Studio comme dans le lecteur) : au-delà de la longueur capillaire
+  (2,7 mm pour l'eau), les grosses gouttes s'aplatissent en flaque au sol et s'affaissent vers le bas d'une pente ;
+  les petites restent des calottes sphériques ; les gouttes rapides se resserrent en coin à l'arrière. La gravité
+  vient de la matrice monde du champ de gouttes (`dropUniforms.gravity`, en unités de g) ; en live, l'inertie s'y
+  ajoute. `node tools/shots/size-ladder.mjs` capture l'échelle des tailles (`apps/studio/ladder.html`).
 - Coût mesuré (`pnpm bench:live`, 60 images/s, 2 ticks par image) :
   - canette de l'exemple (1 024 triangles, 1 130 gouttes) : 1,9 ms par image ;
   - tête de 17 700 triangles avec 3 600 gouttes : 4,0 ms (1,7 ms par tick) depuis l'optimisation de la fusion

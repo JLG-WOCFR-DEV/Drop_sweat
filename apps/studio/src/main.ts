@@ -313,6 +313,8 @@ if (!shot) {
   fA.addBinding(wet!.uniforms.microDensity, 'value', { min: 0, max: 1, label: 'micro-condensation' });
   fA.addBinding(wet!.uniforms.regrowTime, 'value', { min: 0.5, max: 30, label: 'repousse (s)' });
   fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
+  fA.addBinding(field!.material.dropUniforms.capillaryLength, 'value', { min: 0.0005, max: 0.01, step: 0.0001, label: 'long. capillaire (m)' });
+  fA.addBinding(field!.material.dropUniforms.sag, 'value', { min: 0, max: 3, label: 'affaissement' });
   const fM = pane.addFolder({ title: 'Masque', expanded: state.paint || state.showMask });
   fM.addBinding(state, 'paint', { label: 'pinceau' }).on('change', () => setPaintMode());
   fM.addBinding(state, 'brushMode', { options: { peindre: 'paint', effacer: 'erase' }, label: 'mode' });

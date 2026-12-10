@@ -659,6 +659,19 @@ L'ordre met l'image en premier : on ne règle la physique qu'en la voyant.
 5. **Mode live en jeu web** : exposer `DropSim` comme source d'instances de `DropField`, pour les cas où la gravité relative change en continu.
 6. **Portage Rust du solveur** : seulement si un bake dépasse 30 s sur un maillage réel. Même ordre d'opérations, `f64`, mêmes hachages de référence.
 
+### Étape 5 — Réalisme : taille, plante, condensation, givre
+
+Demande du 10 décembre 2026, après l'étape 4 : formes réalistes selon la taille, une scène de plante à feuilles, la condensation et le givre. Le détail est au §13. Les quatre premiers jalons touchent le rendu, pas le solveur : le format, les hachages de référence et le portage Rust ne changent pas.
+
+| Jalon | Contenu | Fini quand |
+|---|---|---|
+| 5.1 Forme selon la taille | profil de goutte par nombre de Bond (aplatissement, affaissement sur pente, pendante tirée vers la verticale), coin arrière des gouttes rapides ; référence CPU `dropShape` et contrat `docs/SHAPE.md` | tests de la référence verts ; capture « échelle des tailles » (0,2 à 6 mm, sol, pente, paroi, plafond) regardée |
+| 5.2 Plante | scène `plant` (tige, feuilles fermées en coque mince, nervure en gouttière, pointe d'égouttement), matériau feuille, presets `leafRain` et `dew` | sur la plante, la pluie perle, roule vers la nervure et la pointe, goutte depuis la pointe ; capture regardée |
+| 5.3 Condensation | buée multi-échelle (lois de croissance des figures de souffle), voile diffusant, traînées balayées nettes qui se rembuent | captures canette et feuille : buée, coulures nettes, rembuage progressif |
+| 5.4 Givre | gel des gouttes (front de gel, figées, pointe, aspect glace), givre de surface (front, plumes, scintillement), gel de la buée | captures de la séquence rosée → gel → givre sur la plante ; test du front et du maintien des gouttes gelées |
+| 5.5 Démo | plante dans la démo en ligne (pluie, rosée, givre) et dans le Studio | démo republiée, regardée en WebGPU et WebGL 2 |
+| 5.6 Unreal | portage HLSL de la forme, du gel des gouttes, de la buée et du givre ; plante en GLB pour l'hôte | `build.ps1 -Test` vert ; captures comparées à Three.js |
+
 ---
 
 ## 10. Risques connus et parades
@@ -703,3 +716,59 @@ Ce sont des objectifs, pas des résultats : chaque valeur doit être mesurée su
 5. Quand un choix du plan se révèle mauvais à l'usage, le changer, et écrire dans le journal ce qui a été constaté et ce qui a été fait à la place.
 6. Ne rien modifier hors de `I:\03_Code\07_Clone\Drop_sweat`. Les dossiers voisins cités sont des références en lecture seule.
 7. Rendre compte fidèlement : ce qui marche, ce qui ne marche pas encore, ce qui n'a pas été mesuré.
+
+---
+
+## 13. Étape 5 — détail
+
+### 13.1 Forme selon la taille (jalon 5.1)
+
+L'eau a une longueur capillaire `ℓc = √(γ/ρg) ≈ 2,7 mm`. Une goutte bien plus petite que `ℓc` est une calotte sphérique ; une plus grosse est écrasée par son poids. Le nombre de Bond `Bo = (a/ℓc)²` mesure ce rapport. La forme est calculée **au rendu**, dans le vertex shader, à partir des attributs d'instance existants et de la gravité courante ramenée dans le repère du champ de gouttes (`modelWorldMatrixInverse`). Le solveur, le format et le rayon de contact `a` ne changent pas.
+
+Contrat détaillé dans `docs/SHAPE.md`, avec une **référence CPU** (`dropShape` dans `@drop-sweat/three`) testée, que le TSL et le HLSL d'Unreal reproduisent. Grandeurs (repère local : `N` normale, `g` gravité unitaire) :
+
+- `gn = max(0, −g·N)` : part de la gravité qui plaque la goutte ; `gt = g − (g·N)·N` : part tangentielle.
+- **Aplatissement** : hauteur de flaque `hp = 2·ℓc·sin(θ/2)`. Chaque point du profil de calotte passe de `z` à `z / (1 + (z·gn/hp)⁴)^¼` : apex écrêté vers `hp`, angle de contact intact au bord, pente nulle au centre. Le profil est ensuite élargi vers le bord (anneaux tirés vers `a`) de la part de hauteur perdue, pour garder une goutte pleine : sommet plat de flaque.
+- **Affaissement** : cisaillement `x_d += k·z` le long de la pente, `k = kSag·Bo·|gt|`, limité pour que l'apex ne dépasse pas `0,35·a` (hystérésis d'angle de contact) ; sous un plafond, il tire la goutte pendante vers la verticale.
+- **Pendante** : le facteur `pend` du solveur (déjà proportionnel à `a²·cosβ`) garde son rôle.
+- **Gouttes rapides** : au-delà d'un étirement de 1,3, l'arrière se resserre en coin (forme de goutte d'eau qui court, Podgorski et coll. 2001).
+- Paramètres de rendu (pas du solveur) : `capillaryLength` (2,7 mm ; un liquide visqueux ou huileux en a une autre), `sag` (1).
+
+### 13.2 Plante (jalon 5.2)
+
+Scène générée par code, ~0,3 m : tige effilée, 6 à 8 feuilles en spirale (137,5°), pétiole, limbe ovale acuminé (pointe d'égouttement), nervure médiane en gouttière (section en V doux), limbe arqué vers la pointe. Chaque feuille est une **coque fermée** de 0,5 mm d'épaisseur : des gouttes peuvent vivre dessus et dessous, contourner le bord, pendre à la pointe. Arêtes du proxy ~3 mm. UV par `boxAtlas`. Attribut par sommet `(s, t)` du limbe pour les nervures du matériau (vert, nervures plus claires, cuticule cireuse en vernis).
+
+Presets :
+
+- `leafRain` : pluie, angle de contact élevé (feuille cireuse, gouttes perlées), seuil de glisse bas, peu de film.
+- `dew` : rosée, sites denses masqués par l'exposition au ciel (faces tournées vers le haut, bords), croissance lente, sans évaporation.
+
+### 13.3 Condensation (jalon 5.3)
+
+Une surface froide se couvre d'une buée (figures de souffle, Beysens et Knobler 1986) : des gouttelettes naissent, grossissent d'abord comme `t^(1/3)`, puis fusionnent et le rayon moyen croît comme `t` ; la couverture plafonne vers 55 %. Les grosses gouttes du solveur coulent et **balaient** la buée : la traînée est nette (film), puis elle se rembue, d'abord en voile, puis en gouttelettes qui regrossissent.
+
+Rendu dans le matériau du support, à la place de la micro-condensation actuelle :
+
+- trois octaves de cellules hachées (0,25, 0,6 et 1,4 mm) ; une gouttelette par cellule ; rayon `= rMax·croissance(âge)·aléa` ; une octave plus grosse n'apparaît qu'après un temps plus long (fusion) ;
+- `âge = min(temps depuis l'apparition de la buée, temps depuis le dernier passage)` : `sinceWet` de la carte, déjà disponible en live et dans le fichier ;
+- voile entre les gouttelettes (gouttelettes sous le pixel) : albédo éclairci, rugosité augmentée, vernis réduit ;
+- gouttelettes : bosse de calotte, bord sombre, cœur brillant ;
+- uniforme `condensation` (0 à 1) pilotable par le jeu (canette sortie du frigo : la buée monte en quelques secondes).
+
+### 13.4 Givre (jalon 5.4)
+
+Séquence réelle sous 0 °C (condensation givrante, Boreyko et Collier 2013 ; Jung et coll. 2012 ; Marín et coll. 2014) : les gouttes surfondues gèlent de proche en proche par ponts de glace, en partant des bords et des défauts ; une goutte gelée devient opaque et pousse une **pointe** (angle universel ~139°) ; le givre (cristaux en plumes) pousse ensuite sur la surface et sur les gouttes gelées.
+
+- Uniforme / propriété `frost ∈ [0, 1]`, pilotée par le jeu (pas de simulation de température).
+- **Front de gel** : seuil `f(p) = mix(bruit(p), graine(p))`, `graine` = distance géodésique aux bords et arêtes vives, abaissée sur les faces tournées vers le ciel, calculée une fois par sommet (`frostSeed` dans `core`, mêmes données pour le CPU et le shader). Une zone gèle quand `frost > f(p)`.
+- **Gouttes gelées** : quand le front atteint une goutte, le lecteur (et le live) la **fige** : son instance est copiée et maintenue, la piste sous-jacente continue mais n'est plus dessinée. Dégel quand `frost` repasse sous le seuil. Encodage sans changer la trame d'instance : `misc.y < 0` = goutte gelée, `−misc.y` = avancement du gel (0 à 1, 0,4 s). Rendu : volume +9 %, pointe à l'apex, cœur blanc laiteux, surface rugueuse, puis givre sur la goutte.
+- **Givre de surface** : couverture et épaisseur croissent avec `frost − f(p)` ; motif de plumes (bruit anisotrope multi-échelle) ; scintillement (facettes hachées qui s'allument selon la vue) ; albédo blanc, rugosité forte, relief. La buée gèle d'abord en grains blancs. Les traînées encore mouillées gèlent en verglas (lisse, clair).
+- En live, le solveur s'arrête quand tout est gelé (`frost = 1`).
+
+### 13.5 Démo et Studio (jalon 5.5)
+
+Scène `plant` dans le Studio (presets `leafRain`, `dew`, curseurs `condensation` et `frost`). Démo en ligne : objet « plante », boutons pluie / rosée / givre (le givre monte en ~20 s, redescend au dégel).
+
+### 13.6 Unreal (jalon 5.6)
+
+Même contrat `docs/SHAPE.md` en HLSL (nœud Custom `DropShape`), encodage des gouttes gelées dans les données par instance, buée et givre dans la fonction d'humidité (`frostSeed` en couleur de sommet ou en texture), paramètres `Frost` et `Condensation` sur le composant. Plante exportée en GLB pour l'hôte.

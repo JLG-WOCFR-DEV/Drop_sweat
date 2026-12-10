@@ -1,0 +1,73 @@
+# Forme des gouttes — contrat de rendu
+
+Version 1 (jalon 5.1, 10 décembre 2026). La référence exécutable est `dropShapePoint` / `dropShapeConsts` dans
+`packages/three/src/dropShape.ts` (testée par `packages/three/test/shape.test.ts`). Le vertex shader TSL
+(`dropMaterial.ts`) et le nœud Custom HLSL du plugin Unreal en sont des copies ligne à ligne : toute modification se
+fait d'abord dans la référence, puis dans les deux shaders.
+
+La forme ne dépend que des 4 attributs d'instance (PLAN §5.1), de l'angle de contact du matériau et de la gravité
+courante. Ni le solveur ni le fichier `.dsweat` ne la connaissent : le rayon de contact `a` reste celui du solveur.
+
+## Entrées
+
+| Grandeur | Source |
+|---|---|
+| `a` | `iPosRadius.w × iMisc.x` (rayon de contact × fondu), m |
+| `N` | `normalize(iNormalStretch.xyz)` |
+| `T` | `iDirPend.xyz` projeté dans le plan de `N`, normalisé ; à défaut `N × (0,1,0)` (ou `(1,0,0)` si `|N.y| ≥ 0,9`) |
+| `B` | `N × T` |
+| `stretch`, `pend`, `seed`, `asym`, chute | `iNormalStretch.w ≥ 1`, `iDirPend.w`, `iMisc.z`, `iMisc.w`, `iMisc.y > 0,5` |
+| `θ` | `clamp(contactAngle × (1 + (seed − 0,5) × 0,25), 0,05, 3,0)` rad |
+| `g` | gravité monde en unités de g (défaut `(0, −1, 0)` ; le live y ajoute l'inertie), ramenée dans le repère du champ par l'inverse de sa matrice monde : `g_L = normalize(M⁻¹·(g, 0)) × |g|` ; puis `gT = g_L·T`, `gB = g_L·B`, `gN = g_L·N` |
+| `ℓc` | longueur capillaire, 2,7 mm pour l'eau (paramètre de matériau) |
+| `sag` | force de l'affaissement, 1 (paramètre de matériau) |
+
+## Constantes par goutte
+
+```text
+R = a / sin θ            h0 = R (1 − cos θ)
+hp = 2 ℓc sin(θ/2)       c = max(0, −gN) / hp
+F(z) = (1 + (z c)⁴)^(−1/4)
+h1 = h0 F(h0)            loss = 1 − F(h0)
+rhoMax = θ ≤ π/2 ? a : R
+st = √(gT² + gB²)        Bo = (a / ℓc)²
+k = min(0,5 · sag · Bo · st, 0,35 a / max(h1 (1 + 1,2 pend), 1e−9))
+(dx, dy) = (gT, gB) / st, ou (0, 0) si st ≤ 1e−9
+ey = 1 + (seed − 0,5) × 0,12
+```
+
+## Sommet du dôme `(ca, sa, s)`
+
+Goutte en vol : `φ = s π/2`, position `(a sin φ ca, a sin φ sa ey, a cos φ stretch)`, normale
+`(sin φ ca, sin φ sa / ey, cos φ / stretch)`.
+
+Goutte posée :
+
+1. Profil. Si `s ≤ 1` : `φ = s θ`, `rho0 = R sin φ`, `z0 = R (cos φ − cos θ)`, dérivées `rho0' = R θ cos φ`,
+   `z0' = −R θ sin φ` ; `m = sin(π s)`, `m' = π cos(π s)` ;
+   `rho = rho0 + (rhoMax − rho0) loss m`, `z = z0 F(z0)` ;
+   `rho' = rho0' (1 − loss m) + (rhoMax − rho0) loss m'`, `z' = F(z0)⁵ z0'` ;
+   normale du profil `(nr, nz) = (−z', rho') / |(rho', z')|`.
+   Sinon (disque de base) : `rho = a (2 − s)`, `z = 0`, `(nr, nz) = (0, −1)`.
+2. `x = rho ca`, `y = rho sa ey` ; normale `(nr ca, nr sa / ey, nz)`.
+3. Glisse : si `x < 0`, `sx = stretch` et `corner = clamp((stretch − 1,3)/0,9, 0, 0,7) · clamp(−x/a, 0, 1)^1,5`,
+   sinon `sx = 1`, `corner = 0`. `x ← x sx`, `y ← y (1 − corner)` ; normale `nx /= sx`,
+   `ny /= max(1 − corner, 0,05)`.
+4. Bascule et pendante : `tilt = max(0,2, 1 + asym · x_avant / a)` (x d'avant l'étirement),
+   `sz = (1 + 1,2 pend) tilt`, `neck = 1 − 0,25 pend z / max(h1, 1e−9)` ;
+   `x ← x neck`, `y ← y neck`, `Z = z sz` ; normale `nx /= neck`, `ny /= neck`, `nz /= sz`.
+5. Affaissement : `x ← x + k dx Z`, `y ← y + k dy Z` ; normale `nz ← nz − k (dx nx + dy ny)`.
+6. Normale normalisée. Position monde-local : `p + T x + B y + N Z`.
+
+Bord (assombrissement, caustique) : `rim = clamp(1 − (nz − cos θ)/(1 − cos θ), 0, 1)` avec la normale du profil
+de l'étape 1 (1 sur le disque de base, 0,5 en vol). Épaisseur pour la transmission : `h1` (posée), `2a` (en vol).
+
+## Propriétés vérifiées par les tests
+
+- `a = 0,2 mm` : calotte sphérique exacte (position à 1e−7 m, normale de sphère).
+- Au sol, la hauteur reste sous `hp`, le rapport `h1/h0` décroît avec la taille, le bord reste au rayon `a` avec
+  l'angle de contact `θ` ; à 8 mm, `h1 > 0,75 hp` (sommet de flaque).
+- Paroi et plafond : pas d'aplatissement.
+- Paroi : l'apex descend avec la taille (< 3 % de `a` à 0,3 mm, > 25 % à 4 mm), jamais au-delà de `0,36 a`.
+- Normales à moins de 14° de la normale géométrique (différences finies), pour 60° et 120°, posées, en pente, en glisse
+  modérée et en vol.

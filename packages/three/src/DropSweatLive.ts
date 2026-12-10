@@ -385,7 +385,10 @@ export class DropSweatLive {
     // gravité et pose de l'image, dans le repère de l'hôte
     const t0 = performance.now();
     this.host.getWorldQuaternion(_q).invert();
-    _g.copy(this.worldGravity).addScaledVector(this.accel, -this.inertia).applyQuaternion(_q);
+    _g.copy(this.worldGravity).addScaledVector(this.accel, -this.inertia);
+    // forme des gouttes (PLAN §13.1) : gravité apparente du monde en unités de g, inertie comprise
+    this.field.material.dropUniforms.gravity.value.copy(_g).divideScalar(9.81);
+    _g.applyQuaternion(_q);
     this.sim.setGravity(_g.x, _g.y, _g.z);
     if (this.posed) {
       this.poseProxy();

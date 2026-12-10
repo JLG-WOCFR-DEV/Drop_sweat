@@ -1,0 +1,5 @@
+[
+ { "name": "51_plane_sweat_close", "query": "scene=plane&preset=sweat&t=25&cam=close" },
+ { "name": "51_ledge_storm_under", "query": "scene=ledge&preset=storm&t=20&cam=under" },
+ { "name": "51_sphere_condensation_front", "query": "scene=sphere&preset=condensation&t=40&cam=front" }
+]

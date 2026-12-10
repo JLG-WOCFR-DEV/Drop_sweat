@@ -2051,3 +2051,52 @@ seulement, dans le live comme dans les clés du bake.
   - `demo-grid.png` : la démo publiée (canette, sphère, nœud, lecteur).
 - Démo republiée (https://claude.ai/artifact/AxbyT1o3aJXhscDkP1NnoL), avec un bake d'orage régénéré pour le
   lecteur.
+
+## 2026-12-10 — Étape 5 ouverte ; jalon 5.1 : forme des gouttes selon la taille
+
+Demande : « du réalisme selon la taille, une scène avec une plante qui a des feuilles, le givre, la condensation ».
+Le plan avait fini l'étape 4 ; j'ai écrit l'étape 5 (PLAN §9 et §13) : 5.1 forme, 5.2 plante, 5.3 condensation,
+5.4 givre, 5.5 démo, 5.6 portage Unreal. Les jalons 5.1 à 5.5 ne touchent que le rendu : solveur, format, hachages
+de référence et portage Rust inchangés.
+
+### Ce qui a été fait
+
+- La forme d'une goutte posée dépend de sa taille par le nombre de Bond `Bo = (a/ℓc)²`, `ℓc = 2,7 mm` :
+  - **aplatissement** quand la gravité la plaque : chaque point de la calotte passe de `z` à
+    `z / (1 + (z·gn/hp)⁴)^¼`, `hp = 2ℓc·sin(θ/2)` (hauteur d'une flaque), et les anneaux sont tirés vers le bord
+    de la part de hauteur perdue ; l'angle de contact reste celui du bord ;
+  - **affaissement** sur pente : cisaillement de la goutte vers l'aval, proportionnel à `Bo` et à la pente, borné à
+    un déplacement d'apex de `0,35·a` ;
+  - **coin** à l'arrière des gouttes rapides (étirement > 1,3) ;
+  - le facteur pendant du solveur (`a²·cosβ`) garde son rôle sous les surplombs.
+- Référence CPU `dropShapePoint` / `dropShapeConsts` (`packages/three/src/dropShape.ts`), contrat `docs/SHAPE.md` ;
+  le vertex shader en est la copie. La gravité vient de l'inverse de la matrice monde du champ de gouttes : le
+  lecteur, le live et le Studio (plan incliné) l'ont sans rien faire. En live, la gravité apparente (inertie
+  comprise) est passée à la forme : une secousse écrase ou déporte les gouttes.
+- Studio : curseurs « long. capillaire » et « affaissement » ; page `apps/studio/ladder.html` (gouttes factices de
+  0,2 à 6 mm sur un sol, une pente de 30°, une paroi et un plafond, 60° et 120°, rangée en glisse) et
+  `tools/shots/size-ladder.mjs`.
+
+### Écarts et constats
+
+1. Le rayon de contact du solveur est celui d'une calotte sphérique, même pour une grosse goutte. Une vraie flaque
+   s'étale plus pour le même volume. Je garde le rayon du solveur (fusions, accrochage et fichier inchangés) et
+   j'aplatis la goutte au rendu : une grosse goutte paraît un peu moins volumineuse qu'elle ne l'est pour le
+   solveur. C'est sans conséquence visible : sur une pente, les gouttes glissent avant d'atteindre 2,7 mm.
+2. Les normales sont exactes pour le profil et le cisaillement ; la bascule, le coin et le col restent approchés
+   comme avant (test : écart < 14° à la normale géométrique).
+3. L'ancienne déformation était la même au premier ordre : pour les gouttes de moins de 1 mm, rien ne change à
+   l'image.
+4. Le plugin Unreal garde l'ancienne forme jusqu'au jalon 5.6.
+
+### Vérification
+
+- Tests : 79 verts (5 nouveaux dans `shape.test.ts`). Typecheck propre.
+- Captures (`tools/shots/out/s51`), regardées :
+  - `profiles-floor.png` : de 0,5 à 6 mm, calotte puis flaque à sommet plat (60°) ; galet aplati pour les gouttes
+    perlées (120°) ; l'ancienne forme est une calotte toujours plus haute ;
+  - `profiles-wall.png` : à partir de 2,5 mm, le ventre de la goutte descend (forme de larme posée) ; les petites
+    sont inchangées ; les gouttes en glisse ont un arrière en pointe ;
+  - `profiles-ceiling.png` : pas d'aplatissement, pendantes inchangées ;
+  - `51_plane_sweat_close.png`, `51_ledge_storm_under.png`, `51_sphere_condensation_front.png` : scènes du Studio,
+    gouttes en glisse en pointe, rien de cassé.
