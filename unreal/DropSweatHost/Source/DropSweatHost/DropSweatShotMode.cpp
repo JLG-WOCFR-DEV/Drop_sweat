@@ -203,9 +203,9 @@ void ADropSweatShotMode::StartPlay()
 	// support : matériau hôte d'exemple (fonction d'humidité), piloté par le composant
 	if (UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost")))
 	{
-		// personnage : instance à la couleur de peau générée par le commandlet
+		// personnage : instance à la couleur de peau ; plante : matériau à nervures générés par le commandlet
 		UMaterialInterface* Skin = bCharLook ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn)
-			: bPlant ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Plant/MI_DropSweat_Leaf.MI_DropSweat_Leaf"), nullptr, LOAD_NoWarn) : nullptr;
+			: bPlant ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Plant/M_DropSweat_Leaf.M_DropSweat_Leaf"), nullptr, LOAD_NoWarn) : nullptr;
 		HostMesh->SetMaterial(0, Skin ? Skin : Host);
 	}
 	// -DropSweatMicro=densité : micro-condensation du support (MID repris par le composant), pour voir le masque

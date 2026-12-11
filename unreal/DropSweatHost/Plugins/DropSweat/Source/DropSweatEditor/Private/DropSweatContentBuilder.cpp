@@ -593,6 +593,62 @@ UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMateria
 	return M;
 }
 
+bool DropSweatContent::FillLeafMaterial(UMaterial* M, UMaterialFunction* Wetness, bool bCompile, FReport& Report)
+{
+	if (!M || !Wetness) return false;
+	UMaterialEditingLibrary::DeleteAllMaterialExpressions(M);
+	M->PreEditChange(nullptr);
+	M->MaterialDomain = MD_Surface;
+	M->BlendMode = BLEND_Opaque;
+	M->SetShadingModel(MSM_ClearCoat);
+
+	// dsLeaf exporté par tools/plant/make.ts : UV1 = (s, t), UV2 = (face, 0) ; position objet en mètres
+	auto* UV1 = Node<UMaterialExpressionTextureCoordinate>(M, -1400, -400);
+	UV1->CoordinateIndex = 1;
+	auto* UV2 = Node<UMaterialExpressionTextureCoordinate>(M, -1400, -300);
+	UV2->CoordinateIndex = 2;
+	auto* LocalPos = Node<UMaterialExpressionLocalPosition>(M, -1600, -200);
+	LocalPos->LocalOrigin = ELocalPositionOrigin::InstancePreSkinning;
+	LocalPos->IncludedOffsets = EPositionIncludedOffsets::ExcludeOffsets;
+	auto* LocalPosM = Node<UMaterialExpressionMultiply>(M, -1400, -200);
+	LocalPosM->A.Connect(0, LocalPos);
+	LocalPosM->ConstB = 0.01f;
+	auto* LocalPosV = Node<UMaterialExpressionVertexInterpolator>(M, -1200, -200);
+	LocalPosV->Input.Connect(0, LocalPosM);
+
+	auto* Color = Custom(M, TEXT("DropSweatLeafColor"), DropSweatMaterialCode::LeafColor, CMOT_Float3,
+		{ { TEXT("LeafST"), FPin(UV1) }, { TEXT("LeafFace"), FPin(UV2) }, { TEXT("LocalPosM"), FPin(LocalPosV) } }, {}, -950, -350);
+	// feuille de Three.js (scenes.ts, demo.ts) : rugosité 0,5, vernis cireux 0,3 / 0,35
+	auto* Rough = Scalar(M, TEXT("HostRoughness"), 0.5f, -950, -180);
+	Rough->Group = NAME_None;
+	auto* Coat = Scalar(M, TEXT("HostClearCoat"), 0.3f, -950, -100);
+	Coat->Group = NAME_None;
+	auto* CoatRough = Scalar(M, TEXT("HostClearCoatRoughness"), 0.35f, -950, -20);
+	CoatRough->Group = NAME_None;
+	auto* Normal = Node<UMaterialExpressionConstant3Vector>(M, -950, 80);
+	Normal->Constant = FLinearColor(0, 0, 1, 0);
+
+	auto* Call = Node<UMaterialExpressionMaterialFunctionCall>(M, -600, -200);
+	Call->SetMaterialFunction(Wetness);
+	bool bOk = true;
+	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Color, FString(), Call, TEXT("BaseColor"));
+	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Rough, FString(), Call, TEXT("Roughness"));
+	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Normal, FString(), Call, TEXT("Normal"));
+	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Coat, FString(), Call, TEXT("ClearCoat"));
+	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(CoatRough, FString(), Call, TEXT("ClearCoatRoughness"));
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("BaseColor"), MP_BaseColor);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Roughness"), MP_Roughness);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Normal"), MP_Normal);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoat"), MP_CustomData0);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoatRoughness"), MP_CustomData1);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Emissive"), MP_EmissiveColor);
+	if (!bOk) Report.Errors.Add(M->GetPathName() + TEXT(" : connexion de la fonction d'humidité impossible"));
+	UMaterialEditingLibrary::LayoutMaterialExpressions(M);
+	M->PostEditChange();
+	if (bCompile && !Compile(M, Report)) return false;
+	return bOk;
+}
+
 UMaterialInstanceConstant* DropSweatContent::BuildFallingDropInstance(const FString& Path, UMaterialInterface* Drop, FReport& Report)
 {
 	if (!Drop) return nullptr;

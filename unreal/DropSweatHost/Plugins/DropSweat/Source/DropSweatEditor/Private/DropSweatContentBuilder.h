@@ -39,6 +39,8 @@ namespace DropSweatContent
 	UMaterialInstanceConstant* BuildFallingDropInstance(const FString& Path, UMaterialInterface* Drop, FReport& Report);
 	UMaterialFunction* BuildWetnessFunction(const FString& Path, UTexture2D* Dry, UTexture2D* FullMask, UTexture2D* NoFrost, FReport& Report);
 	UMaterial* BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, bool bCompile, FReport& Report);
+	/** Remplit un matériau de feuille à nervures (port de plantColorNode) branché sur MF_DropSweat_Wetness. */
+	bool FillLeafMaterial(UMaterial* Material, UMaterialFunction* Wetness, bool bCompile, FReport& Report);
 
 	bool Save(UObject* Asset, FReport& Report);
 }

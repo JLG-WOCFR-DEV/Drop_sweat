@@ -308,4 +308,61 @@ float2 P = float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]);
 SceneUV = GetViewportUV(Parameters) - float2(NV.x * P.x, -NV.y * P.y) * S;
 return float4(Rim, Caustic * smoothstep(0.45, 0.9, Rim), 0, 0);
 )HLSL");
+
+	/**
+	 * Couleur de la plante de démonstration (port de plantColorNode dans apps/studio/src/plant.ts) : limbe vert
+	 * soutenu dessus, plus pâle dessous ; nervure médiane et nervures secondaires inclinées vers la pointe ; tige et
+	 * pétioles vert-brun ; grain de bruit 3D en espace objet (mètres). Entrées : LeafST = UV1 (s le long de la
+	 * nervure 0..1, t en travers −1..1), LeafFace = UV2 (face : 1 dessus, −1 dessous, 0 tige/pétiole), LocalPosM.
+	 */
+	inline const TCHAR* LeafColor = TEXT(R"HLSL(
+struct FDropSweatLeafHash
+{
+	uint3 Pcg3(uint3 V)
+	{
+		V = V * 1664525u + 1013904223u;
+		V.x += V.y * V.z; V.y += V.z * V.x; V.z += V.x * V.y;
+		V ^= V >> 16u;
+		V.x += V.y * V.z; V.y += V.z * V.x; V.z += V.x * V.y;
+		return V;
+	}
+	float3 Grad(float3 C)
+	{
+		uint3 R = Pcg3(asuint(int3(C)));
+		return float3(R & 0xffffu) / 32767.5 - 1.0;
+	}
+	float Noise(float3 P)
+	{
+		float3 I = floor(P), F = P - I;
+		float3 U = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
+		float N000 = dot(Grad(I), F);
+		float N100 = dot(Grad(I + float3(1, 0, 0)), F - float3(1, 0, 0));
+		float N010 = dot(Grad(I + float3(0, 1, 0)), F - float3(0, 1, 0));
+		float N110 = dot(Grad(I + float3(1, 1, 0)), F - float3(1, 1, 0));
+		float N001 = dot(Grad(I + float3(0, 0, 1)), F - float3(0, 0, 1));
+		float N101 = dot(Grad(I + float3(1, 0, 1)), F - float3(1, 0, 1));
+		float N011 = dot(Grad(I + float3(0, 1, 1)), F - float3(0, 1, 1));
+		float N111 = dot(Grad(I + float3(1, 1, 1)), F - float3(1, 1, 1));
+		float X0 = lerp(lerp(N000, N100, U.x), lerp(N010, N110, U.x), U.y);
+		float X1 = lerp(lerp(N001, N101, U.x), lerp(N011, N111, U.x), U.y);
+		return lerp(X0, X1, U.z) * 1.6;
+	}
+};
+FDropSweatLeafHash Hs;
+float S = LeafST.x;
+float At = abs(LeafST.y);
+float Face = LeafFace.x;
+float Midrib = 1.0 - smoothstep(0.0, 0.05, At);
+float LatD = max(0.0, abs(frac((S - At * 0.32) * 11.0) - 0.5) - 0.42);
+float Lateral = (1.0 - smoothstep(0.0, 0.08, LatD)) * smoothstep(0.02, 0.12, At) * (1.0 - smoothstep(0.8, 1.0, At));
+float Veins = max(Midrib, Lateral * 0.6);
+float3 Top = float3(0.03, 0.09, 0.018);
+float3 Under = float3(0.08, 0.15, 0.045);
+float3 Stem = float3(0.07, 0.1, 0.03);
+float3 Blade = lerp(Under, Top, saturate(Face * 0.5 + 0.5));
+float IsLeaf = saturate(abs(Face));
+float Grain = 1.0 + clamp(Hs.Noise(LocalPosM * 900.0), -1.0, 1.0) * 0.12;
+float3 LeafCol = lerp(Blade, float3(0.14, 0.22, 0.06), Veins * 0.6) * Grain;
+return lerp(Stem * Grain, LeafCol, IsLeaf);
+)HLSL");
 }

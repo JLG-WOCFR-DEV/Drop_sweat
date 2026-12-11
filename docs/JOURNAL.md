@@ -2573,3 +2573,30 @@ Conditions : 2 560 × 1 440, `-NoTrace`, 2 000 images par phase, 2 passages. Dur
 - Captures Niagara du rebord :
   - gouttes : 252 images vérifiées, nombres différents 0 fois, étiquettes fausses 0 ;
   - éclaboussures : 30 gouttelettes pour 5 impacts, images en écart 0.
+
+## 2026-12-11 — Nervures des feuilles et plante dans la carte Unreal
+
+Demande : suite des deux points restants après le jalon 5.6 (nervures des feuilles dans Unreal, plante dans la carte de démonstration).
+
+### Ce qui a été fait
+
+1. **Attribut `dsLeaf` dans `plant.glb`** (`tools/plant/make.ts`) :
+   - `dsLeaf` (`s` le long de la nervure, `t` en travers, `face` dessus / dessous / tige) est inclus dans la soudure et exporté en flottants dans `TEXCOORD_1 = (s, t)` et `TEXCOORD_2 = (face, 0)` (l'atlas d'humidité reste en `TEXCOORD_0`).
+   - `pnpm plant` regénère `plant.glb` (718 Ko, 15 874 triangles, 11 314 sommets) et `plant-leafrain.dsweat` (5 950 Ko, 3 959 pistes, 84 arcs).
+   - Interchange importe bien les 3 canaux d'UV sur `SM_Plant` (vérifié par `DropSweatBuild`).
+2. **Matériau de feuille à nervures `M_DropSweat_Leaf`** (`DropSweatMaterialCode::LeafColor`, `DropSweatContent::FillLeafMaterial`, `DropSweatBuildCommandlet`) :
+   - Remplace l'instance unie `MI_DropSweat_Leaf` dans `/Game/DropSweatDemo/Plant`, sans ajouter d'asset spécifique à la plante dans le contenu du plugin `/DropSweat`.
+   - Portage exact de `plantColorNode()` (`apps/studio/src/plant.ts`) : nervure médiane, nervures secondaires inclinées vers la pointe, dessous plus pâle, tige et pétioles vert-brun, grain 3D en espace objet (même bruit de gradient haché que `Wetness`), rugosité 0,5 et vernis cireux (0,3 / 0,35) branchés sur `MF_DropSweat_Wetness`.
+   - `DropSweatShotMode` charge `M_DropSweat_Leaf` pour `-Scene plant`.
+3. **Plante dans `L_DropSweat_Demo`** (`DropSweatBuildCommandlet::BuildDemoMap`) :
+   - La plante est posée au sol à gauche du rebord (`X = LedgeBox.Min.X − 38 cm`), avec `M_DropSweat_Leaf` et son `UDropSweatComponent` (`DSB_PlantLeafRain`), à côté du rebord et du personnage.
+   - `Focus` et `PlayerStart` cadrés sur la boîte englobante des trois supports.
+
+### Vérification
+
+- `pnpm plant`, `pnpm typecheck`, `pnpm test` : 83 tests TS verts.
+- `unreal/build.ps1 -Build -Content -Test` : compilation réussie, `M_DropSweat_Leaf` compilé (`PCD3D_SM6`, 0 erreur, jeu de shaders complet), `L_DropSweat_Demo` enregistrée avec rebord, personnage et plante ; 17 tests UE verts.
+- Captures regardées :
+  - `ue56/ue-plant-a.png` et `ue-plant-close-a.png` : nervure médiane, nervures secondaires, dessous pâle, tige/pétioles et réfraction dans les gouttes conformes à Three.js (`s52/52_plant_leafRain_*`).
+  - `ue56/ue-plant-frost100-close-a.png` : givre 100 % et gouttes gelées propres sur la feuille nervurée.
+  - `ue36/ue-map-anim.png` : les trois supports (plante, rebord, personnage) cadrés ensemble sur le sol, chacun avec son composant actif (0 cm de retard au squelette sur le personnage).

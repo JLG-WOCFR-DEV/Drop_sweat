@@ -16,26 +16,36 @@ const g = createPlantGeometry().toNonIndexed();
 if (!g.getAttribute('normal')) g.computeVertexNormals();
 const P = g.getAttribute('position').array as Float32Array;
 const N = g.getAttribute('normal').array as Float32Array;
+// dsLeaf (s le long de la nervure 0..1, t en travers −1..1, face : 1 dessus, −1 dessous, 0 tige/pétiole) porté en
+// TEXCOORD_1 = (s, t) et TEXCOORD_2 = (face, 0) pour le matériau à nervures M_DropSweat_Leaf d'Unreal
+const L = g.getAttribute('dsLeaf').array as Float32Array;
 const atlas = boxAtlas(P, 2048);
 const UV = atlas.uvs;
 
-// ------------------------------------------------------------ soudure (position, normale, UV identiques au bit près)
+// ------------------------------------------------------------ soudure (position, normale, UV et dsLeaf identiques au bit près)
 const nIn = P.length / 3;
 const key = new Map<string, number>();
 const remap = new Uint32Array(nIn);
-const pos: number[] = [], nor: number[] = [], uv: number[] = [];
-const f32 = new Float32Array(8), u32 = new Uint32Array(f32.buffer);
+const pos: number[] = [], nor: number[] = [], uv: number[] = [], leafST: number[] = [], leafFace: number[] = [];
+const f32 = new Float32Array(11), u32 = new Uint32Array(f32.buffer);
 for (let i = 0; i < nIn; i++) {
-  f32.set([P[i * 3], P[i * 3 + 1], P[i * 3 + 2], N[i * 3], N[i * 3 + 1], N[i * 3 + 2], UV[i * 2], UV[i * 2 + 1]]);
+  f32.set([
+    P[i * 3], P[i * 3 + 1], P[i * 3 + 2],
+    N[i * 3], N[i * 3 + 1], N[i * 3 + 2],
+    UV[i * 2], UV[i * 2 + 1],
+    L[i * 3], L[i * 3 + 1], L[i * 3 + 2],
+  ]);
   const k = Array.from(u32).join(',');
   let j = key.get(k);
   if (j === undefined) {
     j = pos.length / 3; key.set(k, j);
     pos.push(f32[0], f32[1], f32[2]); nor.push(f32[3], f32[4], f32[5]); uv.push(f32[6], f32[7]);
+    leafST.push(f32[8], f32[9]); leafFace.push(f32[10], 0);
   }
   remap[i] = j;
 }
 const positions = new Float32Array(pos), normals = new Float32Array(nor), uvs = new Float32Array(uv);
+const leafSTs = new Float32Array(leafST), leafFaces = new Float32Array(leafFace);
 const indices = remap;
 console.log(`plante : ${nIn / 3} triangles, ${positions.length / 3} sommets après soudure, ${atlas.metersPerUV.toFixed(3)} m par UV`);
 
@@ -45,6 +55,8 @@ function writeGlb(): Uint8Array {
     { data: new Uint8Array(positions.buffer), target: 34962 },
     { data: new Uint8Array(normals.buffer), target: 34962 },
     { data: new Uint8Array(uvs.buffer), target: 34962 },
+    { data: new Uint8Array(leafSTs.buffer), target: 34962 },
+    { data: new Uint8Array(leafFaces.buffer), target: 34962 },
     { data: new Uint8Array(indices.buffer), target: 34963 },
   ];
   let off = 0;
@@ -58,14 +70,16 @@ function writeGlb(): Uint8Array {
     asset: { version: '2.0', generator: 'drop-sweat tools/plant' },
     scene: 0, scenes: [{ nodes: [0] }],
     nodes: [{ name: 'plant', mesh: 0 }],
-    meshes: [{ name: 'plant', primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] }],
-    // facteurs linéaires ; l'hôte Unreal pose son propre matériau (MI_DropSweat_Leaf)
+    meshes: [{ name: 'plant', primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2, TEXCOORD_1: 3, TEXCOORD_2: 4 }, indices: 5, material: 0 }] }],
+    // facteurs linéaires ; l'hôte Unreal pose son propre matériau (M_DropSweat_Leaf)
     materials: [{ name: 'leaf', doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [0.05, 0.16, 0.03, 1], metallicFactor: 0, roughnessFactor: 0.5 } }],
     accessors: [
       { bufferView: 0, componentType: 5126, count: nv, type: 'VEC3', min, max },
       { bufferView: 1, componentType: 5126, count: nv, type: 'VEC3' },
       { bufferView: 2, componentType: 5126, count: nv, type: 'VEC2' },
-      { bufferView: 3, componentType: 5125, count: indices.length, type: 'SCALAR' },
+      { bufferView: 3, componentType: 5126, count: nv, type: 'VEC2' },
+      { bufferView: 4, componentType: 5126, count: nv, type: 'VEC2' },
+      { bufferView: 5, componentType: 5125, count: indices.length, type: 'SCALAR' },
     ],
     bufferViews, buffers: [{ byteLength: bin.byteLength }],
   };

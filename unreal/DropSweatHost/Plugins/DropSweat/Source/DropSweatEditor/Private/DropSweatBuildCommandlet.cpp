@@ -32,6 +32,7 @@
 #include "InterchangeGenericMeshPipeline.h"
 #include "InterchangeManager.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -175,6 +176,25 @@ namespace
 		return SaveAsset(MI) ? MI : nullptr;
 	}
 
+	/** Matériau de la plante de démonstration (nervures, dessous, tige, grain + MF_DropSweat_Wetness). */
+	UMaterial* BuildLeafMaterial(const FString& PackagePath, bool bCompile)
+	{
+		UMaterialFunction* Wetness = LoadObject<UMaterialFunction>(nullptr, TEXT("/DropSweat/Materials/MF_DropSweat_Wetness.MF_DropSweat_Wetness"));
+		if (!Wetness) return nullptr;
+		const FString Name = FPackageName::GetShortName(PackagePath);
+		UMaterial* M = LoadObject<UMaterial>(nullptr, *(PackagePath + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (!M)
+		{
+			M = NewObject<UMaterial>(CreatePackage(*PackagePath), *Name, RF_Public | RF_Standalone | RF_Transactional);
+			FAssetRegistryModule::AssetCreated(M);
+		}
+		DropSweatContent::FReport Report;
+		const bool bOk = DropSweatContent::FillLeafMaterial(M, Wetness, bCompile, Report);
+		for (const FString& N : Report.Notes) UE_LOG(LogDropSweatBuild, Display, TEXT("%s"), *N);
+		for (const FString& E : Report.Errors) UE_LOG(LogDropSweatBuild, Error, TEXT("%s"), *E);
+		return (bOk && SaveAsset(M)) ? M : nullptr;
+	}
+
 	UDropSweatComponent* AddDrops(AActor* Actor, UDropSweatBinding* Binding, const FVector& LightDir)
 	{
 		UDropSweatComponent* Drops = NewObject<UDropSweatComponent>(Actor, TEXT("DropSweat"), RF_Transactional);
@@ -188,13 +208,16 @@ namespace
 	}
 
 	/**
-	 * Carte de démonstration (PLAN §8.5) : le rebord sous l'orage et le personnage en sueur, chacun avec son composant
-	 * DropSweat, éclairés comme les captures (soleil de l'exemple, RoomEnvironment). Renvoie le nombre d'erreurs.
+	 * Carte de démonstration (PLAN §8.5) : le rebord sous l'orage, le personnage en sueur et la plante sous la pluie,
+	 * chacun avec son composant DropSweat, éclairés comme les captures (soleil de l'exemple, RoomEnvironment).
+	 * Renvoie le nombre d'erreurs.
 	 */
-	int32 BuildDemoMap(const FString& MapPath, UDropSweatBinding* LedgeBinding, UDropSweatBinding* CharBinding, UAnimSequence* Anim, UMaterialInterface* Skin)
+	int32 BuildDemoMap(const FString& MapPath, UDropSweatBinding* LedgeBinding, UDropSweatBinding* CharBinding, UAnimSequence* Anim, UMaterialInterface* Skin,
+		UDropSweatBinding* PlantBinding, UMaterialInterface* Leaf)
 	{
 		UStaticMesh* Ledge = LedgeBinding ? Cast<UStaticMesh>(LedgeBinding->Mesh.LoadSynchronous()) : nullptr;
 		USkeletalMesh* Body = CharBinding ? Cast<USkeletalMesh>(CharBinding->Mesh.LoadSynchronous()) : nullptr;
+		UStaticMesh* Plant = PlantBinding ? Cast<UStaticMesh>(PlantBinding->Mesh.LoadSynchronous()) : nullptr;
 		if (!Ledge)
 		{
 			UE_LOG(LogDropSweatBuild, Error, TEXT("carte %s : liaison du rebord absente"), *MapPath);
@@ -216,12 +239,13 @@ namespace
 		if (Host) LedgeActor->GetStaticMeshComponent()->SetMaterial(0, Host);
 		AddDrops(LedgeActor, LedgeBinding, Sun);
 		const FBox LedgeBox = Ledge->GetBoundingBox();
+		const double GroundZ = LedgeBox.Min.Z;
+		FBox SceneBox = LedgeBox;
 
-		FVector Focus = LedgeBox.GetCenter();
 		if (Body && Anim)
 		{
 			// à côté du rebord, posé au même niveau, animation en boucle
-			const FVector At(LedgeBox.Max.X + 50.0, 0.0, LedgeBox.Min.Z);
+			const FVector At(LedgeBox.Max.X + 50.0, 0.0, GroundZ);
 			ASkeletalMeshActor* CharActor = World->SpawnActor<ASkeletalMeshActor>(At, FRotator::ZeroRotator);
 			CharActor->SetActorLabel(TEXT("Character"));
 			// composant désenregistré : en commandlet, la scène n'a pas de rendu squelettique (assertion de
@@ -235,13 +259,30 @@ namespace
 			SK->AnimationData.bSavedPlaying = true;
 			if (Skin) SK->SetMaterial(0, Skin);
 			AddDrops(CharActor, CharBinding, Sun);
-			Focus = (Focus + At + FVector(0, 0, 37)) * 0.5;
+			SceneBox += Body->GetBounds().GetBox().ShiftBy(At);
 		}
 
-		// sol sous les deux supports (les gouttes qui tombent du personnage y disparaissent au lieu de filer dans le vide)
+		if (Plant)
+		{
+			// plante à gauche du rebord, pied posé sur le sol
+			const FBox PlantBox = Plant->GetBoundingBox();
+			const FVector At(LedgeBox.Min.X - 38.0, 0.0, GroundZ - PlantBox.Min.Z);
+			AStaticMeshActor* PlantActor = World->SpawnActor<AStaticMeshActor>(At, FRotator::ZeroRotator);
+			PlantActor->SetActorLabel(TEXT("Plant"));
+			PlantActor->SetMobility(EComponentMobility::Movable);
+			PlantActor->GetStaticMeshComponent()->SetStaticMesh(Plant);
+			if (Leaf) PlantActor->GetStaticMeshComponent()->SetMaterial(0, Leaf);
+			else if (Host) PlantActor->GetStaticMeshComponent()->SetMaterial(0, Host);
+			AddDrops(PlantActor, PlantBinding, Sun);
+			SceneBox += PlantBox.ShiftBy(At);
+		}
+
+		const FVector Focus = SceneBox.GetCenter();
+
+		// sol sous les supports (les gouttes qui tombent y disparaissent au lieu de filer dans le vide)
 		if (UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
 		{
-			AStaticMeshActor* Floor = World->SpawnActor<AStaticMeshActor>(FVector(Focus.X, Focus.Y, LedgeBox.Min.Z - 0.1), FRotator::ZeroRotator);
+			AStaticMeshActor* Floor = World->SpawnActor<AStaticMeshActor>(FVector(Focus.X, Focus.Y, GroundZ - 0.1), FRotator::ZeroRotator);
 			Floor->SetActorLabel(TEXT("Floor"));
 			Floor->GetStaticMeshComponent()->SetStaticMesh(Plane);
 			Floor->SetActorScale3D(FVector(6.0, 6.0, 1.0));
@@ -257,7 +298,7 @@ namespace
 		SkyC->Cubemap = LoadObject<UTextureCube>(nullptr, TEXT("/Game/DropSweatDemo/T_RoomEnvironment.T_RoomEnvironment"), nullptr, LOAD_NoWarn);
 		SkyC->bLowerHemisphereIsBlack = false;
 		SkyC->Intensity = 0.9f;
-		const FVector Eye = Focus + FVector(-30.0, 170.0, 40.0);
+		const FVector Eye = Focus + FVector(Plant ? -15.0 : -30.0, Plant ? 195.0 : 170.0, 38.0);
 		World->SpawnActor<APlayerStart>(Eye, (Focus - Eye).Rotation());
 
 		const FString File = FPackageName::LongPackageNameToFilename(MapPath, FPackageName::GetMapPackageExtension());
@@ -266,8 +307,8 @@ namespace
 		Args.TopLevelFlags = RF_Standalone;
 		const bool bSaved = UPackage::SavePackage(Package, World, *File, Args);
 		if (bSaved) FAssetRegistryModule::AssetCreated(World);
-		UE_LOG(LogDropSweatBuild, Display, TEXT("carte %s : %s (rebord%s)"), *MapPath, bSaved ? TEXT("enregistrée") : TEXT("ÉCHEC"),
-			Body && Anim ? TEXT(", personnage") : TEXT(" seul"));
+		UE_LOG(LogDropSweatBuild, Display, TEXT("carte %s : %s (rebord%s%s)"), *MapPath, bSaved ? TEXT("enregistrée") : TEXT("ÉCHEC"),
+			Body && Anim ? TEXT(", personnage") : TEXT(""), Plant ? TEXT(", plante") : TEXT(""));
 		World->DestroyWorld(false);
 		return bSaved ? 0 : 1;
 	}
@@ -290,11 +331,11 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 	FParse::Value(*Params, TEXT("Dsweat="), Dsweat);
 	FParse::Value(*Params, TEXT("Dest="), Dest);
 	int32 Errors = 0;
+	const bool bCompile = !FParse::Param(*Params, TEXT("NoCompile"));
 
 	// ---------------------------------------------------------------- contenu du plugin (PLAN §8.5)
 	{
 		using namespace DropSweatContent;
-		const bool bCompile = !FParse::Param(*Params, TEXT("NoCompile"));
 		const FString R = Root;
 		FReport Report;
 		// calottes à 90° (le composant ajuste la hauteur à l'angle de chaque goutte) : 6 × 12 de près, 3 × 8 en jeu
@@ -489,6 +530,8 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 	// ---------------------------------------------------------------- plante à feuilles sous la pluie (jalon 5.6)
 	const FString PlantGlb = RepoPath(TEXT("tools/plant/out/plant.glb"));
 	const FString PlantDsweat = RepoPath(TEXT("tools/plant/out/plant-leafrain.dsweat"));
+	UDropSweatBinding* PlantBinding = nullptr;
+	UMaterialInterface* Leaf = nullptr;
 	if (!FPaths::FileExists(PlantGlb) || !FPaths::FileExists(PlantDsweat))
 	{
 		UE_LOG(LogDropSweatBuild, Warning, TEXT("plante absente (%s) : lancer « pnpm plant »"), *PlantGlb);
@@ -498,26 +541,29 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		const FString PlantDest = Dest / TEXT("Plant");
 		UStaticMesh* PlantMesh = FindFirst<UStaticMesh>(Import(PlantGlb, PlantDest, TEXT("SM_Plant")));
 		UDropSweatAsset* PlantAsset = FindFirst<UDropSweatAsset>(Import(PlantDsweat, PlantDest, TEXT("DS_PlantLeafRain")));
-		if (!PlantMesh || !PlantAsset || !PlantAsset->IsValidFile())
+		const int32 PlantUVs = PlantMesh ? PlantMesh->GetNumUVChannels(0) : 0;
+		if (!PlantMesh || !PlantAsset || !PlantAsset->IsValidFile() || PlantUVs < 3)
 		{
-			UE_LOG(LogDropSweatBuild, Error, TEXT("plante : maillage %s, boucle %s"), *GetPathNameSafe(PlantMesh), *GetPathNameSafe(PlantAsset));
+			UE_LOG(LogDropSweatBuild, Error, TEXT("plante : maillage %s (%d canaux d'UV, 3 attendus pour dsLeaf), boucle %s"), *GetPathNameSafe(PlantMesh), PlantUVs, *GetPathNameSafe(PlantAsset));
 			++Errors;
 		}
 		else
 		{
-			UE_LOG(LogDropSweatBuild, Display, TEXT("plante : %s, boucle %.1f s, %d pistes, %d arcs"), *PlantMesh->GetPathName(), PlantAsset->LoopDuration,
+			UE_LOG(LogDropSweatBuild, Display, TEXT("plante : %s (%d canaux d'UV), boucle %.1f s, %d pistes, %d arcs"), *PlantMesh->GetPathName(), PlantUVs, PlantAsset->LoopDuration,
 				PlantAsset->NumTracks, PlantAsset->NumArcs);
 			Errors += DisableNaniteWithoutUsage(PlantMesh);
 			if (PlantAsset->WetTexture) Errors += SaveAsset(PlantAsset->WetTexture) ? 0 : 1;
 			Errors += BindAndSave(PlantAsset, PlantMesh, PlantDest / TEXT("DSB_PlantLeafRain"));
-			// feuille cireuse : vert du limbe de la démo Three.js (plantColorNode, linéaire 0,03 ; 0,09 ; 0,018), plus lisse que la pierre
-			if (!BuildSkinMaterial(PlantDest / TEXT("MI_DropSweat_Leaf"), FColor(0x31, 0x55, 0x24), 0.45f)) ++Errors;
+			PlantBinding = LoadObject<UDropSweatBinding>(nullptr, *(PlantDest / TEXT("DSB_PlantLeafRain.DSB_PlantLeafRain")));
+			// matériau de feuille à nervures (port de plantColorNode dans Three.js + MF_DropSweat_Wetness)
+			Leaf = BuildLeafMaterial(PlantDest / TEXT("M_DropSweat_Leaf"), bCompile);
+			if (!Leaf) ++Errors;
 		}
 	}
 
 	// ---------------------------------------------------------------- carte de démonstration
 	Errors += BuildDemoMap(Dest / TEXT("L_DropSweat_Demo"), LoadObject<UDropSweatBinding>(nullptr, *(Dest / TEXT("DSB_LedgeStorm.DSB_LedgeStorm"))),
-		CharBinding, CharAnim, Skin);
+		CharBinding, CharAnim, Skin, PlantBinding, Leaf);
 
 	UE_LOG(LogDropSweatBuild, Display, TEXT("DropSweatBuild : %s"), Errors ? TEXT("ÉCHEC d'enregistrement") : TEXT("terminé"));
 	return Errors ? 1 : 0;

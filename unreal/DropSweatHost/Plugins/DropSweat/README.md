@@ -96,9 +96,10 @@ La carte d'humidité et le masque demandent un atlas sans chevauchement. Quand l
 - le personnage en sueur : `pnpm character` produit `tools/character/out/character.glb`, capsule à trois os
   balancée en boucle, et `character-sweat.dsweat`, sueur de 60 s ;
 - la plante à feuilles sous la pluie (jalon 5.6) : `pnpm plant` produit `tools/plant/out/plant.glb` (plante du
-  Studio, 15 900 triangles, atlas de boîte) et `plant-leafrain.dsweat` (preset `leafRain`, boucle de 20 s), importés
-  dans `/Game/DropSweatDemo/Plant` avec l'instance de feuille `MI_DropSweat_Leaf` ;
-- la carte `L_DropSweat_Demo`, qui réunit le rebord et le personnage avec leur composant.
+  Studio, 15 900 triangles, atlas de boîte en `TEXCOORD_0`, attribut `dsLeaf` en `TEXCOORD_1`/`TEXCOORD_2`) et
+  `plant-leafrain.dsweat` (preset `leafRain`, boucle de 20 s), importés dans `/Game/DropSweatDemo/Plant` avec le
+  matériau à nervures `M_DropSweat_Leaf` (port de `plantColorNode` branché sur `MF_DropSweat_Wetness`) ;
+- la carte `L_DropSweat_Demo`, qui réunit le rebord, le personnage et la plante avec leur composant.
 
 `unreal/build.ps1 -Shots [-Scene character|map|plant]` capture ces scènes en jeu. Givre et buée en option, sur toute
 scène : `-Frost 0.5`, `-Condensation 1` (avec `-Micro 0.6` pour une buée dense), `-FogAge 20` ; `-Close` rapproche la
