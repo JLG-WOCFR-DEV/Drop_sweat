@@ -115,7 +115,7 @@ UStaticMesh* DropSweatMeshes::CreateStaticMesh(UObject* Outer, FName Name, EObje
 	UMaterialInterface* Material, bool bCommit)
 {
 	UStaticMesh* Mesh = NewObject<UStaticMesh>(Outer, Name, Flags);
-	Mesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Drop"), TEXT("Drop")));
+	Mesh->GetStaticMaterials().Add(FStaticMaterial(Material, TEXT("Drop")));
 	UStaticMesh::FBuildMeshDescriptionsParams Params;
 	Params.bMarkPackageDirty = bCommit;
 	Params.bUseHashAsGuid = true;

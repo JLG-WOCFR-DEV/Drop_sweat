@@ -1,4 +1,4 @@
-# Commandes du plugin DropSweat (PLAN §8.6).
+﻿# Commandes du plugin DropSweat (PLAN §8.6).
 #   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static|plant] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x] [-Posed] [-AnimSeconds x] [-UV]
 #     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b] [-CVars ...]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace] [-CVars 'DropSweat.EvalChunks=1,…']]
@@ -9,6 +9,10 @@ param(
     [switch]$Content,
     [switch]$Test,
     [switch]$Shots,
+    [switch]$Package,
+    [switch]$Witness,
+    [ValidateSet('Development', 'Shipping')] [string]$Config = 'Development',
+    [string]$PackageDir = '',
     [switch]$LodSweep,
     [switch]$Masked,
     [double]$Micro = -1,
@@ -28,10 +32,24 @@ param(
     [string]$Filter = 'DropSweat',
     [ValidateSet('ledge', 'character', 'map', 'static', 'plant')] [string]$Scene = 'ledge',
     [ValidateSet('', 'drops', 'splash')] [string]$Niagara = '',
-    [string]$Engine = 'C:\Program Files\Epic Games\UE_5.9\Engine'
+    [string]$Engine = ''
 )
 $ErrorActionPreference = 'Stop'
-if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench)) { $Build = $true }
+if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench -or $Package -or $Witness)) { $Build = $true }
+
+if (-not $Engine) {
+    $candidates = @('C:\Program Files\Epic Games\UE_5.9\Engine')
+    try {
+        $reg = Get-ItemProperty 'HKCU:\Software\Epic Games\Unreal Engine\Builds' -ErrorAction SilentlyContinue
+        if ($reg -and $reg.'5.9') { $candidates += (Join-Path $reg.'5.9' 'Engine') }
+    } catch {}
+    $candidates += 'H:\Unreal_Engine_5.8\UE_5.9\Engine'
+    foreach ($c in $candidates) {
+        if (Test-Path (Join-Path $c 'Build\BatchFiles\Build.bat')) { $Engine = $c; break }
+    }
+    if (-not $Engine) { throw 'Moteur UE 5.9 introuvable : passer -Engine <chemin\Engine>.' }
+}
+Write-Host "Moteur : $Engine"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $project = (Resolve-Path (Join-Path $root 'DropSweatHost\DropSweatHost.uproject')).Path
@@ -152,4 +170,57 @@ if ($Bench) {
         "-ExecOnAnalysisCompleteCmd=`"@=$cmds`"", "-ABSLOG=`"$insightsLog`"", '-log')
     Get-ChildItem $out -Filter "bench-$tag-*.csv" | ForEach-Object { Write-Host "Insights : $($_.FullName)" }
     if ($q.ExitCode -ne 0) { Write-Host "Insights : code $($q.ExitCode) (voir $insightsLog)" }
+}
+if ($Package) {
+    # Compilation, cuisson et empaquetage Win64 autonome (jalon 6.0, PLAN §14.2.3)
+    $stageOut = if ($PackageDir) { $PackageDir } else { Join-Path $root "Packaged\$Config" }
+    New-Item -ItemType Directory -Force $stageOut | Out-Null
+    $uatArgs = @(
+        'BuildCookRun',
+        "-project=$project",
+        '-noP4',
+        '-platform=Win64',
+        "-clientconfig=$Config",
+        '-cook', '-build', '-stage', '-pak', '-archive',
+        "-archivedirectory=$stageOut",
+        '-map=/Game/DropSweatDemo/L_DropSweat_Demo+/Engine/Maps/Entry',
+        '-unattended', '-utf8output', '-nopause'
+    )
+    if ($Config -eq 'Shipping') { $uatArgs += '-nodebuginfo' }
+    Write-Host "Empaquetage Win64 ($Config) -> $stageOut"
+    & "$Engine\Build\BatchFiles\RunUAT.bat" @uatArgs
+    if ($LASTEXITCODE -ne 0) { throw "RunUAT BuildCookRun ($Config) : code $LASTEXITCODE" }
+
+    # Manifeste des artefacts empaquetés
+    $winDir = Join-Path $stageOut 'Windows'
+    $stagedFiles = Get-ChildItem -Recurse -File $winDir -Include *.exe, *.pak, *.ucas, *.utoc, *.uplugin, *.uproject -ErrorAction SilentlyContinue |
+        Select-Object @{n='rel';e={$_.FullName.Substring($winDir.Length + 1)}}, @{n='bytes';e={$_.Length}}
+    $manifest = [ordered]@{
+        createdAt = (Get-Date).ToString('o')
+        config    = $Config
+        engine    = $Engine
+        stageDir  = $winDir
+        files     = @($stagedFiles)
+    }
+    $manifestPath = Join-Path $stageOut 'package-manifest.json'
+    ($manifest | ConvertTo-Json -Depth 5) | Set-Content -Path $manifestPath -Encoding UTF8
+    Write-Host "Manifeste écrit : $manifestPath ($(@($stagedFiles).Count) fichiers clés)"
+}
+if ($Witness) {
+    # Exécution autonome de l'exécutable empaqueté (sans éditeur ni commande console)
+    $stageOut = if ($PackageDir) { $PackageDir } else { Join-Path $root "Packaged\$Config" }
+    $exe = Join-Path $stageOut 'Windows\DropSweatHost.exe'
+    if (-not (Test-Path $exe)) { throw "Exécutable introuvable : $exe (lancer d'abord -Package -Config $Config)" }
+    $tag = $Config.ToLower() + $(if ($Niagara) { "-niagara-$Niagara" } else { '-ism' })
+    $out = Join-Path (Split-Path -Parent $root) "tools\dist-check\out\ue\$tag"
+    New-Item -ItemType Directory -Force $out | Out-Null
+    $wArgs = @('-DropSweatWitness', "-DropSweatShot=`"$out`"", '-windowed', '-resx=1280', '-resy=800', '-unattended', '-nosplash')
+    if ($Niagara) { $wArgs += "-DropSweatNiagara=$Niagara" }
+    Write-Host "Lancement témoin autonome ($tag) : $exe"
+    $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -ArgumentList $wArgs -PassThru -Wait
+    $report = Join-Path $out 'witness-report.json'
+    if (-not (Test-Path $report)) { throw "Rapport témoin absent : $report (code $($p.ExitCode))" }
+    Write-Host "Rapport témoin : $report (code $($p.ExitCode))"
+    Get-Content $report -Raw | Write-Host
+    if ($p.ExitCode -ne 0) { throw "témoin autonome : code $($p.ExitCode)" }
 }

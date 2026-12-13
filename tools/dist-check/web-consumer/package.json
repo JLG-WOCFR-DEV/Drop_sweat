@@ -1,0 +1,18 @@
+{
+  "name": "drop-sweat-web-consumer-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "vite build --base ./"
+  },
+  "dependencies": {
+    "@drop-sweat/three": "file:./drop-sweat-three-0.1.0.tgz",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

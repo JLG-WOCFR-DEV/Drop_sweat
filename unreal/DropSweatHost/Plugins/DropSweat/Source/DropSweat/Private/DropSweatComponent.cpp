@@ -737,7 +737,7 @@ void UDropSweatComponent::RunEvaluate(const FEvalJob& Job)
 void UDropSweatComponent::EndEvaluate(const FEvalJob& Job)
 {
 	StatDrops = Frame.Num;
-	if (!Job.bLod2) INC_DWORD_STAT_BY(STAT_DropSweatDrops, Frame.Num);
+	if (!Job.bLod2) { INC_DWORD_STAT_BY(STAT_DropSweatDrops, Frame.Num); }
 	bHasPrev = true;
 	OnEvaluated.Broadcast(Frame);
 }

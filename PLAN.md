@@ -3,6 +3,7 @@
 Document destiné à l'agent qui exécute le projet. Il se suffit à lui-même : aucune conversation antérieure n'est nécessaire pour le suivre.
 
 - Rédigé le 8 décembre 2026.
+- Révision du 13 décembre 2026 — [Étape 6 et critères de livraison](#etape-6). Commencer par le test de distribution 6.0. Les résultats des étapes précédentes figurent dans [le journal](docs/JOURNAL.md).
 - Dossier du projet : `I:\03_Code\07_Clone\Drop_sweat` (vide au départ, pas encore de dépôt Git).
 - Poste : Windows 11, Node 22.23, pnpm 11.20, cargo 1.98, Unreal Engine 5.9 dans `C:\Program Files\Epic Games\UE_5.9`, carte RTX 4080.
 
@@ -672,6 +673,10 @@ Demande du 10 décembre 2026, après l'étape 4 : formes réalistes selon la tai
 | 5.5 Démo | plante dans la démo en ligne (pluie, rosée, givre) et dans le Studio | démo republiée, regardée en WebGPU et WebGL 2 |
 | 5.6 Unreal | portage HLSL de la forme, du gel des gouttes, de la buée et du givre ; plante en GLB pour l'hôte | `build.ps1 -Test` vert ; captures comparées à Three.js |
 
+### Étape 6 — Du prototype au jeu
+
+Le [§14](#etape-6) définit deux livraisons. La première sécurise la distribution, l'édition et les calculs. La seconde porte sur la qualité visuelle et le coût en situation réelle. Les choix de rendu et de performance dépendent des mesures de la première livraison.
+
 ---
 
 ## 10. Risques connus et parades
@@ -772,3 +777,182 @@ Scène `plant` dans le Studio (presets `leafRain`, `dew`, curseurs `condensation
 ### 13.6 Unreal (jalon 5.6)
 
 Même contrat `docs/SHAPE.md` en HLSL (nœud Custom `DropShape`), encodage des gouttes gelées dans les données par instance, buée et givre dans la fonction d'humidité (`frostSeed` en couleur de sommet ou en texture), paramètres `Frost` et `Condensation` sur le composant. Plante exportée en GLB pour l'hôte.
+
+---
+
+<a id="etape-6"></a>
+
+## 14. Étape 6 — Du prototype au jeu
+
+**Point de départ** — `b70811f`. Tous les jalons ci-dessous sont à réaliser. Les seuils proposés servent à prendre des décisions. Seuls les résultats accompagnés d'un protocole et de sorties dans le journal compteront comme validations.
+
+**Décision de livraison.** À la fin de 6.3, on doit pouvoir produire une boucle, la rouvrir dans les deux lecteurs et l'exécuter hors des outils de développement. Une livraison peut être validée sur un moteur et rester en attente sur l'autre. Le test dans un projet utilisateur constitue une preuve distincte.
+
+| Jalon | Résultat attendu | Dépendance ou décision |
+|---|---|---|
+| 6.0 Distribution | Une scène jouable dans un consommateur Web isolé et un exécutable Unreal | Commencer sur la version actuelle pour isoler les problèmes préexistants |
+| 6.1 Studio et gel | Le fichier téléchargé correspond aux réglages. Le gel suit la surface. | Trois lots indépendants, sans modification du solveur |
+| 6.2 Eau et impacts | Débit, dispersion et bilan de volume contrôlés | Peut avancer indépendamment de 6.1 sur les références de 6.0 |
+| 6.3 Validation en jeu | Recette des deux distributions corrigées, charge et premier essai sur cible | Clôt la livraison A après 6.0 à 6.2 |
+| 6.4 Optique et mouvement | Deux améliorations visibles démontrées en gros plan et à distance de jeu | Choisir les défauts sur les séquences de 6.3 |
+| 6.5 Performance | Réduire le coût dominant sans régression visuelle | À avancer avant 6.4 si 6.3 révèle un dépassement bloquant |
+| 6.6 Outils et calibration | Reprendre un projet et reproduire une expérience | Commencer par le parcours d'édition le plus coûteux mesuré en 6.1 |
+| 6.7 Scènes cibles | Comparatif final et décision de livraison B par usage | Rejouer la recette après chaque option retenue |
+
+### 14.1 Règles communes
+
+- **Compatibilité.** Garder le format [`.dsweat` v1](docs/FORMAT.md), les unités et l'ordre du tick. TypeScript est la référence physique, Rust/WASM doit produire les mêmes résultats. Le mode live Web peut simuler. Les lecteurs Web et Unreal rejouent les pistes. Une déformation visuelle ne change ni les trajectoires ni les événements.
+- **Référence immuable.** Avant les corrections, archiver sous un chemin local distinct les fichiers de test de `tools/golden/`, la plante et le personnage, avec SHA-256, versions et commandes. Garder les anciennes boucles pour tester la lecture. Comparer séparément l'ancien fichier relu et la même scène recalculée.
+- **Trois preuves distinctes.** Comparer les états TS/WASM au bit près, les trames TS/C++ dans les tolérances des tests de lecture, puis les images et le mouvement à caméra, pose, éclairage, graine et temps identiques. Documenter les écarts de rendu propres aux moteurs. Inclure le raccord de boucle et le passage proche/lointain.
+- **Traçabilité.** Chaque lot du §9 livre un test qui échoue avant correction, ou une mesure initiale pour une optimisation, puis le résultat après modification. Consigner commit, machine, versions, commandes, données brutes, captures et limites dans [JOURNAL.md](docs/JOURNAL.md). Marquer chaque contrôle « réussi », « échoué » ou « non mesuré ».
+- **Retour arrière.** Séparer correction, changement d'aspect et optimisation. Conserver un chemin de référence pour les comparaisons. Une option coûteuse reste désactivée par défaut jusqu'à validation. Ne modifier aucun projet voisin lors de cette étape (§12).
+
+### 14.2 Jalon 6.0 — Tester la distribution avant les retouches
+
+**Pourquoi commencer ici.** [Le banc Unreal historique](docs/JOURNAL.md) utilise l'éditeur en `-game`. [build.ps1](unreal/build.ps1) compile la cible éditeur. Une [cible Game](unreal/DropSweatHost/Source/DropSweatHost.Target.cs) existe déjà. Côté Web, les imports locaux et les exports du paquet distribué diffèrent dans [package.json](packages/three/package.json).
+
+1. **Scène témoin.** Réutiliser la plante, le rebord et le personnage de `L_DropSweat_Demo`. Prévoir une caméra générale et un gros plan par support. Script commun de 20 s minimum avec intensité nulle puis active, mouvement du personnage, gel, dégel, passage hors champ et retour. Prolonger la lecture jusqu'au premier raccord de chaque fichier. Capturer aussi le rendu sec.
+2. **Web.** Construire `@drop-sweat/three`, produire une archive locale et l'installer dans un consommateur isolé du workspace, sans publication. Vérifier types, module construit, chemins relatifs sous un sous-dossier et accès au GLB et au fichier. Tester Chrome en WebGPU puis WebGL2 forcé. Relever le moteur réellement actif et les erreurs réseau ou shader.
+3. **Unreal.** Ajouter une commande reproductible de compilation, cuisson et empaquetage Win64 dans un répertoire de sortie distinct. Commencer en Development pour diagnostiquer, puis lancer un Shipping autonome. Inclure explicitement la carte, les matériaux, textures, animations, liaisons et ressources chargées par chemin. Lancer sans éditeur, sans accès nécessaire aux fichiers de travail ni dépendance à une commande console de développement.
+4. **Dépendances.** Vérifier le rendu ISM, puis le pont Niagara et ses éclaboussures. Le [descripteur du plugin](unreal/DropSweatHost/Plugins/DropSweat/DropSweat.uplugin) active Niagara. Distinguer « pont inutilisé » et « plugin installable sans Niagara ». Pour revendiquer le second, compiler et lancer aussi une variante qui exclut le module et la dépendance dans une copie isolée.
+
+**Sortie.** Conserver une commande de reconstruction, un manifeste des ressources et une séquence de chaque cible. Ouvrir un défaut dès qu'un support manque, reste sec malgré la commande, perd son matériau ou décroche de la pose. Si une cible échoue, isoler la cause et poursuivre les tests indépendants. La cible reste en attente jusqu'au nouveau passage en 6.3.
+
+### 14.3 Jalon 6.1 — Fiabilité du Studio et du givre
+
+#### 6.1a — Garantir ce que l'utilisateur exporte
+
+Dans [le Studio](apps/studio/src/main.ts), conserver l'identité de l'objet lié aux curseurs ou reconstruire les liaisons. Rebrancher aussi les commandes d'aspect lorsque le matériau ou le champ de gouttes est remplacé. Vérifier les bornes des préréglages, notamment les 120 000 sites/m² de `dew` face au maximum actuel de 80 000.
+
+- À chaque bake, figer les entrées réellement envoyées au Worker et leur associer une révision. Inclure positions, indices, UV et canal, échelle, masque, gravité, paramètres résolus, graine, pose, clip et résolution de carte. Une rotation de caméra ou un réglage d'affichage seul ne rend pas le fichier obsolète.
+- Afficher l'état « à calculer », « en cours », « prêt », « obsolète » ou « échec ». Autoriser l'annulation. Une réponse tardive de A après passage à B ne peut remplacer le lecteur, le fichier ou le statut de B. Désactiver l'export courant si le résultat est obsolète. Construire le nom du fichier à partir des entrées effectivement calculées.
+- **Recette Playwright.** Passer de `sweat` à `dew`, puis à `leafRain`. Modifier un curseur, changer de scène et régler la réfraction. Vérifier les valeurs du solveur et du matériau. Modifier le masque pendant le calcul, changer de GLB avec le même nom, provoquer une erreur, relancer et décoder le fichier obtenu. Vérifier aussi qu'un mouvement de caméra conserve le résultat.
+
+#### 6.1b — Distinguer la goutte, sa copie et son point d'appui
+
+Le [format v1](docs/FORMAT.md) permet plusieurs copies simultanées d'une piste longue. [FrostHold](packages/three/src/frost.ts) indexe le maintien par identifiant seul. Lors d'un essai isolé sur `b70811f`, deux entrées de même identifiant placées de part et d'autre du front ont donné une seule instance. Deux identifiants distincts en ont donné deux. Reproduire ensuite avec une boucle exacte et vérifier le C++ séparément.
+
+1. Donner aux copies une identité de lecture interne stable au raccord, indépendante du rang dans le tampon. Garder l'identifiant public et la graine de forme. Vérifier l'attribution des emplacements ISM et l'absence de vitesse résiduelle.
+2. Échantillonner le seuil au point d'appui courant. Préférer le triangle et les coordonnées barycentriques déjà connus du live ou de l'évaluateur. Éviter la recherche du sommet de repos le plus proche à partir d'une position animée. Une goutte gelée doit rester attachée à la peau quand celle-ci se déforme.
+3. Au dégel, reprendre la piste si elle est encore voisine. Sinon tester un fondu local de la copie et une réapparition progressive de la piste, sans interpolation à travers le support. Si la piste est terminée, seule la copie fond. Évaluer 0,3 s comme première variante. Vérifier la capacité du tampon pendant la transition.
+4. Définir les horloges. Le Studio appelle actuellement `seek` puis `update(0)` en lecture fichier. Distinguer avance normale, pause et saut temporel. Réinitialiser ou reconstruire l'historique lors d'un vrai saut, d'un changement d'asset et d'un redémarrage. Éviter de réinitialiser chaque image.
+
+**Sortie.** Tests TS et UE sur entrée et sortie du front, naissance derrière le front, deux copies, animation, gel complet, dégel, retour après occultation et raccord. Deux copies attendues restent visibles si l'une gèle. Aucun doublon après dégel, aucun impact rejoué après un saut. Inspecter au ralenti, y compris à 30 et 60 images/s.
+
+#### 6.1c — Préparer le givre sans bloquer l'image
+
+Le [lecteur Web](packages/three/src/DropSweatPlayer.ts) reconstruit un proxy. Le [composant UE](unreal/DropSweatHost/Plugins/DropSweat/Source/DropSweat/Private/DropSweatComponent.cpp) calcule aussi une texture de seuils de 512². Le coût CPU de 87 à 144 ms observé sous Node sur la plante ne mesure ni le navigateur ni Unreal.
+
+- Séparer les données géométriques réutilisables de la contribution du ciel. Définir le même axe haut dans les deux moteurs, en tenant compte de la conversion de repère. Tester un même maillage sur deux instances d'orientations opposées, sans écrasement des données partagées.
+- Essayer une préparation explicite pendant le chargement. Mesurer son coût total et la plus longue interruption. Si elle bloque encore l'interaction, déporter le calcul pur sur un Worker Web ou le préparer à l'import UE. Conserver la création des ressources moteur sur le fil approprié. Tester le changement d'asset avant la fin de la préparation.
+- **Décision sur `FRST`.** Rester en v1 sans nouveau bloc pendant la livraison A. Ne proposer une extension qu'après avoir chiffré le coût résiduel, le poids et l'invalidation du cache. Des seuils seuls ne couvrent ni la correspondance avec l'hôte, ni l'orientation, ni la texture UE.
+
+**Sortie.** Sur plante et maillage dense, mesurer chargement à froid, première activation préparée, activation imprévue, réactivation et mémoire pour 1 puis 50 instances. Viser ≤ 2 ms de fil principal à l'activation préparée sur la plante. Rapporter également la durée jusqu'à la première image givrée correcte et les éventuels blocages déplacés au chargement.
+
+### 14.4 Jalon 6.2 — Corriger le débit, les impacts et le bilan d'eau
+
+Construire d'abord le banc local `pnpm validate:physics` (commande à créer). Lui faire produire, pour chaque cas, les entrées, la graine, les unités, la valeur attendue, la valeur observée et l'erreur. Lancer les mêmes cas dans [DropSim](packages/core/src/sim/sim.ts) et [le portage Rust](crates/drop-sweat-sim/src/sim.rs). Isoler chaque cause dans un test avant de regrouper les nouvelles références.
+
+#### 6.2a — Débit en mm/h
+
+Pour un rayon uniforme entre `a` et `b` en mètres, employer `E[V] = (π/3) × (a³ + a²b + ab² + b³)`. Cette écriture fonctionne aussi à rayon fixe. Conserver le même ordre de calcul dans les deux langages.
+
+- Vérifier séparément l'aire projetée, le nombre d'émissions prévu et le volume émis **avant** évaporation ou ruissellement. Sur le plan horizontal de 1 m² sans obstacle, utiliser l'aire projetée calculée analytiquement à partir de la direction normalisée. Éviter de prendre la table du solveur comme référence de sa propre exactitude.
+- Refaire l'expérience sur 64 graines, 120 ticks par graine, pour `lightRain`, `storm` et `leafRain`. Cible de ±3 % sur le débit agrégé de chaque preset, hors saturation. Comparer aussi un rayon fixe, un masque nul, un support incliné et un faible débit sur une longue durée. Distinguer arrondi du nombre de gouttes, remise à zéro du reliquat de boucle et émissions refusées faute de place.
+- Conserver d'abord les consignes 10, 60 et 14 mm/h. Comparer les images et les volumes obtenus sans augmenter silencieusement les valeurs. Si une direction artistique exige l'ancien rendu, livrer une variante explicitement nommée avec son vrai débit. Les anciens fichiers restent lisibles tels quels.
+
+#### 6.2b — Éclaboussures en unités physiques
+
+Dans `land`, remplacer les écarts barycentriques par des distances en mètres autour du point d'impact. Fixer un repère tangent indépendant de la numérotation des sommets et des diagonales. Conserver les parts de volume et le nombre de perles pendant ce premier changement. Tester un placement qui traverse les triangles contigus, sans provoquer un second détachement ni sauter sur une autre coque.
+
+**Expérience contrôlée.** Imposer les mêmes impacts dans l'espace objet sur des plans de même taille divisés en 1×1, 4×4 et 32×32 cellules, avec diagonales inversées. Mesurer les positions à la naissance avant fusion, puis le devenir des perles après 120 ticks. En intérieur, exiger le même nombre de naissances et un écart ≤ 5 % sur la médiane et le 95e centile des distances de dispersion. Traiter séparément bord libre, pli et feuille mince. Documenter où va le volume si une perle ne peut être placée.
+
+#### 6.2c — Bilan de volume et cas limites
+
+Vérifier à chaque tick que le stock initial et les apports couvrent les gouttes posées, les arcs en vol, le dépôt net, l'évaporation, les sorties et les éventuels rejets explicitement comptés. Ne pas compter deux fois les arcs inclus dans `liveVolume()`. Viser une erreur relative < 10⁻⁹ hors stock nul et vérifier le zéro séparément.
+
+- Étendre le [test actuel sur 2 400 ticks](packages/core/test/sim.test.ts) à la pluie, au mode mixte, aux impacts sans satellite, à la saturation et au détachement presque total.
+- Cas reproduit sur `b70811f` en TS sous un plafond, rayon de contact 3,5 mm, gravité +Z, évaporation nulle. Avec `detachFraction = 0.999999`, environ 4,32 × 10⁻¹⁴ m³ disparaissent lorsque le reliquat est inférieur à `2 × volMin`. L'essai à 0,8 et à 1 conserve le volume. Tester le transfert du reliquat dans l'arc avant notification au bake. Vérifier la branche Rust correspondante.
+- Distinguer dans le rapport l'évaporation physique des suppressions numériques et des restes d'impact actuellement imputés à `evaporated`. Un bilan fermé peut masquer une mauvaise attribution.
+
+#### 6.2d — Publier les nouvelles références locales
+
+1. Recompiler avec `pnpm build:wasm`. Comparer les trajectoires, événements et bilans pas à pas puis les octets du bake, indépendamment des anciens hachages. Expliquer tout écart dès le premier tick divergent.
+2. Examiner les différences sur les cinq cas de [référence](tools/golden/cases.ts). Les sept presets du Studio ne sont pas tous couverts. Ajouter les cas plante aux essais ciblés. Vérifier en particulier qu'une modification limitée au débit n'affecte pas les trois cas sans pluie.
+3. Après validation, faire une mise à jour groupée par `pnpm golden`. [Le générateur](tools/golden/update.ts) écrit aussi la sphère masquée. Examiner chaque différence, rejouer la génération dans une sortie isolée pour vérifier la reproductibilité, puis refaire la plante séparément par `pnpm plant`. Ne pas remplacer un résultat inexpliqué par une nouvelle valeur attendue.
+4. Exécuter `pnpm typecheck`, `pnpm test`, le banc physique et `unreal/build.ps1 -Build -Content -Test`. Vérifier les fichiers v1 archivés et les nouveaux. La parité du solveur concerne TS et Rust/WASM. Unreal valide la lecture et les événements.
+
+### 14.5 Jalon 6.3 — Recette de la livraison A
+
+**Rejouer 6.0 sur la version corrigée.** Tester le parcours complet GLB → masque → bake → export du couple maillage et boucle → import → lecture. Vérifier aussi un modèle à atlas régénéré, une boucle animée et une erreur volontaire de liaison. Le diagnostic doit désigner le modèle ou le canal UV à corriger.
+
+| Scénario | Contrôle fonctionnel | Mesure |
+|---|---|---|
+| 1 support statique puis 1 animé | Référence synchrone et asynchrone, pose courante, arrêt et reprise | Budgets unitaires du §11 aux effectifs prévus |
+| 1, 10 puis 50 plantes | Instanciations décalées dans le temps, 15 proches au dernier palier, passage hors champ | Temps total et par objet, nombre réellement visible, mémoire partagée |
+| 1, 2 puis 10 personnages | 2 proches, 4 intermédiaires, 4 éloignés au dernier palier, caméra en mouvement | Coût de la pose, de l'évaluation, du rendu et de la reprise |
+| 10 chargements et déchargements | Changement d'asset et destruction pendant une tâche, disparition des anciennes instances | Mémoire après stabilisation, ressources restantes, pics de durée |
+| Intensité, sécheresse et impacts | Tester 0, 0,3 et 1, un saut temporel, un tour de boucle et le pont Niagara | Distinguer événements bruts et effets visibles, vérifier l'absence de rafale au retour |
+
+**Protocole reproductible.** Même caméra animée, même cadence de simulation, résolution 2 560 × 1 440 sur le poste de référence. Préchauffer 300 images, puis faire au moins trois paires de passages de 2 000 images en alternant effet activé et désactivé. Garder la scène, l'animation et l'éclairage identiques. Mesurer les démarrages à froid séparément. Relever les temps par image, médiane, p95, p99, pic, nombre d'instances, appels de dessin et mémoire. Distinguer coût total de l'image et surcoût de l'effet.
+
+- **Unreal.** Mesurer fil de jeu, attente, tâche de fond et GPU séparément. Ne pas additionner des tâches qui se recouvrent. Comparer les mesures instrumentées en Development à l'expérience effective du Shipping. Conserver la règle du tick tardif des maillages animés et documenter le délai des commandes statiques entre les deux ticks.
+- **Web.** Distinguer CPU du lecteur, solveur live, transferts et GPU. Indiquer « GPU non mesuré » si le chronométrage est indisponible ou perturbé. Comparer WebGPU et WebGL2 séparément. Les mesures Node ne valident pas le rendu.
+- **Seuils de décision.** Comparer les moyennes unitaires au §11, publier aussi les centiles. Pour la charge, viser provisoirement au p95 ≤ 1 ms de fil de jeu pour les 50 plantes et ≤ 1,5 ms pour les 10 personnages UE. Fixer le budget GPU global avec la scène hôte. Si la dispersion entre passages masque l'écart, reclasser le résultat comme indéterminé.
+
+**Essai sur cible.** Identifier le projet, sa version moteur, sa carte, son personnage ou son matériau et son budget disponible. Utiliser une copie ou un extrait représentatif isolé dans l'espace de travail. Comparer à l'original sans effet. Un test sur le mannequin de démonstration laisse l'intégration Raider ouverte. Un essai local sur une pierre générique laisse Kerguéhennec ouvert. Si la version du moteur diffère, chiffrer le portage séparément.
+
+**Décision A.** Refuser la livraison sur une cible qui perd un asset, exporte une configuration erronée, rompt la compatibilité ou échoue aux contrôles de calcul. Si seule la charge dépasse le budget, publier le dernier palier tenu et traiter sa limite en 6.5 avant d'ajouter un effet. Inscrire un verdict par cible et par configuration.
+
+### 14.6 Jalon 6.4 — Améliorer ce que la caméra montre
+
+Sélectionner deux défauts sur les captures de 6.3. Pour chaque défaut, constituer une séquence de référence réelle ou, à défaut, décrire explicitement le résultat artistique recherché. Garder la version actuelle comme témoin. Tester un changement à la fois sur les mêmes images, à vitesse normale puis à ×0,1. Comparer face, profil et lumière rasante.
+
+| Priorité d'essai | Variante | Condition pour la retenir |
+|---|---|---|
+| 1. Contact et éclairage | Bord dépendant de l'angle de vue, ombre de contact, caustique pilotée par la lumière | Pas de cerne uniforme ni de caustique résiduelle en l'absence de lumière directe. Tester aussi une lumière allumée mais occultée |
+| 2. Décrochage sur la feuille | Col progressif, rupture, rétraction du reliquat. Comparer sphère, étirement actuel et étirement compensé | Continuité à la pointe, aucune disparition d'une image, silhouette lisible à distance de jeu |
+| 3. Condensation sur métal | Répartition moins régulière des petites perles et transition de taille filtrée | Absence de trame visible et de scintillement au travelling. Traînée nette qui se rembue sans marche gênante |
+| 4. Pierre et peau | Séparer absorption, rugosité et film spéculaire dans le matériau du support | Détails et relief conservés en lumière frontale et rasante, support sec identique au témoin |
+
+Pour la chute, distinguer la géométrie physique du filé artistique. Mesurer le volume du modèle déformé, y compris l'asymétrie aléatoire, et vérifier les normales par différences finies. Si l'étirement sert uniquement à la lisibilité, le proposer comme option de rendu et ne pas lui attribuer une précision physique. Réserver les effets qui supposent de nouveaux événements à une décision séparée sur les données nécessaires.
+
+**Sortie.** Documenter la variante retenue dans [SHAPE.md](docs/SHAPE.md) si la forme change. Comparer la référence CPU, le shader TSL et le matériau HLSL, puis indiquer les différences du pont Niagara. Garder le profil jeu dans le budget du §11. Réserver un éventuel profil macro aux plans où le gain est visible. Si aucune variante ne convainc en mouvement, conserver le témoin et consigner le résultat.
+
+### 14.7 Jalon 6.5 — Optimiser selon le résultat du banc
+
+Choisir la ligne correspondant au coût dominant en 6.3. Pour chaque variante, refaire le même passage avec le même nombre de gouttes visibles, puis tester le cas défavorable. Conserver un changement si son gain dépasse la dispersion des passages, sans hausse problématique du p99, de la mémoire ou du coût sur l'autre moteur.
+
+| Limite mesurée | Première expérience | Risque à contrôler |
+|---|---|---|
+| CPU hors champ | Mesurer la suspension UE existante (`bPauseWhenNotRendered`), y compris un objet jamais vu. Côté Web, comparer une exclusion par support | Horloge, ombres, retours de caméra et impacts en double |
+| Transfert des instances Web | Comparer envoi complet et plages modifiées sur 10 %, 50 % et 100 % de gouttes mobiles. Mesurer octets et appels réels par moteur Web | Le coût du tri et des petites écritures peut annuler le gain. Prévoir le retour à l'envoi complet |
+| Calcul de pose | Mesurer sommets distincts lus par image et réutilisation des poses. Évaluer les morph targets seulement sur une animation qui les utilise | Retard d'une image, dérive des gouttes et des points gelés |
+| GPU | Isoler le coût des sommets, de la réfraction, de la transparence et du matériau humide. À couverture fixe, comparer géométrie actuelle et allégée | Ne créer un deuxième maillage que si le coût géométrique domine. Tester la transition et les silhouettes |
+| Mémoire ou démarrage | Partager les données immuables par asset et version, séparer les états par instance | Deux instances du même GLB avec masques, orientations, temps et niveaux de givre différents |
+
+**Sortie.** Fournir pour chaque configuration le nombre d'objets et de gouttes soutenable, le premier facteur limitant et le réglage de repli. Si le banc passe déjà et que les variantes sont indiscernables, terminer ce jalon avec les mesures seules.
+
+### 14.8 Jalon 6.6 — Studio de production et laboratoire
+
+**Parcours prioritaire.** Importer un GLB, peindre, corriger une erreur, comparer deux réglages, fermer le Studio puis retrouver le même résultat. Relever les erreurs et les opérations à refaire. Commencer par l'annulation des traits, la reprise de projet et la comparaison synchronisée.
+
+1. **Projet local versionné** `.dsproj.json`. Conserver paramètres résolus, graine, empreinte du modèle et du proxy, canal UV, clip, masques, réglages d'aspect, caméra, lumière et options de bake. Au rechargement, demander de relier le GLB si nécessaire. Détecter un modèle homonyme différent avant d'appliquer un masque. Conserver le format d'exécution v1.
+2. **Interface.** Afficher les réglages pertinents pour la scène, avec unités et indication de l'effet sur le bake. Garder proches les commandes lecture, pause, pas, ralenti et comparaison. Proposer une vue simple et des réglages avancés. La vue de diagnostic réutilise le banc de 6.2 avec les écarts et les hypothèses visibles.
+3. **Comparaison.** Synchroniser caméra, instant de boucle, pose et éclairage. Distinguer une comparaison de rendus du même fichier et une comparaison live/fichier. Pour cette dernière, afficher le forçage, le temps de départ et le type de raccord. Signaler une boucle approchée.
+4. **Calibration facultative.** Sur un plan inclinable, mesurer l'angle de mise en mouvement pour plusieurs volumes et surfaces sèches puis humides. Ajuster sur une série, vérifier sur une autre. Conserver les données sources, l'incertitude et le domaine de validité. Une équation testée contre sa propre implémentation ne valide pas le matériau.
+5. **Assistant Environnement facultatif.** À partir de la température de l'air, de celle du support et de l'humidité relative, estimer le point de rosée avec une relation sourcée et ses limites. Expliquer les suggestions artistiques séparément, montrer les réglages avant application et permettre l'annulation. Reporter toute nouvelle loi d'évaporation, d'adhérence ou de détachement à une révision physique calibrée et versionnée.
+
+**Sortie.** Automatiser le parcours complet avec Playwright, y compris annuler/rétablir, recharger, refuser une mauvaise liaison et recalculer. À entrées, moteur et version identiques, retrouver les mêmes octets et le même cadrage. Vérifier la navigation au clavier et la lisibilité du panneau sur petit écran. Ajouter un pinceau d'adhérence seulement lorsque le solveur consomme le champ correspondant.
+
+### 14.9 Jalon 6.7 — Décider par usage
+
+| Usage | Séquence de recette | Défaut qui empêche la validation |
+|---|---|---|
+| Kerguéhennec, pierre sous corniche | Pluie oblique, abri, ruissellement, arrêt et séchage, caméra de visite | Pluie directe sous l'abri, fuite entre coques ou raccord UV visible |
+| Raider, personnage animé | Repos, course, freinage, rotation, retour au repos, gros plan puis éloignement | Glissement hors de la peau, retard d'une pose, doublon à la reprise ou changement de niveau visible |
+| Macro, feuille et canette | Fusion, décrochage de profil, impact, buée balayée, gel et dégel puis retour au début | Rupture visuelle, téléportation, point brillant sans lumière ou blocage au premier gel |
+
+Pour Raider, tester l'inertie en simulation live et l'affaissement visuel en lecture sur deux séquences distinctes. Si la scène exige un vrai changement de trajectoire dû à une accélération imprévue, le signaler comme une limite de la lecture bakée. Ne pas annoncer la prise en charge d'une nouvelle physique dans Unreal sur la base du seul shader.
+
+**Dossier de livraison B.** Pour chaque usage, joindre la version exacte du modèle et de la boucle, un cadrage reproductible, une courte séquence côte à côte WebGPU / Unreal, un contrôle WebGL2, les temps de calcul et les écarts connus. Rejouer les tests de 6.3 sur les versions distribuables. Indiquer « validé sur cible », « validé sur démonstrateur », « à corriger » ou « non testé ». Mettre à jour les deux README et le journal avec les seules configurations effectivement vérifiées.

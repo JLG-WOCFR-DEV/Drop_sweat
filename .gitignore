@@ -27,3 +27,14 @@ tools/character/out/
 tools/plant/out/
 # mesures du banc UE (unreal/build.ps1 -Bench)
 tools/bench/out/
+# jalon 6.0 : archives locales de référence, consommateur web isolé, paquets UE Win64
+tools/archive/
+tools/dist-check/out/
+tools/dist-check/web-consumer/node_modules/
+tools/dist-check/web-consumer/dist/
+tools/dist-check/web-consumer/public/
+tools/dist-check/web-consumer/*.tgz
+tools/dist-check/web-consumer/pnpm-lock.yaml
+tools/dist-check/ue-no-niagara/
+unreal/Packaged/
+unreal/DropSweatHost/Build/

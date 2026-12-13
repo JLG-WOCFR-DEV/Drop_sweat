@@ -26,13 +26,14 @@
 #include "GameFramework/GameModeBase.h"
 #include "DropSweatShotMode.generated.h"
 
+class UActorComponent;
+class UDropSweatComponent;
+class UMeshComponent;
+class USkeletalMeshComponent;
+#if WITH_DROPSWEAT_NIAGARA
 class FNiagaraDataSet;
 class FNiagaraSystemInstance;
-class UDropSweatComponent;
-class UDropSweatNiagaraBridge;
-class UMeshComponent;
-class UNiagaraComponent;
-class USkeletalMeshComponent;
+#endif
 
 UCLASS()
 class ADropSweatShotMode : public AGameModeBase
@@ -53,10 +54,10 @@ private:
 	TObjectPtr<USkeletalMeshComponent> Body;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UNiagaraComponent> Niagara;
+	TObjectPtr<UActorComponent> Niagara;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UDropSweatNiagaraBridge> Bridge;
+	TObjectPtr<UActorComponent> Bridge;
 
 	FString OutDir;
 	FString Prefix;
@@ -145,7 +146,44 @@ private:
 	double SplashMaxConeAngle = 0;
 	double SplashMinSpeed = TNumericLimits<double>::Max();
 	double SplashMaxSpeed = 0;
+#if WITH_DROPSWEAT_NIAGARA
 	void VerifySplash(const FNiagaraDataSet& Data, int32 Count, FNiagaraSystemInstance& Instance);
 	void VerifyNiagara();
+#endif
 	void LogNiagara() const;
+
+	// jalon 6.0 : scène témoin autonome (-DropSweatWitness, fonctionne en Development et en Shipping sans console)
+	bool bWitnessMode = false;
+	bool bInteractiveMode = false;
+	struct FWitnessSupport
+	{
+		FString Name;
+		TWeakObjectPtr<UDropSweatComponent> Comp;
+		TWeakObjectPtr<UMeshComponent> Mesh;
+		FBox Bounds = FBox(ForceInit);
+		bool bSkinned = false;
+		bool bObservedOffscreenPaused = false;
+	};
+	TArray<FWitnessSupport> WitnessSupports;
+	FVector WitnessOverviewEye = FVector::ZeroVector;
+	FRotator WitnessOverviewRot = FRotator::ZeroRotator;
+	int32 WitnessPhase = 0;
+	double WitnessPhaseElapsed = 0.0;
+	double WitnessTotalElapsed = 0.0;
+	int32 WitnessPhaseFrames = 0;
+	bool bWitnessOffscreenPhase = false;
+	bool bWitnessFrostStarted = false;
+	double WitnessFirstFrostMs = 0.0;
+	double WitnessMaxSkeletonLagCm = 0.0;
+	int32 WitnessSkinnedChecks = 0;
+	int32 WitnessFrozenLagInvalid = 0;
+	FString WitnessNiagaraMode;
+	FString WitnessPendingFile;
+	int32 WitnessPendingWait = 0;
+	TArray<FString> WitnessPhaseJson;
+	void StartWitness();
+	void TickWitness(float DeltaSeconds);
+	void ApplyWitnessCamera(int32 PhaseIndex, bool bLookAway);
+	FString BuildWitnessPhaseJson(const FString& Tag) const;
+	void WriteWitnessReport() const;
 };

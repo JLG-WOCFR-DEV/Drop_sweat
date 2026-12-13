@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DropSweat 6.0 — Consommateur Web isolé</title>
+  <link rel="icon" href="data:," />
+  <style>
+    html, body, #c { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #15181c; }
+    #hud {
+      position: fixed; left: 12px; top: 10px; padding: 6px 10px;
+      font: 12px/1.4 ui-monospace, monospace; color: #e8edf2;
+      background: rgba(15, 18, 22, 0.72); border-radius: 6px; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="hud">chargement…</div>
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

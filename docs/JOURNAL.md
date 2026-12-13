@@ -2600,3 +2600,89 @@ Demande : suite des deux points restants après le jalon 5.6 (nervures des feuil
   - `ue56/ue-plant-a.png` et `ue-plant-close-a.png` : nervure médiane, nervures secondaires, dessous pâle, tige/pétioles et réfraction dans les gouttes conformes à Three.js (`s52/52_plant_leafRain_*`).
   - `ue56/ue-plant-frost100-close-a.png` : givre 100 % et gouttes gelées propres sur la feuille nervurée.
   - `ue36/ue-map-anim.png` : les trois supports (plante, rebord, personnage) cadrés ensemble sur le sol, chacun avec son composant actif (0 cm de retard au squelette sur le personnage).
+
+## 2026-12-13 — Jalon 6.0 : tester la distribution avant les retouches
+
+Demande : exécuter le jalon 6.0 (`PLAN.md` §14.1 et §14.2) à partir de la base `b70811f` : archiver les références immuables, vérifier la distribution isolée Web (`@drop-sweat/three` en WebGPU et WebGL2 forcé) et la distribution empaquetée Unreal Win64 (`Development`, `Shipping`, Niagara `drops`/`splash`, copie isolée sans Niagara) sur une scène témoin commune (plante + rebord + personnage animé), et ouvrir explicitement tous les défauts réels avant les retouches 6.1–6.3.
+
+### Environnement et archive de référence (§14.1)
+
+- **Commit de base :** `b70811f` (physique du solveur et `tools/golden/` non modifiés).
+- **Outils :** Windows 11, Node `v22.23.4`, pnpm `11.20.0`, Cargo `1.98.0`, Three.js `0.187.0`, Unreal Engine `5.9` (`H:\Unreal_Engine_5.8\UE_5.9`), RTX 4080.
+- **Archive locale immuable :** générée par `node tools/dist-check/archive.mjs` dans `tools/archive/b70811f/` (ignorée par Git) avec manifeste `tools/archive/b70811f/MANIFEST.json` : **14 fichiers** archivés avec empreintes SHA-256, tailles et commandes de régénération (`tools/golden/*`, `ledge.*`, `plant.*`, `character*.*`).
+- **Durées de boucle vérifiées :** `plant-leafrain.dsweat` = 20 s, `ledge-storm.dsweat` = 20 s, `character-sweat.dsweat` = 60 s (`sphere-sweat*.dsweat` = 5 s).
+
+### Scène témoin commune et commandes reproductibles (§14.2.1–§14.2.4)
+
+Scène commune : **plante + rebord + personnage animé** (`L_DropSweat_Demo` côté Unreal, même triptyque dans le consommateur Web isolé), script en 9 phases (> 20 s) couvrant :
+`01_dry_overview` (`intensity = 0`) → `02_wet_overview` (`intensity = 1`) → `03_close_plant` → `04_close_ledge` → `05_close_character` → `06_frost_overview` (`frost : 0 → 0,85`) → `07_thaw_overview` (`frost : 0,85 → 0`, premier raccord 20 s plante & rebord) → `08_offscreen_return` (hors champ puis retour, vérification de `bPauseWhenNotRendered`) → `09_wrap_char_60s` (premier raccord 60 s du personnage).
+
+Commandes reproductibles :
+- Archive : `node tools/dist-check/archive.mjs`
+- Distribution Web (pack tarball, installation hors workspace, `tsc`, `vite build --base ./`, service sous `/sub/drop-sweat/`, Chrome WebGPU + WebGL2 forcé) : `node tools/dist-check/run-web.mjs`
+- Distribution Unreal Win64 (détection auto d'UE 5.9, `RunUAT BuildCookRun`, manifeste + témoin autonome sans éditeur ni console de dev) :
+  - `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Package -Witness -Config Development`
+  - `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Package -Witness -Config Shipping`
+  - `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Witness -Config Shipping -Niagara drops`
+  - `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Witness -Config Shipping -Niagara splash`
+- Copie isolée Unreal sans `DropSweatNiagara` ni dépendance Niagara dans `.uplugin` :
+  - `powershell -ExecutionPolicy Bypass -File tools/dist-check/run-ue-no-niagara.ps1 -Config Development`
+
+### Correctifs minimaux nécessaires pour débloquer la compilation hors éditeur / Shipping
+
+Trois blocages de compilation (sans toucher au solveur ni au comportement fonctionnel) ont dû être levés pour produire les exécutables Win64 :
+1. `DropSweatMeshes.cpp:118` : `FStaticMaterial` à 3 arguments n'existe que sous `#if WITH_EDITORONLY_DATA` en UE 5.9 (`C2440` sur la cible Game) → passé à 2 arguments `FStaticMaterial(Material, TEXT("Drop"))`.
+2. `DropSweatComponent.cpp:740` et `DropSweatShotMode.cpp:833` : `if (...) INC_DWORD_STAT_BY(...)` et `if (...) TRACE_BEGIN_REGION(...)` déclenchaient `C4390` (instruction contrôlée vide) en `Shipping` → entourés d'accolades `{ ... }`.
+3. Configuration de packaging manquante dans `DefaultEngine.ini` (`GameDefaultMap` / `GlobalDefaultGameMode`) et `DefaultGame.ini` (`MapsToCook`, `DirectoriesToAlwaysCook` pour `/Game/DropSweatDemo` et `/DropSweat`), plus garde `WITH_DROPSWEAT_NIAGARA` dans `DropSweatHost.Build.cs` et `DropSweatShotMode`.
+
+### Manifestes et mesures brutes
+
+- **Web (`@drop-sweat/three@0.1.0`) :**
+  - Tarball : `drop-sweat-three-0.1.0.tgz` (`209 487` octets, 36 fichiers, `dist/drop-sweat-three.js` = `199,62 Ko` / `62,76 Ko` gzip).
+  - Consommateur isolé (`tools/dist-check/web-consumer`, installé via `pnpm install --ignore-workspace`) : `tsc --noEmit` vert (a validé les `.d.ts` publics), `vite build --base ./` vert, servi sous `/sub/drop-sweat/` (racine `/` en 404).
+  - **WebGPU :** `actualBackend = webgpu`, `0` erreur console / page / réseau, `bindGapMm = 0` sur les 3 supports, `firstFrostMs = 291,3 ms` (somme des 3 supports).
+  - **WebGL2 forcé (`?webgl=1`) :** `actualBackend = webgl2`, `0` erreur console / page / réseau, nombres d'instances rigoureusement identiques à WebGPU sur les 9 phases (`plant` 541–572, `ledge` 792–842, `character` 2 900–3 032), `firstFrostMs = 294,5 ms`.
+- **Unreal Win64 Development (`unreal/Packaged/Development/package-manifest.json`) :**
+  - `DropSweatHost.exe` (`367 535 104` octets), `DropSweatHost-Windows.pak` (`11 565 364` octets), `DropSweatHost-Windows.ucas` (`240 280 032` octets), `DropSweatHost-Windows.utoc` (`226 824` octets), `global.ucas` (`3 862 624` octets).
+  - Témoin ISM (`development-ism/witness-report.json`) : 3 supports chargés depuis le pak/IoStore, `firstFrostMs = 66,91 ms`, `observedOffscreenPaused = true` sur les 3 supports, `evalMs` statique `0,001–0,118 ms` (tâche de fond `0,150–0,448 ms`), `character` `0,279–0,386 ms` eval / `0,176–0,502 ms` update, raccords 20 s et 60 s vérifiés.
+- **Unreal Win64 Shipping (`unreal/Packaged/Shipping/package-manifest.json`) :**
+  - `DropSweatHost-Win64-Shipping.exe` (`186 915 328` octets), `DropSweatHost-Windows.pak` (`11 556 018` octets), `DropSweatHost-Windows.ucas` (`240 282 112` octets), `DropSweatHost-Windows.utoc` (`226 824` octets).
+  - Témoin ISM (`shipping-ism/witness-report.json`) : `firstFrostMs = 53,05 ms`, `observedOffscreenPaused = true` sur les 3 supports, `evalMs` statique `0,001–0,080 ms` (async `0,098–0,222 ms`), `character` `0,159–0,328 ms` eval / `0,156–0,403 ms` update.
+  - Témoin Shipping Niagara `drops` (`shipping-niagara-drops/witness-report.json`, ISM coupé sur `ledge`) : `9 867` images vérifiées, jusqu'à `844` gouttes, `countMismatch = 1`, `tagMismatch = 0`, `maxPosCm = 0,0000`, `pushMs = 0,380 ms`.
+  - Témoin Shipping Niagara `splash` (`shipping-niagara-splash/witness-report.json`, ISM + éclaboussures sur `ledge`) : `10 566` images, `14` impacts poussés, `84` gouttelettes nées (exactement 6 par impact), `splashMaxParticles = 12`, `splashMismatch = 0`, `pushMs = 0,316 ms`.
+- **Copie isolée Unreal sans `DropSweatNiagara` (`tools/dist-check/out/ue/no-niagara/`) :**
+  - `DropSweatNiagara` et `Content/Niagara` supprimés, `DropSweat.uplugin` réduit au seul module runtime `DropSweat` sans plugin `Niagara`, `Niagara` mis à `Enabled: false` dans `.uproject`.
+  - `BuildCookRun Win64 Development` réussi (`exit = 0`, 268 s), témoin autonome réussi (`withNiagara = false`, `supportCount = 3`, `observedOffscreenPaused = true`, `firstFrostMs = 81,20 ms`).
+  - Point d'attention relevé dans les logs : UE 5.9 remonte malgré tout le plugin moteur `Niagara` par dépendance transitive d'autres plugins moteur activés par défaut (`NiagaraToolsets`), ce qui a aussi masqué en phase 1 le couplage dur de `DropSweatEditor.Build.cs` aux modules `Niagara`/`NiagaraEditor` (voir défaut `UE-D6`).
+
+### Matrice d'état par vérification (§14.2)
+
+| Cible / vérification | Statut | Détail |
+| --- | --- | --- |
+| Archive de référence `b70811f` (14 fichiers + SHA-256) | **réussi** | `tools/archive/b70811f/MANIFEST.json` |
+| Web tarball + types `.d.ts` + bundle + sous-chemin `/sub/drop-sweat/` | **réussi** | 0 erreur `tsc` / Vite / console / réseau |
+| Web Chrome **WebGPU** (9 phases, 3 supports) | **échoué (défaut visuel)** | Rendu fonctionnel sans erreur, mais gouttes gelées détachées du `SkinnedMesh` animé (`WEB-D1`) + pic premier gel `291,3 ms` (`WEB-D2`) |
+| Web Chrome **WebGL2 forcé** (9 phases, 3 supports) | **échoué (défaut visuel)** | Parité d'instances exacte avec WebGPU, mais mêmes défauts `WEB-D1` et `WEB-D2` (`294,5 ms`) |
+| UE 5.9 Win64 **Development** packaging + témoin autonome ISM | **échoué (défauts runtime/packaging)** | Exécutable autonome et gouttes OK, mais 6 défauts critiques/majeurs ouverts (`UE-D1` à `UE-D6`) |
+| UE 5.9 Win64 **Shipping** packaging + témoin autonome ISM | **échoué (défauts runtime/packaging)** | Exécutable Shipping autonome fonctionnel, mais mêmes défauts `UE-D1`, `UE-D2`, `UE-D3`, `UE-D5`, `UE-D6` |
+| UE 5.9 Win64 **Shipping** Niagara `drops` | **réussi (pont) / échoué (support)** | Pont Niagara validé en Shipping (`maxPosCm = 0,0000`, `844` gouttes, captures inspectées), défauts matériau hôte inchangés |
+| UE 5.9 Win64 **Shipping** Niagara `splash` | **réussi (pont) / échoué (support)** | `14` impacts → `84` gouttelettes (`splashMismatch = 0`), défauts matériau hôte inchangés |
+| UE 5.9 copie isolée **sans `DropSweatNiagara`** (runtime `DropSweat` seul) | **réussi (runtime) / échoué (éditeur)** | Runtime compilé, cooké et exécuté avec `withNiagara = false` ; mais `DropSweatEditor` dépend encore en dur de `NiagaraEditor` (`UE-D6`) |
+| Lancement autonome Windows sans flag (mode interactif `PlayerStart`) | **non mesuré** | Code en place dans `DropSweatShotMode.cpp` (branche `bInteractiveMode`), non vérifié par lancement interactif manuel avec fermeture UI |
+| Non-régression tests unitaires & moteur (`pnpm typecheck`, `pnpm test`, `build.ps1 -Build -Test`) | **réussi** | 83 tests TS (dont `sim-wasm` et `golden`) + 17 tests UE verts |
+
+### Défauts ouverts pour les jalons 6.1–6.3
+
+1. **`UE-D1` (CRITIQUE — C++ `/fp:fast` + `quiet_NaN()` dans `FMaterialCache`, `DropSweatComponent.cpp:473,493`) :**
+   UE 5.9 compile `DropSweat` avec `/fp:fast` (`DropSweat.Shared.rsp`). `FMaterialCache::Scalars` étant initialisé à `quiet_NaN()`, `if (C.Scalars[Index] == Value) return;` court-circuite **systématiquement** (en x86-64 `/fp:fast`, `ucomiss` met `ZF = 1` sur `NaN` et `je` saute sans tester la parité). Conséquence mesurée dans `witness-report.json` (Development, Shipping, Niagara, sans-Niagara) : `midIntensity` reste bloqué à `1.00` (même à `01_dry_overview` où `Intensity = 0`), `midLoopTime` reste bloqué à `0.000` (traînées figées à `t = 0` et `LoopSeconds = 0`, toutes allumées en même temps), et `midFrost` reste bloqué à `0.00` (aucun givre de surface à `06_frost_overview` malgré `Frost = 0.85`). **Correctif 6.1 :** remplacer la sentinelle `NaN` par un masque de bits (`uint32 ScalarValidMask`) ou un tableau de booléens.
+2. **`UE-D2` (CRITIQUE — Collision de nom de `UTexture2D::CreateTransient` pour `DropSweatFrostSeed`, `DropSweatComponent.cpp:633`) :**
+   Tous les `UDropSweatComponent` créent leur texture transitoire avec le nom fixe `TEXT("DropSweatFrostSeed")` dans `/Engine/Transient`. Dans `L_DropSweat_Demo` (3 supports), les composants 2 et 3 écrasent la texture du précédent (`LogUObjectGlobals: Warning: Gamethread hitch waiting for resource cleanup on a UObject (Texture2D /Engine/Transient.DropSweatFrostSeed) overwrite`). **Correctif 6.1 :** utiliser `NAME_None` (nom unique automatique) dans `CreateTransient`.
+3. **`UE-D3` (CRITIQUE — Rupture de GUID `MF_DropSweat_Wetness` → `M_DropSweat_Leaf` gris neutre en empaqueté) :**
+   `DropSweatContent::BuildWetnessFunction` détruit et recrée toutes les expressions de `MF_DropSweat_Wetness` (`DeleteAllMaterialExpressionsInFunction`), régénérant les `FGuid` de chaque entrée. `MF_DropSweat_Wetness.uasset` ayant été sauvegardé (`01:35:41`) après `M_DropSweat_Leaf.uasset` (`01:31:02`), les entrées de `M_DropSweat_Leaf` se déconnectent au cook et retombent sur le `PreviewValue` gris neutre `(0.5, 0.5, 0.5)` (`03_close_plant.png` : pixels `(88, 88, 88)` au lieu du vert à nervures `(117, 148, 95)`). **Correctif 6.1 :** conserver des `FGuid` stables sur les `UMaterialExpressionFunctionInput`/`Output` de `MF_DropSweat_Wetness` et resynchroniser `M_DropSweat_Leaf`.
+4. **`UE-D4` (BLOQUANT EN DEV — `ensure()` `UVChannelData.bInitialized` sur les maillages générés à la volée, `DropSweatMeshes.cpp:118`) :**
+   En Development empaqueté, `UStaticMesh::GetUVChannelData()` échoue `ensure(GetStaticMaterials()[MaterialIndex].UVChannelData.bInitialized)` sur `BuiltCapMesh`/`BuiltSphereMesh`, causant un hitch de `0,568 s` au frame 2 (`DropSweatHost.log:1204`). **Correctif 6.1 :** initialiser `UVChannelData = FMeshUVChannelInfo(1.f)` sur le `FStaticMaterial` créé dans `DropSweatMeshes.cpp`.
+5. **`WEB-D1` + `UE-D5` (MAJEUR — Gouttes gelées détachées du maillage skinné animé + `MeasureSkeletonLag()` renvoie `DBL_MAX`) :**
+   Confirmé visuellement sur `06_frost_overview.png` en Web (WebGPU & WebGL2) et en Unreal (Development & Shipping) : `FrostHold` / `FDropSweatFrostHold` stockent les positions gelées en coordonnées locales figées, si bien que les gouttes gelées flottent dans le vide à côté de la tête quand le squelette oscille (correspond exactement à `PLAN.md §14.3` / 6.1b.2). De plus, `MeasureSkeletonLag()` renvoie `DBL_MAX` dès que `Now.Num != Frame.Num` (pendant le gel : 630 à 885 frames ; et quand le composant est suspendu hors champ `bPaused`).
+6. **`WEB-D2` + `UE-D6` (MAJEUR — Blocage au premier gel + dépendance `DropSweatEditor` → Niagara) :**
+   - Premier gel synchrone sur les 3 supports : `291,3 ms` (WebGPU), `294,5 ms` (WebGL2), `66,91 ms` (UE Dev), `53,05 ms` (UE Shipping) — à traiter en 6.1b.1.
+   - `DropSweatEditor.Build.cs:10` dépend en dur de `Niagara`, `NiagaraCore`, `NiagaraEditor`, `NiagaraShader` (`DropSweatNiagaraBuilder.cpp`, `DropSweatBuildCommandlet.cpp`) : un projet qui désactive complètement Niagara ne peut pas compiler `DropSweatEditor` sans séparer ou conditionner la génération des assets Niagara (6.1a).

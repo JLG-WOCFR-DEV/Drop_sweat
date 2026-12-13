@@ -11,6 +11,7 @@
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
 #include "DropSweatComponent.h"
+#if WITH_DROPSWEAT_NIAGARA
 #include "DropSweatNiagaraBridge.h"
 #include "NiagaraComponent.h"
 #include "NiagaraDataSetAccessor.h"
@@ -18,6 +19,7 @@
 #include "NiagaraSystem.h"
 #include "NiagaraSystemInstance.h"
 #include "NiagaraSystemInstanceController.h"
+#endif
 #include "Engine/DirectionalLight.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkyLight.h"
@@ -33,6 +35,7 @@
 #include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/CommandLine.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ShaderCompiler.h"
 #include "UnrealClient.h"
@@ -91,8 +94,27 @@ void ADropSweatShotMode::StartPlay()
 	Super::StartPlay();
 	UWorld* World = GetWorld();
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatShot="), OutDir);
+	bWitnessMode = FParse::Param(FCommandLine::Get(), TEXT("DropSweatWitness"));
+	if (bWitnessMode)
+	{
+		StartWitness();
+		return;
+	}
 	FString Scene = TEXT("ledge");
-	FParse::Value(FCommandLine::Get(), TEXT("DropSweatScene="), Scene);
+	const bool bHasSceneArg = FParse::Value(FCommandLine::Get(), TEXT("DropSweatScene="), Scene);
+	const bool bHasBench = FParse::Param(FCommandLine::Get(), TEXT("DropSweatBench")) || FParse::Value(FCommandLine::Get(), TEXT("DropSweatBench="), BenchFrames);
+	const bool bHasLodSweepArg = FParse::Param(FCommandLine::Get(), TEXT("DropSweatLodSweep"));
+	// Lancement autonome sans option de capture ni de banc : rester ouvert sur L_DropSweat_Demo à la vue du PlayerStart
+	if (OutDir.IsEmpty() && !bHasSceneArg && !bHasBench && !bHasLodSweepArg)
+	{
+		bInteractiveMode = true;
+		for (TActorIterator<APlayerStart> It(World); It; ++It)
+		{
+			SpawnShotCamera(World, It->GetActorLocation(), It->GetActorRotation(), 0.f);
+			break;
+		}
+		return;
+	}
 	const bool bCharacter = Scene == TEXT("character");
 	// static (jalon 3.8) : la capsule du personnage en maillage statique, même boucle (mesures sur support statique)
 	const bool bStaticChar = Scene == TEXT("static");
@@ -281,6 +303,7 @@ void ADropSweatShotMode::StartPlay()
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatNiagara="), NiagaraMode);
 	if (!NiagaraMode.IsEmpty())
 	{
+#if WITH_DROPSWEAT_NIAGARA
 		// jalon 3.7 : système Niagara d'exemple généré par le commandlet, alimenté par le pont
 		const bool bSplash = NiagaraMode == TEXT("splash");
 		UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, bSplash
@@ -293,17 +316,24 @@ void ADropSweatShotMode::StartPlay()
 		}
 		bNiagaraDrops = !bSplash;
 		if (bNiagaraDrops) Drops->bRenderWithInstancedMesh = false;
-		Niagara = NewObject<UNiagaraComponent>(Ledge, TEXT("Niagara"));
-		Niagara->SetAsset(System);
-		Niagara->SetupAttachment(Ledge->GetRootComponent());
-		Niagara->RegisterComponent();
-		Bridge = NewObject<UDropSweatNiagaraBridge>(Ledge, TEXT("DropSweatNiagara"));
-		Bridge->RegisterComponent(); // BeginPlay (partie en cours) : Bind
-		if (!Bridge->HasBegunPlay()) Bridge->Bind();
+		UNiagaraComponent* NiagaraComp = NewObject<UNiagaraComponent>(Ledge, TEXT("Niagara"));
+		NiagaraComp->SetAsset(System);
+		NiagaraComp->SetupAttachment(Ledge->GetRootComponent());
+		NiagaraComp->RegisterComponent();
+		Niagara = NiagaraComp;
+		UDropSweatNiagaraBridge* BridgeComp = NewObject<UDropSweatNiagaraBridge>(Ledge, TEXT("DropSweatNiagara"));
+		BridgeComp->RegisterComponent(); // BeginPlay (partie en cours) : Bind
+		if (!BridgeComp->HasBegunPlay()) BridgeComp->Bind();
+		Bridge = BridgeComp;
 		Prefix += bSplash ? TEXT("-splash") : TEXT("-ns");
 		// les impacts sont rares sur le rebord (environ un par seconde) : lecture plus longue avant la capture animée
 		if (bSplash) AnimSeconds = 6.f;
 		UE_LOG(LogDropSweatShot, Display, TEXT("Niagara : %s, rendu ISM %s"), *System->GetPathName(), Drops->bRenderWithInstancedMesh ? TEXT("actif") : TEXT("coupé"));
+#else
+		UE_LOG(LogDropSweatShot, Error, TEXT("Niagara demandé mais compilé sans DropSweatNiagara (WITH_DROPSWEAT_NIAGARA=0)"));
+		FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
+		return;
+#endif
 	}
 	ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, (-ToUE(0.4, 0.8, 0.5)).Rotation());
 	Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
@@ -441,6 +471,12 @@ void ADropSweatShotMode::Begin(int32 Index)
 void ADropSweatShotMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (bInteractiveMode) return;
+	if (bWitnessMode)
+	{
+		TickWitness(DeltaSeconds);
+		return;
+	}
 	if (BenchFrames > 0)
 	{
 		TickBench();
@@ -510,9 +546,31 @@ void ADropSweatShotMode::EndPlay(const EEndPlayReason::Type Reason)
 void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaSeconds)
 {
 	if (InWorld != GetWorld() || !Drops) return;
+#if WITH_DROPSWEAT_NIAGARA
 	// vérification particule par particule : relit tout le jeu de données à chaque image (≈ 12 ms de fil de jeu à
 	// 3 000 gouttes), coupée pendant le banc qui ne fait que mesurer
 	if (Niagara && BenchFrames <= 0) VerifyNiagara();
+#endif
+	if (bWitnessMode)
+	{
+		for (const FWitnessSupport& S : WitnessSupports)
+		{
+			if (S.bSkinned && S.Comp.IsValid() && S.Comp->IsFollowingSkeleton())
+			{
+				const double Lag = S.Comp->MeasureSkeletonLag();
+				if (S.Comp->Frost > 0.f || S.Comp->GetFrozenCount() > 0)
+				{
+					if (Lag > 1e6) ++WitnessFrozenLagInvalid;
+				}
+				else
+				{
+					WitnessMaxSkeletonLagCm = FMath::Max(WitnessMaxSkeletonLagCm, Lag);
+					++WitnessSkinnedChecks;
+				}
+			}
+		}
+		return;
+	}
 	if (!bAnimRunning || !Body) return;
 	++LagFrames;
 	SkinnedFrames += Drops->IsFollowingSkeleton() ? 1 : 0;
@@ -564,21 +622,25 @@ void ADropSweatShotMode::MeasureAlignment()
 	}
 }
 
+#if WITH_DROPSWEAT_NIAGARA
 void ADropSweatShotMode::VerifyNiagara()
 {
-	FNiagaraSystemInstanceControllerPtr Controller = Niagara->GetSystemInstanceController();
+	UNiagaraComponent* NiagaraComp = Cast<UNiagaraComponent>(Niagara);
+	UDropSweatNiagaraBridge* BridgeComp = Cast<UDropSweatNiagaraBridge>(Bridge);
+	if (!NiagaraComp) return;
+	FNiagaraSystemInstanceControllerPtr Controller = NiagaraComp->GetSystemInstanceController();
 	FNiagaraSystemInstance* Instance = Controller.IsValid() ? Controller->GetSystemInstance_Unsafe() : nullptr;
 	if (!Instance || Instance->GetEmitters().IsEmpty()) return;
 	Instance->WaitForConcurrentTickDoNotFinalize(true);
 	const FNiagaraDataSet& Data = Instance->GetEmitters()[0]->GetParticleData();
 	const FNiagaraDataBuffer* Buffer = Data.GetCurrentData();
 	const int32 Count = Buffer ? int32(Buffer->GetNumInstances()) : 0;
-	if (Bridge) NiagaraPushMs = FMath::Max(NiagaraPushMs, Bridge->GetStatPushMs());
+	if (BridgeComp) NiagaraPushMs = FMath::Max(NiagaraPushMs, BridgeComp->GetStatPushMs());
 	if (!bNiagaraDrops)
 	{
 		// éclaboussures : particules vivantes, impacts poussés, gouttelettes nées dans l'image
 		SplashMaxParticles = FMath::Max(SplashMaxParticles, Count);
-		SplashImpacts += Bridge ? Bridge->GetStatImpacts() : 0;
+		SplashImpacts += BridgeComp ? BridgeComp->GetStatImpacts() : 0;
 		++NiagaraFrames;
 		VerifySplash(Data, Count, *Instance);
 		return;
@@ -624,7 +686,7 @@ void ADropSweatShotMode::VerifyNiagara()
 	}
 	for (int32 I = 0; I < FMath::Min(Count, Frame.Num); ++I)
 	{
-		const FTransform X = UDropSweatComponent::ComputeDropTransform(Frame, I, Contact, Bridge ? Bridge->NiagaraCapContactAngle : 90.f) * ToWorld;
+		const FTransform X = UDropSweatComponent::ComputeDropTransform(Frame, I, Contact, BridgeComp ? BridgeComp->NiagaraCapContactAngle : 90.f) * ToWorld;
 		const FVector P = Lwc.ConvertSimulationPositionToWorld(Pos.Get(I));
 		NiagaraMaxPos = FMath::Max(NiagaraMaxPos, FVector::Dist(P, X.GetTranslation()));
 		NiagaraMaxScale = FMath::Max(NiagaraMaxScale, (FVector(Scale.Get(I)) - X.GetScale3D()).GetAbsMax());
@@ -678,6 +740,7 @@ void ADropSweatShotMode::VerifySplash(const FNiagaraDataSet& Data, int32 Count, 
 	SplashBorn += Born;
 	if (Born != Impacts.Num() * 6) ++SplashCountMismatch;
 }
+#endif
 
 void ADropSweatShotMode::LogNiagara() const
 {
@@ -724,11 +787,15 @@ void ADropSweatShotMode::TickBench()
 	if (BenchPhase == 1 || BenchPhase == 3)
 	{
 		// valeurs de l'image précédente (le composant tique après le mode de jeu, en TG_PostUpdateWork)
-		const double Component = Drops->GetStatEvalMs() + Drops->GetStatUpdateMs() + (Bridge ? Bridge->GetStatPushMs() : 0.0);
+		double PushMs = 0.0;
+#if WITH_DROPSWEAT_NIAGARA
+		if (UDropSweatNiagaraBridge* BridgeComp = Cast<UDropSweatNiagaraBridge>(Bridge)) PushMs = BridgeComp->GetStatPushMs();
+#endif
+		const double Component = Drops->GetStatEvalMs() + Drops->GetStatUpdateMs() + PushMs;
 		Bench.Component.Add(float(Component));
 		Bench.Eval += Drops->GetStatEvalMs();
 		Bench.Update += Drops->GetStatUpdateMs();
-		Bench.Push += Bridge ? Bridge->GetStatPushMs() : 0.0;
+		Bench.Push += PushMs;
 		Bench.Drops += Drops->GetStatInstances();
 		Bench.Written += Drops->GetStatWritten();
 		Bench.Runs += Drops->GetStatRuns();
@@ -771,5 +838,361 @@ void ADropSweatShotMode::TickBench()
 		FPlatformMisc::RequestExit(false, TEXT("DropSweatBench"));
 		return;
 	}
-	if (BenchPhase == 1 || BenchPhase == 3) TRACE_BEGIN_REGION(Names[BenchPhase]);
+	if (BenchPhase == 1 || BenchPhase == 3) { TRACE_BEGIN_REGION(Names[BenchPhase]); }
+}
+
+// ---------------------------------------------------------------- scène témoin autonome (jalon 6.0)
+
+namespace
+{
+	FString JsonEscape(const FString& S)
+	{
+		FString Out;
+		Out.Reserve(S.Len() + 8);
+		for (TCHAR C : S)
+		{
+			if (C == TEXT('\\')) Out += TEXT("\\\\");
+			else if (C == TEXT('"')) Out += TEXT("\\\"");
+			else if (C == TEXT('\n')) Out += TEXT("\\n");
+			else if (C == TEXT('\r')) Out += TEXT("\\r");
+			else Out.AppendChar(C);
+		}
+		return Out;
+	}
+}
+
+void ADropSweatShotMode::StartWitness()
+{
+	UWorld* World = GetWorld();
+	if (OutDir.IsEmpty()) OutDir = FPaths::ProjectSavedDir() / TEXT("Witness");
+	IFileManager::Get().MakeDirectory(*OutDir, true);
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatNiagara="), WitnessNiagaraMode);
+
+	WitnessSupports.Reset();
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		TInlineComponentArray<UDropSweatComponent*> Found(*It);
+		for (UDropSweatComponent* D : Found)
+		{
+			UMeshComponent* Mesh = D->GetTargetMeshComponent();
+			FWitnessSupport S;
+			S.Comp = D;
+			S.Mesh = Mesh;
+			S.bSkinned = Cast<USkeletalMeshComponent>(Mesh) != nullptr;
+			const FString AssetName = D->Asset ? D->Asset->GetName() : FString();
+			if (S.bSkinned) S.Name = TEXT("character");
+			else if (AssetName.Contains(TEXT("Plant"))) S.Name = TEXT("plant");
+			else if (AssetName.Contains(TEXT("Ledge"))) S.Name = TEXT("ledge");
+			else S.Name = FString::Printf(TEXT("support_%d"), WitnessSupports.Num());
+			if (Mesh) S.Bounds = Mesh->Bounds.GetBox();
+			D->Intensity = 0.f;
+			D->Frost = 0.f;
+			D->bAutoPlay = true;
+			D->bPauseWhenNotRendered = true;
+			D->Seek(0.f);
+			WitnessSupports.Add(S);
+			if (S.Name == TEXT("ledge") || !Drops) Drops = D;
+		}
+	}
+	WitnessSupports.Sort([](const FWitnessSupport& A, const FWitnessSupport& B) { return A.Name < B.Name; });
+
+#if WITH_DROPSWEAT_NIAGARA
+	if (!WitnessNiagaraMode.IsEmpty() && Drops && Drops->GetOwner())
+	{
+		const bool bSplash = WitnessNiagaraMode == TEXT("splash");
+		UNiagaraSystem* System = LoadObject<UNiagaraSystem>(nullptr, bSplash
+			? TEXT("/DropSweat/Niagara/NS_DropSweat_Splash.NS_DropSweat_Splash")
+			: TEXT("/DropSweat/Niagara/NS_DropSweat_Drops.NS_DropSweat_Drops"));
+		if (System)
+		{
+			bNiagaraDrops = !bSplash;
+			if (bNiagaraDrops) Drops->bRenderWithInstancedMesh = false;
+			AActor* DropOwner = Drops->GetOwner();
+			UNiagaraComponent* NiagaraComp = NewObject<UNiagaraComponent>(DropOwner, TEXT("WitnessNiagara"));
+			NiagaraComp->SetAsset(System);
+			NiagaraComp->SetupAttachment(DropOwner->GetRootComponent());
+			NiagaraComp->RegisterComponent();
+			Niagara = NiagaraComp;
+			UDropSweatNiagaraBridge* BridgeComp = NewObject<UDropSweatNiagaraBridge>(DropOwner, TEXT("WitnessNiagaraBridge"));
+			BridgeComp->RegisterComponent();
+			if (!BridgeComp->HasBegunPlay()) BridgeComp->Bind();
+			Bridge = BridgeComp;
+		}
+	}
+#endif
+
+	APlayerStart* Start = nullptr;
+	for (TActorIterator<APlayerStart> It(World); It && !Start; ++It) Start = *It;
+	WitnessOverviewEye = Start ? Start->GetActorLocation() : FVector(0.f, 200.f, 40.f);
+	WitnessOverviewRot = Start ? Start->GetActorRotation() : FRotator(-10.f, -90.f, 0.f);
+	UCameraComponent* CamC = SpawnShotCamera(World, WitnessOverviewEye, WitnessOverviewRot, 0.f);
+	CameraActor = CamC ? CamC->GetOwner() : nullptr;
+
+	PostTickHandle = FWorldDelegates::OnWorldPostActorTick.AddUObject(this, &ADropSweatShotMode::PostActorTick);
+	WitnessPhase = 0;
+	WitnessPhaseElapsed = 0.0;
+	WitnessTotalElapsed = 0.0;
+	WitnessPhaseFrames = 0;
+	bWitnessOffscreenPhase = false;
+	bWitnessFrostStarted = false;
+	WitnessFirstFrostMs = 0.0;
+	WitnessMaxSkeletonLagCm = 0.0;
+	WitnessSkinnedChecks = 0;
+	WitnessFrozenLagInvalid = 0;
+	WitnessPendingFile.Empty();
+	WitnessPhaseJson.Reset();
+	ApplyWitnessCamera(0, false);
+}
+
+void ADropSweatShotMode::ApplyWitnessCamera(int32 PhaseIndex, bool bLookAway)
+{
+	if (!CameraActor.IsValid()) return;
+	if (bLookAway)
+	{
+		CameraActor->SetActorLocationAndRotation(WitnessOverviewEye, WitnessOverviewRot + FRotator(0.f, 180.f, 0.f));
+		return;
+	}
+	auto FindSupport = [&](const TCHAR* Name) -> const FWitnessSupport*
+	{
+		for (const FWitnessSupport& S : WitnessSupports) if (S.Name == Name) return &S;
+		return nullptr;
+	};
+	FVector Eye = WitnessOverviewEye;
+	FRotator Rot = WitnessOverviewRot;
+	if (PhaseIndex == 2)
+	{
+		if (const FWitnessSupport* S = FindSupport(TEXT("plant")))
+		{
+			const FVector C = S->Bounds.GetCenter();
+			Eye = C + FVector(8.0, 26.0, 6.0);
+			Rot = (C - Eye).Rotation();
+		}
+	}
+	else if (PhaseIndex == 3)
+	{
+		if (const FWitnessSupport* S = FindSupport(TEXT("ledge")))
+		{
+			const FVector C = S->Bounds.GetCenter();
+			Eye = C + FVector(12.0, 26.0, 4.0);
+			Rot = (C - Eye).Rotation();
+		}
+	}
+	else if (PhaseIndex == 4 || PhaseIndex == 8)
+	{
+		if (const FWitnessSupport* S = FindSupport(TEXT("character")))
+		{
+			const FVector C = S->Bounds.GetCenter();
+			Eye = C + FVector(28.0, 58.0, 10.0);
+			Rot = (C - Eye).Rotation();
+		}
+	}
+	CameraActor->SetActorLocationAndRotation(Eye, Rot);
+}
+
+FString ADropSweatShotMode::BuildWitnessPhaseJson(const FString& Tag) const
+{
+	FString SupportsJson;
+	for (int32 I = 0; I < WitnessSupports.Num(); ++I)
+	{
+		const FWitnessSupport& S = WitnessSupports[I];
+		const UDropSweatComponent* D = S.Comp.Get();
+		if (I > 0) SupportsJson += TEXT(",");
+		const double LoopSec = (D && D->Asset) ? D->Asset->LoopDuration : 0.0;
+		float MidIntensity = -1.f, MidFrost = -1.f, MidLoopTime = -1.f;
+		if (const UMeshComponent* M = S.Mesh.Get())
+		{
+			if (const UMaterialInterface* Mat = M->GetMaterial(0))
+			{
+				Mat->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_Intensity")), MidIntensity);
+				Mat->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_Frost")), MidFrost);
+				Mat->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("DropSweat_LoopTime")), MidLoopTime);
+			}
+		}
+		SupportsJson += FString::Printf(
+			TEXT("\"%s\":{\"tau\":%.3f,\"loopSeconds\":%.1f,\"instances\":%d,\"lod\":%d,\"intensity\":%.2f,\"frost\":%.2f,\"frozenCount\":%d,\"midIntensity\":%.2f,\"midFrost\":%.2f,\"midLoopTime\":%.3f,\"paused\":%s,\"observedOffscreenPaused\":%s,\"evalMs\":%.3f,\"updateMs\":%.3f,\"asyncMs\":%.3f}"),
+			*S.Name,
+			D ? D->LoopTime : 0.f,
+			LoopSec,
+			D ? D->GetStatInstances() : 0,
+			D ? D->GetLod() : -1,
+			D ? D->Intensity : 0.f,
+			D ? D->Frost : 0.f,
+			D ? D->GetFrozenCount() : 0,
+			MidIntensity,
+			MidFrost,
+			MidLoopTime,
+			(D && D->IsPaused()) ? TEXT("true") : TEXT("false"),
+			S.bObservedOffscreenPaused ? TEXT("true") : TEXT("false"),
+			D ? D->GetStatEvalMs() : 0.0,
+			D ? D->GetStatUpdateMs() : 0.0,
+			D ? D->GetStatAsyncMs() : 0.0);
+	}
+	return FString::Printf(TEXT("{\"tag\":\"%s\",\"simClock\":%.3f,\"supports\":{%s}}"), *Tag, WitnessTotalElapsed, *SupportsJson);
+}
+
+void ADropSweatShotMode::WriteWitnessReport() const
+{
+	FString BuildCfg = TEXT("Development");
+#if UE_BUILD_SHIPPING
+	BuildCfg = TEXT("Shipping");
+#elif UE_BUILD_TEST
+	BuildCfg = TEXT("Test");
+#endif
+	FString SupportsMeta;
+	for (int32 I = 0; I < WitnessSupports.Num(); ++I)
+	{
+		const FWitnessSupport& S = WitnessSupports[I];
+		const UDropSweatComponent* D = S.Comp.Get();
+		const UMeshComponent* M = S.Mesh.Get();
+		UMaterialInterface* Mat = M ? M->GetMaterial(0) : nullptr;
+		if (I > 0) SupportsMeta += TEXT(",");
+		SupportsMeta += FString::Printf(
+			TEXT("\"%s\":{\"asset\":\"%s\",\"binding\":\"%s\",\"material\":\"%s\",\"isSkinned\":%s,\"loopSeconds\":%.1f,\"ismEnabled\":%s}"),
+			*S.Name,
+			*JsonEscape(D && D->Asset ? D->Asset->GetPathName() : TEXT("")),
+			*JsonEscape(D && D->Binding ? D->Binding->GetPathName() : TEXT("")),
+			*JsonEscape(Mat ? Mat->GetPathName() : TEXT("")),
+			S.bSkinned ? TEXT("true") : TEXT("false"),
+			(D && D->Asset) ? D->Asset->LoopDuration : 0.0,
+			(D && D->bRenderWithInstancedMesh) ? TEXT("true") : TEXT("false"));
+	}
+	FString Phases = FString::Join(WitnessPhaseJson, TEXT(",\n    "));
+	const FString Report = FString::Printf(
+		TEXT("{\n  \"buildConfig\": \"%s\",\n  \"withEditor\": %s,\n  \"withNiagara\": %s,\n  \"niagaraMode\": \"%s\",\n  \"executable\": \"%s\",\n  \"mapName\": \"%s\",\n  \"supportCount\": %d,\n  \"firstFrostMs\": %.2f,\n  \"maxSkeletonLagCm\": %.4f,\n  \"skinnedChecks\": %d,\n  \"frozenLagInvalid\": %d,\n  \"niagara\": {\"frames\":%d,\"maxDrops\":%d,\"countMismatch\":%d,\"tagMismatch\":%d,\"maxPosCm\":%.4f,\"splashImpacts\":%d,\"splashBorn\":%d,\"splashMaxParticles\":%d,\"splashMismatch\":%d,\"pushMs\":%.3f},\n  \"supports\": {%s},\n  \"phases\": [\n    %s\n  ]\n}\n"),
+		*BuildCfg,
+#if WITH_EDITOR
+		TEXT("true"),
+#else
+		TEXT("false"),
+#endif
+#if WITH_DROPSWEAT_NIAGARA
+		TEXT("true"),
+#else
+		TEXT("false"),
+#endif
+		*JsonEscape(WitnessNiagaraMode),
+		*JsonEscape(FPlatformProcess::ExecutablePath()),
+		*JsonEscape(GetWorld() ? GetWorld()->GetMapName() : TEXT("")),
+		WitnessSupports.Num(),
+		WitnessFirstFrostMs,
+		WitnessMaxSkeletonLagCm,
+		WitnessSkinnedChecks,
+		WitnessFrozenLagInvalid,
+		NiagaraFrames, NiagaraMaxDrops, NiagaraCountMismatch, NiagaraTagMismatch, NiagaraMaxPos,
+		SplashImpacts, SplashBorn, SplashMaxParticles, SplashCountMismatch, NiagaraPushMs,
+		*SupportsMeta,
+		*Phases);
+	FFileHelper::SaveStringToFile(Report, *(OutDir / TEXT("witness-report.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+}
+
+void ADropSweatShotMode::TickWitness(float DeltaSeconds)
+{
+	if (GShaderCompilingManager && GShaderCompilingManager->IsCompiling()) return;
+
+	if (!WitnessPendingFile.IsEmpty())
+	{
+		++WitnessPendingWait;
+		if ((!FScreenshotRequest::IsScreenshotRequested() && IFileManager::Get().FileSize(*WitnessPendingFile) > 0) || WitnessPendingWait > MaxWaitFrames)
+		{
+			WitnessPendingFile.Empty();
+			WitnessPendingWait = 0;
+			++WitnessPhase;
+			WitnessPhaseElapsed = 0.0;
+			WitnessPhaseFrames = 0;
+			bWitnessOffscreenPhase = false;
+			if (WitnessPhase >= 9)
+			{
+				LogNiagara();
+				WriteWitnessReport();
+				FPlatformMisc::RequestExit(false, TEXT("DropSweatWitness"));
+				return;
+			}
+			if (WitnessPhase == 1)
+			{
+				for (FWitnessSupport& S : WitnessSupports) if (S.Comp.IsValid()) S.Comp->Intensity = 1.f;
+			}
+			else if (WitnessPhase == 8)
+			{
+				// Premier raccord de la boucle de 60 s du personnage (et 20 s plante / rebord)
+				for (FWitnessSupport& S : WitnessSupports)
+				{
+					if (UDropSweatComponent* D = S.Comp.Get())
+					{
+						const float LoopSec = D->Asset ? float(D->Asset->LoopDuration) : 20.f;
+						D->Seek(FMath::Max(0.f, LoopSec - 0.6f));
+					}
+				}
+			}
+			ApplyWitnessCamera(WitnessPhase, WitnessPhase == 7);
+		}
+		return;
+	}
+
+	const double ClampedDt = FMath::Min(double(DeltaSeconds), 0.1);
+	WitnessPhaseElapsed += ClampedDt;
+	WitnessTotalElapsed += ClampedDt;
+	++WitnessPhaseFrames;
+
+	static const TCHAR* PhaseTags[9] = {
+		TEXT("01_dry_overview"),
+		TEXT("02_wet_overview"),
+		TEXT("03_close_plant"),
+		TEXT("04_close_ledge"),
+		TEXT("05_close_character"),
+		TEXT("06_frost_overview"),
+		TEXT("07_thaw_overview"),
+		TEXT("08_offscreen_return"),
+		TEXT("09_wrap_char_60s"),
+	};
+	static const double PhaseDurations[9] = { 0.8, 4.0, 3.0, 3.0, 3.0, 4.0, 4.5, 4.5, 1.4 };
+
+	if (WitnessPhase == 5)
+	{
+		// Rampe de gel 0 -> 0,85 sur 4 s
+		const float F = FMath::Clamp(float(WitnessPhaseElapsed / 4.0) * 0.85f, 0.01f, 0.85f);
+		const double T0 = FPlatformTime::Seconds();
+		for (FWitnessSupport& S : WitnessSupports) if (S.Comp.IsValid()) S.Comp->Frost = F;
+		if (!bWitnessFrostStarted)
+		{
+			// Forcer l'initialisation synchrone sur le premier gel pour mesurer le coût réel du fil de jeu
+			for (FWitnessSupport& S : WitnessSupports) if (S.Comp.IsValid()) S.Comp->Refresh();
+			WitnessFirstFrostMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+			bWitnessFrostStarted = true;
+		}
+	}
+	else if (WitnessPhase == 6)
+	{
+		// Dégel 0,85 -> 0 sur 3 s puis stabilisation 1,5 s (dépasse le premier tour de 20 s plante & rebord)
+		const float F = FMath::Clamp(0.85f * (1.f - float(WitnessPhaseElapsed / 3.0)), 0.f, 0.85f);
+		for (FWitnessSupport& S : WitnessSupports) if (S.Comp.IsValid()) S.Comp->Frost = F;
+	}
+	else if (WitnessPhase == 7)
+	{
+		// 2,5 s hors champ (vérifie bPauseWhenNotRendered) puis 2,0 s de retour
+		if (WitnessPhaseElapsed < 2.5)
+		{
+			if (WitnessPhaseElapsed > 0.5)
+			{
+				for (FWitnessSupport& S : WitnessSupports)
+				{
+					if (S.Comp.IsValid() && S.Comp->IsPaused()) S.bObservedOffscreenPaused = true;
+				}
+			}
+		}
+		else if (!bWitnessOffscreenPhase)
+		{
+			bWitnessOffscreenPhase = true;
+			ApplyWitnessCamera(7, false);
+		}
+	}
+
+	if (WitnessPhaseElapsed >= PhaseDurations[WitnessPhase] && WitnessPhaseFrames >= 30)
+	{
+		const FString Tag = PhaseTags[WitnessPhase];
+		WitnessPhaseJson.Add(BuildWitnessPhaseJson(Tag));
+		WitnessPendingFile = OutDir / (Tag + TEXT(".png"));
+		WitnessPendingWait = 0;
+		IFileManager::Get().Delete(*WitnessPendingFile, false, true, true);
+		FScreenshotRequest::RequestScreenshot(WitnessPendingFile, false, false);
+	}
 }
