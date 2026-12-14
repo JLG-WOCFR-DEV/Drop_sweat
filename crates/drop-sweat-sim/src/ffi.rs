@@ -94,7 +94,7 @@ pub unsafe extern "C" fn ds_get(s: *mut Sim, which: u32) -> f64 {
     }
 }
 
-/// Compteurs : stats (8) puis bilan de volume (4), écrits dans `ds_params_ptr` (tampon partagé).
+/// Compteurs : stats (8 + rejectedRain) et bilan de volume (6), écrits dans `ds_params_ptr` (tampon partagé).
 #[no_mangle]
 pub unsafe extern "C" fn ds_counters(s: *mut Sim) -> *const f64 {
     let s = &*s; let st = s.stats; let l = s.ledger;
@@ -102,6 +102,7 @@ pub unsafe extern "C" fn ds_counters(s: *mut Sim) -> *const f64 {
     out[0] = st.emitted; out[1] = st.merged; out[2] = st.detached; out[3] = st.landed; out[4] = st.beads;
     out[5] = st.edge_escapes; out[6] = st.shell_jumps; out[7] = st.max_crossings;
     out[8] = l.emitted; out[9] = l.deposited; out[10] = l.evaporated; out[11] = l.exited;
+    out[12] = l.culled; out[13] = l.impact_remainder; out[14] = st.rejected_rain;
     out.as_ptr()
 }
 

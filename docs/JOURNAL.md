@@ -2740,3 +2740,59 @@ Demande : exécuter le jalon 6.1 (`PLAN.md` §14.3, lots 6.1a, 6.1b, 6.1c) et so
 | `unreal/build.ps1 -Package -Witness -Config Shipping` | **réussi** | `firstFrostMs = 0,75 ms` (3 supports), `maxSkeletonLagCm = 0,5695 cm` (`8 776` vérifications, `frozenLagInvalid = 0`), `midIntensity`/`midFrost`/`midLoopTime` actifs, captures `01`/`02`/`03`/`06`/`07` validées visuellement |
 | Non-régression `tools/golden/` et format `.dsweat` v1 | **réussi** | Aucun fichier de `tools/golden/` modifié, parité bit à bit conservée |
 
+
+
+## 2026-12-14 — Jalon 6.2 : débit de pluie, éclaboussures physiques et bilan d'eau
+
+Demande : exécuter le jalon 6.2 (`PLAN.md` §14.4, lots 6.2a, 6.2b, 6.2c, 6.2d) sur les deux moteurs du solveur (TS `DropSim` et Rust/WASM `WasmDropSim`), sans casser le format `.dsweat` v1 ni relever silencieusement les débits des presets (`lightRain = 10`, `storm = 60`, `leafRain = 14` mm/h conservés).
+
+### Banc physique reproductible (`pnpm validate:physics` — `tools/validate-physics.ts`)
+
+Un banc local autonome exécute les cas 6.2a, 6.2b et 6.2c sur `DropSim` (TS) et `WasmDropSim` (Rust/WASM) et vérifie la parité exacte TS/WASM :
+
+| Cas | Avant 6.2 (sur `54c3900`) | Après 6.2 (TS & WASM identiques) | Statut |
+| --- | --- | --- | --- |
+| **6.2a** `lightRain` (10 mm/h, 64 graines × 120 ticks) | `12,008 mm/h` (`+20,08 %`) | **`9,938 mm/h` (`-0,62 %`)** | **réussi** (`≤ ±3 %`) |
+| **6.2a** `storm` (60 mm/h, 64 graines × 120 ticks) | `74,795 mm/h` (`+24,66 %`) | **`59,904 mm/h` (`-0,16 %`)** | **réussi** (`≤ ±3 %`) |
+| **6.2a** `leafRain` (14 mm/h, 64 graines × 120 ticks) | `17,112 mm/h` (`+22,23 %`) | **`13,964 mm/h` (`-0,26 %`)** | **réussi** (`≤ ±3 %`) |
+| **6.2a** rayon fixe 1,0 mm (20 mm/h, témoin sans Jensen) | `19,996 mm/h` (`-0,02 %`) | **`19,996 mm/h` (`-0,02 %`)** | **réussi** |
+| **6.2a** support incliné 45° (pluie verticale 30 mm/h) | `37,397 mm/h` (`+24,66 %`) | **`29,951 mm/h` (`-0,16 %`)** | **réussi** |
+| **6.2a** faible débit long (0,5 mm/h sur 60 s, 4 graines) | `0,6151 mm/h` (`+23,02 %`) | **`0,4915 mm/h` (`-1,70 %`)** | **réussi** |
+| **6.2a** masque nul (`storm`) | `0 m³` | **`0 m³`** | **réussi** |
+| **6.2b** éclaboussures `1×1` vs `4×4` / `4×4-alt` / `32×32` / `32×32-alt` | `1×1 = 48,43 / 112,10 mm` vs `32×32 = 1,44 / 3,41 mm` (**écart 97,16 % / 97,07 %**) | **`6,0615 / 9,1554 mm` sur les 5 maillages** (`med = 0,00 %`, `p95 = 0,00 %`, `164` naissances et `102` vivants à +120 ticks identiques) | **réussi** |
+| **6.2b** bord libre (`freeEdge`), pli 90° (`fold90`), feuille mince (`thinLeaf`) | non borné en mètres | `wrongSide = 0`, `shellJumps = 0`, `relErr ≤ 1,12e-14` sur les 3 géométries | **réussi** |
+| **6.2c** impacts sans satellite (`splashBeads=0, evap=0`) | `1,74e-6 m³` imputés à `evaporated` (`impactRemainder = 0`) | `evap = 0`, **`impactRemainder = 1,74e-6 m³`**, `relErr = 2,67e-13` | **réussi** |
+| **6.2c** détachement plafond (`detachFraction = 0,999999`) | perte de reliquat `relErr = 1,00e-6` (TS) / `7,79e-7` (WASM) | **`relErr = 0` (spawn direct) / `1,02e-14` (croissance)**, `detached = 1 / 17` | **réussi** |
+| **6.2c** bilan tick par tick (stock nul, sueur 2 400 ticks, storm, both, `maxDrops=32`) | `< 1e-9` sauf détachement et attribution | **`0` (stock nul) et `≤ 5,10e-13`** sur tous les cas | **réussi** |
+| Parité TS/WASM globale du banc (41 contrôles) | 0 écart | **EXACTE (0 écart)** | **réussi** |
+
+### Détail des corrections (TS `packages/core/src/sim/sim.ts` & Rust `crates/drop-sweat-sim/src/sim.rs`)
+
+- **6.2a — Débit de pluie exact (`emit`) :** remplacement de l'estimation biaisée `rm³` (inégalité de Jensen) par l'espérance exacte pour `r ~ U[a, b]` : `E[V] = (π / 3) · (a³ + a²b + ab² + b³)`, évaluée dans le même ordre flottant en TS et Rust. Ajout du compteur `stats.rejectedRain` lors d'un refus par saturation de capacité.
+- **6.2b — Éclaboussures en mètres (`walkSplash` + `land`) :** remplacement du décalage barycentrique `±0,15` par une marche géodésique surfacique en mètres (`walkSplash`, jusqu'à 64 traversées de triangles contigus) à partir d'une base tangente canonique `(t1, t2)` déduite de la seule normale de face (indépendante de la numérotation des sommets et de l'orientation des diagonales). Sur bord libre, la gouttelette sort proprement (`ledger.exited`) ; sur pli marqué (`edgeCos <= 0.3`), la marche s'arrête à l'intérieur de la face d'impact sans jamais déclencher de détachement secondaire ni de saut de coque.
+- **6.2c — Bilan de volume et attribution (`detach`, `land`, `cleanup`, `ffi.rs`) :**
+  - `VolumeLedger` sépare désormais `evaporated` (évaporation physique dans `grow()`), `culled` (suppressions numériques sous `volMin` dans `cleanup()`) et `impactRemainder` (reste d'impact non réparti en satellites dans `land()`). La FFI WASM (`ds_counters`) passe de 12 à 15 flottants (`packages/sim-wasm/src/index.ts`, `crates/drop-sweat-sim/src/ffi.rs`).
+  - Dans `detach()`, lorsque `fraction < 1` mais que le reliquat `vol[i] - fv < 2 * volMin`, le volume complet `vol[i]` est transféré dans l'arc `arcVol[ai]` **avant** `onArcStart` et la goutte mère est marquée morte (`DEAD`), éliminant la fuite mesurée à `detachFraction = 0,999999`.
+- **Correction de test révélée par les nouvelles références (`packages/three/test/player.test.ts:51`) :** le test sur 3 tours bouclait jusqu'à `k <= 3 * L + 1` (pour contrôler le 3e raccord) mais comptait aussi les impacts du tick `3 * L + 1` (1er tick du 4e tour), qui coïncidait désormais avec l'arc `id=28933` atterrissant à `te mod L = 1`. Comptage borné à `k <= 3 * L`.
+
+### Lot 6.2d — Explication des différences et nouvelles références locales
+
+1. **Parité TS/WASM avant mise à jour des références :** `pnpm build:wasm` (`drop_sweat_sim.wasm`, `132,7 Ko`) ; tous les contrôles pas à pas, écouteurs, bakes et le nouveau test ciblé `plante (leafRain)` (`packages/sim-wasm/test/parity.test.ts`) sont identiques au bit près entre TS et Rust/WASM.
+2. **Impact sur les 5 cas golden (`tools/golden/hashes.json`) :**
+   - `sphere-sweat` (`fdcd11f0`), `sphere-condensation` (`777ca1c0`), `sphere-viscous` (`5496644b`) : **strictement inchangés** (preuve que 6.2a n'affecte pas les cas sans pluie et que 6.2b/6.2c ne perturbent pas les cas sans impact ni reliquat dégénéré).
+   - `wall-lightRain` (`f3266fff` → `714da6d7`) et `wall-storm` (`7c8bd365` → `3db68176`) : évolution attendue due au seul débit exact 6.2a (`E[r³]`).
+3. **Régénération groupée, reproductibilité et plante :**
+   - `pnpm golden` : `sphere-sweat.dsweat` (`1 817 044` octets, `6 958` pistes, `91 521` clés, `129` arcs, SHA-256 `f9f938550450e1fe…`), `sphere-sweat.eval.json` (`a303425ea6e53cae…`), `sphere-sweat-mask.dsweat` (`1 488 328` octets, masque 64², `f1042687e0315f0a…`). Différence expliquée par 6.2b (impacts de la sphère sur le sol). Reproductibilité isolée vérifiée **octet pour octet** (3/3 `true`).
+   - `pnpm plant` : `tools/plant/out/plant-leafrain.dsweat` (`5 963 856` octets, `4 151` pistes, `63 147` clés, `78` arcs, boucle approx 20,0 s ; évolution expliquée par 6.2a `leafRain` et 6.2b sur feuilles).
+   - **Compatibilité v1 archivée (`tools/archive/b70811f/`) :** les 5 fichiers v1 archivés (`sphere-sweat`, `sphere-sweat-mask`, `plant-leafrain`, `ledge-storm`, `character-sweat`) ainsi que les 3 nouveaux fichiers se décodent et s'évaluent tous proprement (`version = 1`, instances vivantes non nulles à mi-boucle).
+
+### Matrice d'état par vérification (Jalon 6.2)
+
+| Vérification | Statut | Détail |
+| --- | --- | --- |
+| `pnpm build:wasm` | **réussi** | `packages/sim-wasm/wasm/drop_sweat_sim.wasm` (132,7 Ko, 0 avertissement) |
+| `pnpm typecheck` | **réussi** | 0 erreur sur l'ensemble du workspace |
+| `pnpm test` (Vitest) | **réussi** | **94/94 tests verts** (19 fichiers, incluant 6.2a/6.2b/6.2c dans `sim.test.ts` et `plante (leafRain)` dans `parity.test.ts`) |
+| `pnpm validate:physics` | **réussi** | **41/41 contrôles verts**, parité TS/WASM **EXACTE (0 écart)** |
+| Reproductibilité isolée `pnpm golden` + lecture archives v1 `b70811f` | **réussi** | 3/3 fichiers golden identiques à l'octet ; 5/5 archives v1 + 3/3 nouveaux fichiers décodés et évalués |
+| `unreal/build.ps1 -Build -Content -Test` | **réussi** | **18/18 tests UE verts** sur les nouvelles références (`DropSweat.Format.ReadGolden`, `DropSweat.Evaluator.Parity`, `DropSweat.Import.Mask`, `DropSweat.Frost.*`, `DropSweat.Skinning.*`, `DropSweat.Niagara.*`, `DropSweat.Lod`) |

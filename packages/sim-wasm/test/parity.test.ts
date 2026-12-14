@@ -5,6 +5,7 @@ import { bakeLoop, SkinPose } from '../../bake/src/index.ts';
 import { uvSphere, grid } from '../../core/test/meshes.ts';
 import { GOLDEN_CASES, GOLDEN_TICKS } from '../../../tools/golden/cases.ts';
 import { goldenBake, goldenMaskedBake, goldenMask, sphereOverFloor, GOLDEN_PARAMS } from '../../../tools/golden/dsweat.ts';
+import { createPlantGeometry } from '../../../apps/studio/src/plant.ts';
 import { initSimWasm, WasmDropSim } from '../src/index.ts';
 
 // Portage Rust du solveur (étape 4.6) : le module WebAssembly doit reproduire DropSim au bit près.
@@ -117,5 +118,30 @@ describe('sim-wasm : parité avec DropSim', () => {
     const wa = bakeLoop(pxg, sweat, { wetRes: 64, pose: new SkinPose(data, pxg), createSim: wasmSim });
     expect(ts.report.pose?.cycles).toBe(2);
     expect(Buffer.from(wa.bytes).equals(Buffer.from(ts.bytes))).toBe(true);
+  });
+
+  it('plante (leafRain) : parité TS/WASM exacte et bilan de volume fermé (6.2d)', () => {
+    const g = createPlantGeometry().toNonIndexed();
+    const P = g.getAttribute('position').array as Float32Array;
+    const nIn = P.length / 3;
+    const I = new Uint32Array(nIn);
+    for (let i = 0; i < nIn; i++) I[i] = i;
+    const px = buildProxy({ positions: P, indices: I });
+    const params: Partial<DropParams> = { ...PRESETS.leafRain, seed: 1, gravity: [0, -9.81, 0] };
+    const a = new DropSim(px, params);
+    const b = new WasmDropSim(px, params);
+    for (let k = 0; k < 360; k++) {
+      a.step(); b.step();
+      if (k % 60 === 59) {
+        expect(b.stateHash()).toBe(a.stateHash());
+      }
+    }
+    expect(a.stats.emitted).toBeGreaterThan(0);
+    expect(b.stats).toEqual(a.stats);
+    expect(b.ledger).toEqual(a.ledger);
+    const L = a.ledger;
+    const rhs = a.liveVolume() + L.deposited + L.evaporated + L.exited + L.culled + L.impactRemainder;
+    expect(Math.abs(L.emitted - rhs) / L.emitted).toBeLessThan(1e-9);
+    b.dispose();
   });
 });

@@ -3,7 +3,7 @@
 //! Toute modification du solveur TypeScript doit être reportée ici (test : packages/sim-wasm/test).
 use std::collections::HashMap;
 
-use crate::detmath::{d_cbrt, d_cos, d_exp, d_tan};
+use crate::detmath::{d_cbrt, d_cos, d_exp, d_sin, d_tan};
 use crate::{at, put};
 use crate::hooks::{self, L_ARC_END, L_ARC_START, L_BIRTH, L_DEATH, L_DEPOSIT, L_MERGE};
 use crate::js::{jmax, jmin, or, sq, ti32};
@@ -98,12 +98,15 @@ impl Params {
 }
 
 #[derive(Default, Clone, Copy)]
-pub struct Ledger { pub emitted: f64, pub deposited: f64, pub evaporated: f64, pub exited: f64 }
+pub struct Ledger {
+    pub emitted: f64, pub deposited: f64, pub evaporated: f64, pub exited: f64,
+    pub culled: f64, pub impact_remainder: f64,
+}
 
 #[derive(Default, Clone, Copy)]
 pub struct Stats {
     pub emitted: f64, pub merged: f64, pub detached: f64, pub landed: f64, pub beads: f64,
-    pub edge_escapes: f64, pub shell_jumps: f64, pub max_crossings: f64,
+    pub edge_escapes: f64, pub shell_jumps: f64, pub max_crossings: f64, pub rejected_rain: f64,
 }
 
 struct RainAlias { prob: Vec<f64>, alias: Vec<i32>, tris: Vec<i32>, total: f64 }
@@ -585,8 +588,7 @@ impl Sim {
         if self.rain_alias.is_some() && self.p.rain_rate > 0.0 {
             let pi = std::f64::consts::PI;
             let r_min = self.p.rain_radius_min * 1e-3; let r_max = self.p.rain_radius_max * 1e-3;
-            let rm = (r_min + r_max) / 2.0;
-            let mean_vol = (4.0 / 3.0) * pi * rm * rm * rm;
+            let mean_vol = (pi / 3.0) * (r_min * r_min * r_min + r_min * r_min * r_max + r_min * r_max * r_max + r_max * r_max * r_max);
             let total = self.rain_alias.as_ref().unwrap().total;
             self.rain_accum += ((self.p.rain_rate / 3.6e6) * total * DT) / mean_vol;
             while self.rain_accum >= 1.0 {
@@ -607,7 +609,7 @@ impl Sim {
                 let _ = rank;
                 let rank = self.rng_emit.float();
                 let i = self.spawn(t, a, b, vol, rank, PINNED);
-                if i < 0 { break; }
+                if i < 0 { self.stats.rejected_rain += 1.0; break; }
                 self.ledger.emitted += vol; self.stats.emitted += 1.0;
             }
         }
@@ -895,6 +897,8 @@ impl Sim {
         let vo = i * 3;
         let fv = self.vol[i] * fraction;
         if ai < 0 { return; }
+        let full_detach = fraction >= 1.0 || self.vol[i] - fv < self.p.vol_min * 2.0;
+        let arc_v = if full_detach { self.vol[i] } else { fv };
         let aiu = ai as usize;
         let o = aiu * 3;
         let h = a * 0.6;
@@ -902,15 +906,15 @@ impl Sim {
         self.arc_p0[o] = pp[0] + n[t * 3] * h; self.arc_p0[o + 1] = pp[1] + n[t * 3 + 1] * h; self.arc_p0[o + 2] = pp[2] + n[t * 3 + 2] * h;
         self.arc_v0[o] = self.vel[vo]; self.arc_v0[o + 1] = self.vel[vo + 1]; self.arc_v0[o + 2] = self.vel[vo + 2];
         self.arc_prev[o] = self.arc_p0[o]; self.arc_prev[o + 1] = self.arc_p0[o + 1]; self.arc_prev[o + 2] = self.arc_p0[o + 2];
-        self.arc_vol[aiu] = fv; self.arc_rank[aiu] = self.rank[i]; self.arc_tick0[aiu] = self.tick; self.arc_tri[aiu] = t as i32;
+        self.arc_vol[aiu] = arc_v; self.arc_rank[aiu] = self.rank[i]; self.arc_tick0[aiu] = self.tick; self.arc_tri[aiu] = t as i32;
         self.arc_id[aiu] = self.next_id; self.next_id = self.next_id.wrapping_add(1);
         self.stats.detached += 1.0;
         if self.listen & L_ARC_START != 0 { hooks::arc_start(self.handle, ai, i as i32); }
-        if fraction >= 1.0 || self.vol[i] - fv < self.p.vol_min * 2.0 {
+        if full_detach {
             self.vol[i] = 0.0;
             self.kill(i, DIE_DETACHED, -1);
         } else {
-            self.vol[i] -= fv;
+            self.vol[i] -= arc_v;
             self.rad[i] = self.radius_of(self.vol[i]);
             self.state[i] = HANGING;
             self.vel[vo] = 0.0; self.vel[vo + 1] = 0.0; self.vel[vo + 2] = 0.0;
@@ -961,6 +965,77 @@ impl Sim {
         }
     }
 
+    /// Marche géométrique pure d'une perle d'éclaboussure en mètres sur la surface contiguë (6.2b).
+    fn walk_splash(&self, t0: usize, u0: f64, v0: f64, dx: f64, dy: f64, dz: f64) -> (i32, f64, f64) {
+        let px = &self.px;
+        let mut t = t0; let mut u = u0; let mut v = v0;
+        let (mut rx, mut ry, mut rz) = (dx, dy, dz);
+        for _ in 0..64 {
+            let o = t * 3;
+            let ddx = rx * px.e1[o] + ry * px.e1[o + 1] + rz * px.e1[o + 2];
+            let ddy = rx * px.e2[o] + ry * px.e2[o + 1] + rz * px.e2[o + 2];
+            let len = (ddx * ddx + ddy * ddy).sqrt();
+            if len < 1e-15 { break; }
+            let dv = ddy / px.y2[t];
+            let du = (ddx - dv * px.x2[t]) / px.l1[t];
+            let ww = [1.0 - u - v, u, v];
+            let dw = [-du - dv, du, dv];
+            let mut tc = 1.0; let mut j: i32 = -1;
+            for k in 0..3 {
+                if dw[k] < 0.0 {
+                    let tk = -ww[k] / dw[k];
+                    if tk < tc { tc = tk; j = k as i32; }
+                }
+            }
+            if tc < 0.0 { tc = 0.0; }
+            if j < 0 {
+                u += du; v += dv;
+                break;
+            }
+            u += du * tc; v += dv * tc;
+            let remain = 1.0 - tc;
+            rx *= remain; ry *= remain; rz *= remain;
+            let ju = j as usize;
+            let k = (ju + 1) % 3;
+            let nb = px.nb_tri[o + k];
+            if nb < 0 { return (-1, 0.0, 0.0); }
+            if px.edge_cos[o + k] <= 0.3 {
+                let eps = 1e-6;
+                if ju == 0 { u -= eps / 2.0; v -= eps / 2.0; } else if ju == 1 { u += eps; } else { v += eps; }
+                break;
+            }
+            let wk = if k == 0 { 1.0 - u - v } else if k == 1 { u } else { v };
+            let k1 = (k + 1) % 3;
+            let wk1 = if k1 == 0 { 1.0 - u - v } else if k1 == 1 { u } else { v };
+            let sum = wk + wk1;
+            let s = if sum > 0.0 { wk1 / sum } else { 0.5 };
+            let va = px.tri[o + k] as usize; let vb = px.tri[o + k1] as usize;
+            let pos = &px.pos;
+            let mut ex = pos[vb * 3] - pos[va * 3]; let mut ey = pos[vb * 3 + 1] - pos[va * 3 + 1]; let mut ez = pos[vb * 3 + 2] - pos[va * 3 + 2];
+            let el = (ex * ex + ey * ey + ez * ez).sqrt(); ex /= el; ey /= el; ez /= el;
+            let mut mx = px.n[o + 1] * ez - px.n[o + 2] * ey; let mut my = px.n[o + 2] * ex - px.n[o] * ez; let mut mz = px.n[o] * ey - px.n[o + 1] * ex;
+            let vj = px.tri[o + ju] as usize * 3;
+            if (pos[vj] - pos[va * 3]) * mx + (pos[vj + 1] - pos[va * 3 + 1]) * my + (pos[vj + 2] - pos[va * 3 + 2]) * mz > 0.0 { mx = -mx; my = -my; mz = -mz; }
+            let nbu = nb as usize;
+            let no = nbu * 3; let ke = px.nb_edge[o + k] as usize;
+            let ke1 = (ke + 1) % 3; let kopp = (ke + 2) % 3;
+            let (wke, wke1) = if px.tri[no + ke] as usize == vb { (s, 1.0 - s) } else { (1.0 - s, s) };
+            let eps = 1e-9;
+            let mut wn = [0.0f64; 3];
+            wn[ke] = wke * (1.0 - eps); wn[ke1] = wke1 * (1.0 - eps); wn[kopp] = eps;
+            let mut qx = px.n[no + 1] * ez - px.n[no + 2] * ey; let mut qy = px.n[no + 2] * ex - px.n[no] * ez; let mut qz = px.n[no] * ey - px.n[no + 1] * ex;
+            let vopp = px.tri[no + kopp] as usize * 3;
+            if (pos[vopp] - pos[va * 3]) * qx + (pos[vopp + 1] - pos[va * 3 + 1]) * qy + (pos[vopp + 2] - pos[va * 3 + 2]) * qz < 0.0 { qx = -qx; qy = -qy; qz = -qz; }
+            let r_e = rx * ex + ry * ey + rz * ez; let r_m = rx * mx + ry * my + rz * mz;
+            rx = r_e * ex + r_m * qx; ry = r_e * ey + r_m * qy; rz = r_e * ez + r_m * qz;
+            t = nbu; u = wn[1]; v = wn[2];
+        }
+        if u < 0.0 { u = 0.0; }
+        if v < 0.0 { v = 0.0; }
+        if u + v > 1.0 { let sc = 1.0 / (u + v); u *= sc; v *= sc; }
+        (t as i32, u, v)
+    }
+
     fn land(&mut self, a: usize, t: i32, u: f64, v: f64) {
         let vol = self.arc_vol[a];
         let keep = vol * self.p.land_keep;
@@ -979,23 +1054,42 @@ impl Sim {
         self.stats.landed += 1.0;
         if self.listen & L_ARC_END != 0 { hooks::arc_end(self.handle, a as i32, i); }
         let n = self.p.splash_beads;
-        let mut k = 0.0;
-        while k < n && rest > self.p.vol_min * 2.0 {
-            let ki = k as i32;
-            let share = if k == n - 1.0 { rest } else { rest * self.lerp_rand(0.2, 0.6, 0x5a1, a as i32, ki * 3) };
-            let mut bu = u + self.lerp_rand(-0.15, 0.15, 0x5a1, a as i32, ki * 3 + 1);
-            let mut bv = v + self.lerp_rand(-0.15, 0.15, 0x5a1, a as i32, ki * 3 + 2);
-            if bu < 0.0 { bu = 0.0; }
-            if bv < 0.0 { bv = 0.0; }
-            if bu + bv > 1.0 { let sc = 1.0 / (bu + bv); bu *= sc; bv *= sc; }
-            let b = self.spawn(t, bu, bv, share, self.arc_rank[a], PINNED);
-            if b < 0 { break; }
-            if i >= 0 { self.parent[b as usize] = i; }
-            rest -= share;
-            k += 1.0;
+        if n > 0.0 && rest > self.p.vol_min * 2.0 {
+            let no = t as usize * 3;
+            let nx = self.px.n[no]; let ny = self.px.n[no + 1]; let nz = self.px.n[no + 2];
+            let (rx, ry, rz) = if ny.abs() > 0.9 { (1.0, 0.0, 0.0) } else { (0.0, 1.0, 0.0) };
+            let mut t1x = ry * nz - rz * ny; let mut t1y = rz * nx - rx * nz; let mut t1z = rx * ny - ry * nx;
+            let t1l = or((t1x * t1x + t1y * t1y + t1z * t1z).sqrt(), 1.0);
+            t1x /= t1l; t1y /= t1l; t1z /= t1l;
+            let t2x = ny * t1z - nz * t1y; let t2y = nz * t1x - nx * t1z; let t2z = nx * t1y - ny * t1x;
+            let r_imp = self.radius_of(vol);
+            let two_pi = 2.0 * std::f64::consts::PI;
+            let mut k = 0.0;
+            while k < n && rest > self.p.vol_min * 2.0 {
+                let ki = k as i32;
+                let share = if k == n - 1.0 { rest } else { rest * self.lerp_rand(0.2, 0.6, 0x5a1, a as i32, ki * 3) };
+                let ang = self.lerp_rand(0.0, two_pi, 0x5a1, a as i32, ki * 3 + 1);
+                let dist = r_imp * self.lerp_rand(1.8, 4.5, 0x5a1, a as i32, ki * 3 + 2);
+                let ca = d_cos(ang); let sa = d_sin(ang);
+                let dx = dist * (ca * t1x + sa * t2x);
+                let dy = dist * (ca * t1y + sa * t2y);
+                let dz = dist * (ca * t1z + sa * t2z);
+                let (dt, du, dv) = self.walk_splash(t as usize, u, v, dx, dy, dz);
+                if dt < 0 {
+                    self.ledger.exited += share;
+                    rest -= share;
+                    k += 1.0;
+                    continue;
+                }
+                let b = self.spawn(dt, du, dv, share, self.arc_rank[a], PINNED);
+                if b < 0 { break; }
+                if i >= 0 { self.parent[b as usize] = i; }
+                rest -= share;
+                k += 1.0;
+            }
         }
         self.birth_from = -1;
-        if rest > 0.0 { self.ledger.evaporated += rest; }
+        if rest > 0.0 { self.ledger.impact_remainder += rest; }
         self.free_arc(a);
     }
 
@@ -1211,7 +1305,7 @@ impl Sim {
         let vmin = self.p.vol_min;
         for i in 0..self.used {
             if self.state[i] == DEAD { continue; }
-            if self.vol[i] < vmin { self.ledger.evaporated += self.vol[i]; self.vol[i] = 0.0; self.kill(i, DIE_EVAPORATED, -1); }
+            if self.vol[i] < vmin { self.ledger.culled += self.vol[i]; self.vol[i] = 0.0; self.kill(i, DIE_EVAPORATED, -1); }
         }
     }
 

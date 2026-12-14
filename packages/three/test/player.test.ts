@@ -48,7 +48,7 @@ describe('DropSweatPlayer', () => {
     let pops = 0, seamsChecked = 0, maxJump = 0, maxJumpSeam = 0, maxRadJump = 0, impacts = 0;
     for (let k = 1; k <= 3 * L + 1; k++) {
       p.update(1 / 120);
-      impacts += p.impacts.length;
+      if (k <= 3 * L) impacts += p.impacts.length;
       const n = p.stats.instances, cur = new Map<string, [number, number, number, number]>();
       for (let i = 0; i < n; i++) {
         const o = i * 4, pr = p.field.posRadius;

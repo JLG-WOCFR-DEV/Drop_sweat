@@ -34,7 +34,20 @@ export interface SimListener {
   onDeposit?(x: number, y: number, z: number, r: number, tick: number, drop: number): void;
 }
 
-export interface VolumeLedger { emitted: number; deposited: number; evaporated: number; exited: number; }
+export interface VolumeLedger {
+  /** volume total entré (sites + croissance + pluie) */
+  emitted: number;
+  /** dépôt net en film de surface (pertes de film moins perles ré-émises) */
+  deposited: number;
+  /** évaporation physique (phase grow) */
+  evaporated: number;
+  /** volume sorti du support (arcs hors délai + éclaboussures sorties par bord libre) */
+  exited: number;
+  /** suppressions numériques sous volMin (phase cleanup) */
+  culled: number;
+  /** restes d'impact non placés (splashBeads = 0 avec landKeep < 1, reliquat < 2·volMin, saturation capacité) */
+  impactRemainder: number;
+}
 
 /**
  * Solveur de gouttes contraintes à la surface (PLAN §4.3–§4.5). Déterministe : pas de temps fixe,
@@ -105,8 +118,8 @@ export class DropSim {
   rainAccum = 0;
 
   readonly wet: WetGrid;
-  readonly ledger: VolumeLedger = { emitted: 0, deposited: 0, evaporated: 0, exited: 0 };
-  readonly stats = { emitted: 0, merged: 0, detached: 0, landed: 0, beads: 0, edgeEscapes: 0, shellJumps: 0, maxCrossings: 0 };
+  readonly ledger: VolumeLedger = { emitted: 0, deposited: 0, evaporated: 0, exited: 0, culled: 0, impactRemainder: 0 };
+  readonly stats = { emitted: 0, merged: 0, detached: 0, landed: 0, beads: 0, edgeEscapes: 0, shellJumps: 0, maxCrossings: 0, rejectedRain: 0 };
   listener: SimListener | null = null;
 
   // ---- constantes dérivées
@@ -156,7 +169,6 @@ export class DropSim {
     this.cosEdge = dCos((this.p.edgeAngle * Math.PI) / 180);
     this.setGravity(this.p.gravity[0], this.p.gravity[1], this.p.gravity[2]);
     this.wet.dryTime = this.p.dryTime;
-    void dSin;
   }
 
   /** Gravité courante (repère objet, repos) ; c'est aussi celle des arcs. */
@@ -390,12 +402,11 @@ export class DropSim {
       this.site[i] = s; this.siteDrop[s] = i;
       this.ledger.emitted += v0; this.stats.emitted++;
     }
-    // pluie : débit physique
+    // pluie : débit physique (6.2a : E[V] = (π/3)·(a³ + a²b + ab² + b³) pour r uniforme sur [a, b])
     const ra = this.rainAlias;
     if (ra && p.rainRate > 0) {
       const rMin = p.rainRadiusMin * 1e-3, rMax = p.rainRadiusMax * 1e-3;
-      const rm = (rMin + rMax) / 2;
-      const meanVol = (4 / 3) * Math.PI * rm * rm * rm;
+      const meanVol = (Math.PI / 3) * (rMin * rMin * rMin + rMin * rMin * rMax + rMin * rMax * rMax + rMax * rMax * rMax);
       // ra.total = aire projetée exposée (m²)
       this.rainAccum += ((p.rainRate / 3.6e6) * ra.total * DT) / meanVol;
       while (this.rainAccum >= 1) {
@@ -408,7 +419,7 @@ export class DropSim {
         const vol = (4 / 3) * Math.PI * rr * rr * rr;
         const rank = this.rngEmit.float();
         const i = this.spawn(t, a, b, vol, rank);
-        if (i < 0) break;
+        if (i < 0) { this.stats.rejectedRain++; break; }
         this.ledger.emitted += vol; this.stats.emitted++;
       }
     }
@@ -718,21 +729,24 @@ export class DropSim {
     const vo = i * 3;
     const fv = this.vol[i] * fraction;
     if (ai < 0) return;
+    // 6.2c : si le reliquat est trop faible (< 2·volMin), le transférer intégralement dans l'arc avant onArcStart
+    const fullDetach = fraction >= 1 || this.vol[i] - fv < this.p.volMin * 2;
+    const arcV = fullDetach ? this.vol[i] : fv;
     const o = ai * 3;
     const h = a * 0.6;
     // départ légèrement hors de la surface (côté de la normale), sans toucher le triangle d'origine au premier pas
     this.arcP0[o] = P[0] + px.n[t * 3] * h; this.arcP0[o + 1] = P[1] + px.n[t * 3 + 1] * h; this.arcP0[o + 2] = P[2] + px.n[t * 3 + 2] * h;
     this.arcV0[o] = this.vel[vo]; this.arcV0[o + 1] = this.vel[vo + 1]; this.arcV0[o + 2] = this.vel[vo + 2];
     this.arcPrev[o] = this.arcP0[o]; this.arcPrev[o + 1] = this.arcP0[o + 1]; this.arcPrev[o + 2] = this.arcP0[o + 2];
-    this.arcVol[ai] = fv; this.arcRank[ai] = this.rank[i]; this.arcTick0[ai] = this.tick; this.arcTri[ai] = t;
+    this.arcVol[ai] = arcV; this.arcRank[ai] = this.rank[i]; this.arcTick0[ai] = this.tick; this.arcTri[ai] = t;
     this.arcId[ai] = this.nextId++;
     this.stats.detached++;
     this.listener?.onArcStart?.(ai, i);
-    if (fraction >= 1 || this.vol[i] - fv < this.p.volMin * 2) {
+    if (fullDetach) {
       this.vol[i] = 0;
       this.kill(i, DIE_DETACHED);
     } else {
-      this.vol[i] -= fv;
+      this.vol[i] -= arcV;
       this.rad[i] = this.radiusOf(this.vol[i]);
       this.state[i] = HANGING;
       this.vel[vo] = this.vel[vo + 1] = this.vel[vo + 2] = 0;
@@ -782,6 +796,80 @@ export class DropSim {
     }
   }
 
+  /**
+   * Marche géométrique pure d'une perle d'éclaboussure en mètres sur la surface contiguë (6.2b) :
+   * traverse les triangles contigus, sans détachement secondaire ni saut de coque ; sort par un bord libre
+   * (`tri = -1`, volume compté en `exited`) et s'arrête sur un pli marqué (`edgeCos <= 0.3`).
+   */
+  private walkSplash(t0: number, u0: number, v0: number, dx: number, dy: number, dz: number): { tri: number; u: number; v: number } {
+    const px = this.px;
+    let t = t0, u = u0, v = v0;
+    let rx = dx, ry = dy, rz = dz;
+    const W = this.wA, dW = this.wD;
+    for (let crossings = 0; crossings < 64; crossings++) {
+      const o = t * 3;
+      const ddx = rx * px.e1[o] + ry * px.e1[o + 1] + rz * px.e1[o + 2];
+      const ddy = rx * px.e2[o] + ry * px.e2[o + 1] + rz * px.e2[o + 2];
+      const len = Math.sqrt(ddx * ddx + ddy * ddy);
+      if (len < 1e-15) break;
+      const dv = ddy / px.y2[t];
+      const du = (ddx - dv * px.x2[t]) / px.l1[t];
+      W[0] = 1 - u - v; W[1] = u; W[2] = v;
+      dW[0] = -du - dv; dW[1] = du; dW[2] = dv;
+      let tc = 1, j = -1;
+      for (let k = 0; k < 3; k++) {
+        if (dW[k] < 0) {
+          const tk = -W[k] / dW[k];
+          if (tk < tc) { tc = tk; j = k; }
+        }
+      }
+      if (tc < 0) tc = 0;
+      if (j < 0) {
+        u += du; v += dv;
+        break;
+      }
+      u += du * tc; v += dv * tc;
+      const remain = 1 - tc;
+      rx *= remain; ry *= remain; rz *= remain;
+      const k = (j + 1) % 3;
+      const nb = px.nbTri[o + k];
+      if (nb < 0) return { tri: -1, u: 0, v: 0 }; // bord libre : la perle quitte le support (exited)
+      if (px.edgeCos[o + k] <= 0.3) {
+        // pli marqué (≥ ~72,5°, ex. corniche 90° ou tranche de feuille) : reste sur la face d'impact
+        const eps = 1e-6;
+        if (j === 0) { u -= eps / 2; v -= eps / 2; } else if (j === 1) u += eps; else v += eps;
+        break;
+      }
+      const Wk = k === 0 ? 1 - u - v : k === 1 ? u : v;
+      const k1 = (k + 1) % 3;
+      const Wk1 = k1 === 0 ? 1 - u - v : k1 === 1 ? u : v;
+      const sum = Wk + Wk1;
+      const s = sum > 0 ? Wk1 / sum : 0.5;
+      const va = px.tri[o + k], vb = px.tri[o + k1];
+      let Ex = px.pos[vb * 3] - px.pos[va * 3], Ey = px.pos[vb * 3 + 1] - px.pos[va * 3 + 1], Ez = px.pos[vb * 3 + 2] - px.pos[va * 3 + 2];
+      const El = Math.sqrt(Ex * Ex + Ey * Ey + Ez * Ez); Ex /= El; Ey /= El; Ez /= El;
+      let mx = px.n[o + 1] * Ez - px.n[o + 2] * Ey, my = px.n[o + 2] * Ex - px.n[o] * Ez, mz = px.n[o] * Ey - px.n[o + 1] * Ex;
+      const vj = px.tri[o + j] * 3;
+      if ((px.pos[vj] - px.pos[va * 3]) * mx + (px.pos[vj + 1] - px.pos[va * 3 + 1]) * my + (px.pos[vj + 2] - px.pos[va * 3 + 2]) * mz > 0) { mx = -mx; my = -my; mz = -mz; }
+      const no = nb * 3, ke = px.nbEdge[o + k];
+      const ke1 = (ke + 1) % 3, kopp = (ke + 2) % 3;
+      let wke: number, wke1: number;
+      if (px.tri[no + ke] === vb) { wke = s; wke1 = 1 - s; } else { wke = 1 - s; wke1 = s; }
+      const eps = 1e-9;
+      const Wn = [0, 0, 0];
+      Wn[ke] = wke * (1 - eps); Wn[ke1] = wke1 * (1 - eps); Wn[kopp] = eps;
+      let qx = px.n[no + 1] * Ez - px.n[no + 2] * Ey, qy = px.n[no + 2] * Ex - px.n[no] * Ez, qz = px.n[no] * Ey - px.n[no + 1] * Ex;
+      const vopp = px.tri[no + kopp] * 3;
+      if ((px.pos[vopp] - px.pos[va * 3]) * qx + (px.pos[vopp + 1] - px.pos[va * 3 + 1]) * qy + (px.pos[vopp + 2] - px.pos[va * 3 + 2]) * qz < 0) { qx = -qx; qy = -qy; qz = -qz; }
+      const rE = rx * Ex + ry * Ey + rz * Ez, rM = rx * mx + ry * my + rz * mz;
+      rx = rE * Ex + rM * qx; ry = rE * Ey + rM * qy; rz = rE * Ez + rM * qz;
+      t = nb; u = Wn[1]; v = Wn[2];
+    }
+    if (u < 0) u = 0; if (v < 0) v = 0;
+    if (u + v > 1) { const sc = 1 / (u + v); u *= sc; v *= sc; }
+    return { tri: t, u, v };
+  }
+
   private land(a: number, t: number, u: number, v: number, _frac: number): void {
     const p = this.p;
     const vol = this.arcVol[a];
@@ -800,19 +888,40 @@ export class DropSim {
     }
     this.stats.landed++;
     this.listener?.onArcEnd?.(a, i);
-    // éclaboussures : perles autour de l'impact, dans le même triangle
+    // éclaboussures en unités physiques (6.2b) : repère tangent canonique ne dépendant que de la normale, marche en mètres
     const n = p.splashBeads;
-    for (let k = 0; k < n && rest > p.volMin * 2; k++) {
-      const share = k === n - 1 ? rest : rest * this.lerpRand(0.2, 0.6, 0x5a1, a, k * 3);
-      let bu = u + this.lerpRand(-0.15, 0.15, 0x5a1, a, k * 3 + 1), bv = v + this.lerpRand(-0.15, 0.15, 0x5a1, a, k * 3 + 2);
-      if (bu < 0) bu = 0; if (bv < 0) bv = 0; if (bu + bv > 1) { const sc = 1 / (bu + bv); bu *= sc; bv *= sc; }
-      const b = this.spawn(t, bu, bv, share, this.arcRank[a], PINNED);
-      if (b < 0) break;
-      if (i >= 0) this.parent[b] = i;
-      rest -= share;
+    if (n > 0 && rest > p.volMin * 2) {
+      const no = t * 3;
+      const nx = this.px.n[no], ny = this.px.n[no + 1], nz = this.px.n[no + 2];
+      let rx = 0, ry = 1, rz = 0;
+      if (Math.abs(ny) > 0.9) { rx = 1; ry = 0; rz = 0; }
+      let t1x = ry * nz - rz * ny, t1y = rz * nx - rx * nz, t1z = rx * ny - ry * nx;
+      const t1l = Math.sqrt(t1x * t1x + t1y * t1y + t1z * t1z) || 1;
+      t1x /= t1l; t1y /= t1l; t1z /= t1l;
+      const t2x = ny * t1z - nz * t1y, t2y = nz * t1x - nx * t1z, t2z = nx * t1y - ny * t1x;
+      const rImp = this.radiusOf(vol);
+      for (let k = 0; k < n && rest > p.volMin * 2; k++) {
+        const share = k === n - 1 ? rest : rest * this.lerpRand(0.2, 0.6, 0x5a1, a, k * 3);
+        const ang = this.lerpRand(0, 2 * Math.PI, 0x5a1, a, k * 3 + 1);
+        const dist = rImp * this.lerpRand(1.8, 4.5, 0x5a1, a, k * 3 + 2);
+        const ca = dCos(ang), sa = dSin(ang);
+        const dx = dist * (ca * t1x + sa * t2x);
+        const dy = dist * (ca * t1y + sa * t2y);
+        const dz = dist * (ca * t1z + sa * t2z);
+        const dst = this.walkSplash(t, u, v, dx, dy, dz);
+        if (dst.tri < 0) {
+          this.ledger.exited += share;
+          rest -= share;
+          continue;
+        }
+        const b = this.spawn(dst.tri, dst.u, dst.v, share, this.arcRank[a], PINNED);
+        if (b < 0) break;
+        if (i >= 0) this.parent[b] = i;
+        rest -= share;
+      }
     }
     this.birthFrom = -1;
-    if (rest > 0) this.ledger.evaporated += rest;
+    if (rest > 0) this.ledger.impactRemainder += rest;
     this.freeArc(a);
   }
 
@@ -1065,7 +1174,7 @@ export class DropSim {
     const vmin = this.p.volMin;
     for (let i = 0; i < this.used; i++) {
       if (this.state[i] === DEAD) continue;
-      if (this.vol[i] < vmin) { this.ledger.evaporated += this.vol[i]; this.vol[i] = 0; this.kill(i, DIE_EVAPORATED); }
+      if (this.vol[i] < vmin) { this.ledger.culled += this.vol[i]; this.vol[i] = 0; this.kill(i, DIE_EVAPORATED); }
     }
   }
 

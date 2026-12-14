@@ -17,6 +17,7 @@
     "shots": "node tools/shots/shots.mjs",
     "shots:paint": "node tools/shots/paint-check.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "validate:physics": "node --experimental-strip-types --no-warnings tools/validate-physics.ts",
     "golden": "node --experimental-strip-types --no-warnings tools/golden/update.ts",
     "bake": "node --experimental-strip-types --no-warnings tools/bake/loop.ts",
     "example": "pnpm --filter example-minimal dev",

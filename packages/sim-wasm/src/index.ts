@@ -236,12 +236,12 @@ export class WasmDropSim {
   get wetSize(): number { return this.w.ds_get(this.ptr, 9); }
 
   get stats() {
-    const c = new Float64Array(this.w.memory.buffer, this.w.ds_counters(this.ptr), 12);
-    return { emitted: c[0], merged: c[1], detached: c[2], landed: c[3], beads: c[4], edgeEscapes: c[5], shellJumps: c[6], maxCrossings: c[7] };
+    const c = new Float64Array(this.w.memory.buffer, this.w.ds_counters(this.ptr), 15);
+    return { emitted: c[0], merged: c[1], detached: c[2], landed: c[3], beads: c[4], edgeEscapes: c[5], shellJumps: c[6], maxCrossings: c[7], rejectedRain: c[14] };
   }
   get ledger() {
-    const c = new Float64Array(this.w.memory.buffer, this.w.ds_counters(this.ptr), 12);
-    return { emitted: c[8], deposited: c[9], evaporated: c[10], exited: c[11] };
+    const c = new Float64Array(this.w.memory.buffer, this.w.ds_counters(this.ptr), 15);
+    return { emitted: c[8], deposited: c[9], evaporated: c[10], exited: c[11], culled: c[12], impactRemainder: c[13] };
   }
 
   get listener(): SimListener | null { return this._listener; }
