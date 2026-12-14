@@ -1,8 +1,11 @@
-// Jalon 5.6 : givre côté Unreal (PLAN §13.4). Seuils de gel identiques à frostSeed de @drop-sweat/core (valeurs de
-// référence calculées par la référence TypeScript sur les maillages de packages/core/test/meshes.ts), maintien des
-// gouttes gelées comme FrostHold de @drop-sweat/three.
+// Jalons 5.6 et 6.1 : givre côté Unreal (PLAN §13.4, §14.3). Seuils de gel identiques à frostSeed de @drop-sweat/core,
+// base partagée entre orientations (6.1c), maintien des gouttes gelées avec identité stable au raccord, attachement
+// barycentrique au skinning et dégel progressif 0,3 s (6.1b).
+#include "DropSweatAsset.h"
+#include "DropSweatComponent.h"
 #include "DropSweatEvaluator.h"
 #include "DropSweatFrost.h"
+#include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -39,6 +42,23 @@ namespace
 			if (Y != Hs - 1) I.Append({ B, C, D });
 		}
 	}
+
+	/** Surface déformable synthétique pour tester le suivi barycentrique des gouttes gelées (6.1b.2). */
+	class FShiftingTestSurface : public IDropSweatSurface
+	{
+	public:
+		FVector3d Shift = FVector3d::ZeroVector;
+		virtual void Position(uint32 Tri, double U, double V, double Out[3]) const override
+		{
+			Out[0] = Shift.X + U * 0.1;
+			Out[1] = Shift.Y + V * 0.1;
+			Out[2] = Shift.Z;
+		}
+		virtual void Normal(uint32 Tri, double U, double V, double Out[3]) const override
+		{
+			Out[0] = 0.0; Out[1] = 0.0; Out[2] = 1.0;
+		}
+	};
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatFrostSeedTest, "DropSweat.Frost.SeedParity", TestFlags)
@@ -71,6 +91,17 @@ bool FDropSweatFrostSeedTest::RunTest(const FString& Parameters)
 		TestEqual(FString::Printf(TEXT("%s : sommet 60"), C.Name), double(S[60]), C.V60, 1e-6);
 		TestEqual(FString::Printf(TEXT("%s : dernier sommet"), C.Name), double(S.Last()), C.VLast, 1e-6);
 	}
+
+	// 6.1c : même FFrostBase partagée pour deux orientations opposées (+Z vs -Z)
+	{
+		TArray<FVector3f> P;
+		TArray<uint32> I;
+		Grid(0.2, 10, P, I);
+		const DropSweatFrost::FFrostBase Base = DropSweatFrost::ComputeBase(P, I);
+		const TArray<float> UpZ = DropSweatFrost::ComputeSeedsFromBase(Base, FVector3d(0, 0, 1));
+		const TArray<float> DownZ = DropSweatFrost::ComputeSeedsFromBase(Base, FVector3d(0, 0, -1));
+		TestTrue(TEXT("orientations opposées : centre face sol > face ciel + 0,15"), DownZ[60] - UpZ[60] > 0.15f);
+	}
 	return true;
 }
 
@@ -95,6 +126,8 @@ bool FDropSweatFrostHoldTest::RunTest(const FString& Parameters)
 			F.Kind[I] = I == FlyingIndex ? 1 : 0;
 			F.Time[I] = 0;
 			F.Source[I] = Ids[I];
+			F.AnchorTri[I] = -1;
+			F.AnchorUV[I] = FVector2f::ZeroVector;
 		}
 	};
 	auto Sources = [&F]() { TArray<int32> S(F.Source.GetData(), F.Num); S.Sort(); return S; };
@@ -114,7 +147,7 @@ bool FDropSweatFrostHoldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("gelée en fin"), F.Source[1], 1);
 	TestTrue(TEXT("déjà prise"), F.Misc[1].Y < -0.99f);
 
-	// la piste continue sous la glace, la copie ne bouge pas ; une goutte née à gauche après le front est cachée
+	// la piste continue sous la glace (éloignée de 1,0 > 4*0,1), la copie ne bouge pas ; la 3 née après le front est cachée
 	Put({ 1, 2, 3 }, { -3.f, 4.f, -2.f });
 	Hold.Apply(F, Dt);
 	TestEqual(TEXT("née après le front cachée"), Sources(), TArray<int32>({ 1, 2 }));
@@ -136,12 +169,104 @@ bool FDropSweatFrostHoldTest::RunTest(const FString& Parameters)
 	Hold.Apply(F, Dt);
 	TestEqual(TEXT("en vol cachée à 1"), Sources(), TArray<int32>({ 1, 2 }));
 
-	// dégel sous le seuil (hystérésis) : les gouttes du fichier réapparaissent dès cette image
+	// dégel sous le seuil (6.1b.3) : la 2 est restée sur place (reprise immédiate), la 1 s'est éloignée (fondu 0,3 s)
 	Hold.Frost = 0.2f;
 	Put({ 1, 2, 3 }, { -3.f, 4.f, -2.f });
 	Hold.Apply(F, Dt);
 	TestEqual(TEXT("plus de gelée"), Hold.FrozenCount(), 0);
-	TestEqual(TEXT("toutes visibles"), F.Num, 3);
+	TestEqual(TEXT("une copie en dégel"), Hold.ThawingCount(), 1);
+	TestEqual(TEXT("3 vivantes + 1 copie fondante"), F.Num, 4);
+
+	// à mi-dégel : fondu entrant de la piste 1 et fondu sortant de la copie 1
+	Put({ 1, 2, 3 }, { -3.f, 4.f, -2.f });
+	Hold.Apply(F, FDropSweatFrostHold::ThawSeconds * 0.5);
+	TestEqual(TEXT("toujours 1 en dégel"), Hold.ThawingCount(), 1);
+	TestEqual(TEXT("piste 1 à mi-fondu"), double(F.Misc[0].X), 0.5, 0.05);
+	TestEqual(TEXT("copie 1 à mi-fondu"), double(F.Misc[3].X), 0.5, 0.05);
+
+	// fin du dégel : plus aucun doublon
+	Put({ 1, 2, 3 }, { -3.f, 4.f, -2.f });
+	Hold.Apply(F, FDropSweatFrostHold::ThawSeconds);
+	TestEqual(TEXT("dégel achevé"), Hold.ActiveCount(), 0);
+	TestEqual(TEXT("exactement 3 pistes"), F.Num, 3);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatFrostSkinnedAndWrapTest, "DropSweat.Frost.SkinnedAndWrap", TestFlags)
+bool FDropSweatFrostSkinnedAndWrapTest::RunTest(const FString& Parameters)
+{
+	// 6.1b.2 : suivi barycentrique sur surface déformable (0 cm de retard) + seuil lu au point d'appui
+	{
+		FShiftingTestSurface Surf;
+		FDropSweatSpace Space;
+		Space.Scale = 100.0; // m -> cm
+		const TArray<uint32> Idx = { 0, 1, 2 };
+		const TArray<float> VSeeds = { 0.2f, 0.2f, 0.2f };
+		FDropSweatFrostHold::FApplyContext Ctx;
+		Ctx.Surface = &Surf;
+		Ctx.Space = Space;
+		Ctx.Indices = Idx;
+		Ctx.VertexSeeds = VSeeds;
+
+		FDropSweatFrostHold Hold;
+		Hold.SetSeeds({ FVector3f(0, 0, 0) }, { 0.99f }); // secours volontairement haut pour vérifier l'usage de VertexSeeds
+		FDropSweatFrame F;
+		F.SetCapacity(8);
+		auto PutOne = [&]()
+		{
+			double P[3];
+			Surf.Position(0, 0.25, 0.5, P);
+			const FVector3d FP = Space.Point(P[0], P[1], P[2]);
+			F.Num = 1;
+			F.PosRadius[0] = FVector4f(float(FP.X), float(FP.Y), float(FP.Z), 0.1f);
+			F.NormalStretch[0] = FVector4f(0.f, 0.f, 1.f, 1.f);
+			F.DirPend[0] = FVector4f(1.f, 0.f, 0.f, 0.f);
+			F.Misc[0] = FVector4f(1.f, 0.f, 0.5f, 0.f);
+			F.Id[0] = 7; F.Kind[0] = 0; F.Time[0] = 0; F.Source[0] = 0;
+			F.AnchorTri[0] = 0; F.AnchorUV[0] = FVector2f(0.25f, 0.5f);
+		};
+		Hold.Frost = 0.5f;
+		PutOne();
+		Hold.Apply(F, 1.0 / 60.0, &Ctx);
+		TestEqual(TEXT("gelée via VertexSeeds"), Hold.FrozenCount(), 1);
+		TestEqual(TEXT("position repos X"), double(F.PosRadius[0].X), 2.5, 1e-4);
+
+		// La surface skinnée se déplace de (+0,3 m ; -0,2 m) = (+30 cm ; -20 cm)
+		Surf.Shift = FVector3d(0.3, -0.2, 0.0);
+		PutOne();
+		Hold.Apply(F, 1.0 / 60.0, &Ctx);
+		TestEqual(TEXT("toujours gelée"), Hold.FrozenCount(), 1);
+		TestEqual(TEXT("suit la peau X (0 cm retard)"), double(F.PosRadius[0].X), 32.5, 1e-4);
+		TestEqual(TEXT("suit la peau Y (0 cm retard)"), double(F.PosRadius[0].Y), -15.0, 1e-4);
+	}
+
+	// 6.1b.1 : stabilité de FDropSweatFrame::Source au franchissement du raccord de boucle
+	{
+		FDropSweatFile File;
+		File.Meta.TickRate = 120.0;
+		File.Meta.LoopTicks = 120; // boucle de 1 s
+		File.Positions = { FVector3f(0, 0, 0), FVector3f(0.1f, 0, 0), FVector3f(0, 0.1f, 0) };
+		File.Indices = { 0, 1, 2 };
+		FDropSweatTrack Tr;
+		Tr.Id = 42; Tr.T0 = 0; Tr.T1 = 180; Tr.KeyStart = 0; Tr.KeyCount = 2; Tr.Flags = 0;
+		File.Tracks.Add(Tr);
+		FDropSweatKey K0; K0.Tick = 0; K0.Tri = 0; K0.U = 20000; K0.V = 20000; K0.Radius = 1000; K0.Rank = 0; K0.State = 1;
+		FDropSweatKey K1 = K0; K1.Tick = 179; K1.U = 25000; K1.State = 2;
+		File.Keys.Append({ K0, K1 });
+
+		FDropSweatProxySurface Rest(File);
+		FDropSweatEvaluator Ev(File);
+		FDropSweatFrame F;
+		F.SetCapacity(8);
+		Ev.Evaluate(0.95, 1.0, Rest, F);
+		TestEqual(TEXT("1 copie avant raccord"), F.Num, 1);
+		const int32 KeyBefore = F.Source[0];
+		Ev.Evaluate(0.05, 1.0, Rest, F);
+		TestEqual(TEXT("2 copies après raccord"), F.Num, 2);
+		TestEqual(TEXT("même identité Source après raccord"), F.Source[1], KeyBefore);
+		TestNotEqual(TEXT("nouvelle copie a une autre Source"), F.Source[0], KeyBefore);
+		TestEqual(TEXT("AnchorTri renseigné"), F.AnchorTri[1], 0);
+	}
 	return true;
 }
 

@@ -11,6 +11,7 @@ import {
 const Q = new URLSearchParams(location.search);
 const forceWebGL = Q.get('webgl') === '1';
 const witnessMode = Q.get('witness') === '1';
+const coldFrost = Q.get('coldFrost') === '1';
 
 const hud = document.getElementById('hud')!;
 const canvas = document.getElementById('c') as HTMLCanvasElement;
@@ -117,6 +118,12 @@ for (const p of players) {
   p.player.setLightDirection(sun.position);
   p.player.intensity = 1;
 }
+let prepareFrostMs = 0;
+if (!coldFrost) {
+  const tp0 = performance.now();
+  await Promise.all(players.map((p) => p.player.prepareFrost()));
+  prepareFrostMs = +(performance.now() - tp0).toFixed(2);
+}
 
 const plantCenter = plantBox.getCenter(new THREE.Vector3());
 const ledgeCenter = ledgeBox.getCenter(new THREE.Vector3());
@@ -172,16 +179,18 @@ function snapshotState(tag: string) {
       intensity: p.player.intensity,
       frost: p.player.frost,
       frozenCount: p.player.frostHold.frozenCount,
+      thawingCount: p.player.frostHold.thawingCount,
       bindGapMm: +(p.player.bindGap * 1e3).toFixed(4),
       evalMs: +p.player.stats.evalMs.toFixed(3),
     }])),
   };
 }
 
-// Exposé pour le pilote Playwright du jalon 6.0
+// Exposé pour le pilote Playwright des jalons 6.0 / 6.1
 const w = window as unknown as Record<string, unknown>;
 w.__witness = {
   backend,
+  prepareFrostMs,
   meta: Object.fromEntries(players.map((p) => [p.name, {
     loopDuration: p.meta.loopDuration,
     maxConcurrent: p.meta.counts.maxConcurrent,

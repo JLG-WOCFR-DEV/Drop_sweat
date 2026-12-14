@@ -110,6 +110,15 @@ FVector3d FDropSweatSpace::Direction(double X, double Y, double Z) const
 	return FVector3d(Sign.X * In[Axis.X], Sign.Y * In[Axis.Y], Sign.Z * In[Axis.Z]);
 }
 
+FVector3d FDropSweatSpace::InverseDirection(const FVector3d& D) const
+{
+	double Out[3] = { 0.0, 0.0, 0.0 };
+	Out[Axis.X] = D.X * Sign.X;
+	Out[Axis.Y] = D.Y * Sign.Y;
+	Out[Axis.Z] = D.Z * Sign.Z;
+	return FVector3d(Out[0], Out[1], Out[2]);
+}
+
 // ---------------------------------------------------------------------------------------------- surface skinnée
 
 FDropSweatSkinnedSurface::FDropSweatSkinnedSurface(const FDropSweatProxySurface& InRest, const FDropSweatSpace& Space,
@@ -200,6 +209,8 @@ void FDropSweatFrame::SetCapacity(int32 Capacity)
 	Kind.SetNumZeroed(Capacity);
 	Time.SetNumZeroed(Capacity);
 	Source.SetNumZeroed(Capacity);
+	AnchorTri.Init(-1, Capacity);
+	AnchorUV.SetNumZeroed(Capacity);
 	Num = FMath::Min(Num, Capacity);
 }
 
@@ -264,6 +275,20 @@ FDropSweatEvaluator::FDropSweatEvaluator(const FDropSweatFile& InFile)
 	}
 }
 
+void FDropSweatEvaluator::ResetPlayback()
+{
+	WrapCount = 0;
+	PrevTt = 0.0;
+	bHasPrevTt = false;
+	LastDir.Init(std::numeric_limits<float>::quiet_NaN(), File.Tracks.Num() * Copies * 3);
+}
+
+int32 FDropSweatEvaluator::StableCopySlot(int32 C) const
+{
+	const int32 M = (WrapCount - C) % Copies;
+	return M < 0 ? M + Copies : M;
+}
+
 int32 FDropSweatEvaluator::Evaluate(double TauSeconds, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out,
 	const double* PrevTauSeconds, const FDropSweatSpace& Space)
 {
@@ -271,6 +296,14 @@ int32 FDropSweatEvaluator::Evaluate(double TauSeconds, double Intensity, const I
 	double Tt = SnapTick(JsMod(TauSeconds * Rate, L));
 	if (Tt < 0) Tt += L;
 	if (Tt >= L) Tt -= L;
+	if (bHasPrevTt)
+	{
+		const double D = Tt - PrevTt;
+		if (D < -L * 0.5) ++WrapCount;
+		else if (D > L * 0.5) --WrapCount;
+	}
+	PrevTt = Tt;
+	bHasPrevTt = true;
 	int32 N = 0;
 	N = EvalTracks(Tt, Intensity, Surface, Out, N, Space);
 	N = EvalArcs(Tt, Intensity, Surface, Out, N, Space);
@@ -364,6 +397,8 @@ int32 FDropSweatEvaluator::EvalTracks(double Tt, double Intensity, const IDropSw
 				FMemory::Memcpy(&Out.Kind[N], F.Kind.GetData(), Count * sizeof(uint8));
 				FMemory::Memcpy(&Out.Time[N], F.Time.GetData(), Count * sizeof(double));
 				FMemory::Memcpy(&Out.Source[N], F.Source.GetData(), Count * sizeof(int32));
+				FMemory::Memcpy(&Out.AnchorTri[N], F.AnchorTri.GetData(), Count * sizeof(int32));
+				FMemory::Memcpy(&Out.AnchorUV[N], F.AnchorUV.GetData(), Count * sizeof(FVector2f));
 				N += Count;
 			}
 			return N;
@@ -438,7 +473,12 @@ int32 FDropSweatEvaluator::EvalTrack(int32 J, double Tt, double Intensity, const
 			if (T.Flags & DropSweat::TrackFadeIn) Radius *= FMath::Min(1.0, (Tk - T0 + 1) / CutTicks);
 			const double Asym = State == Running ? FMath::Min(0.45, 0.24 * (Stretch - 1)) : 0;
 			if (Fade > 1) Fade = 1;
-			Write(Out, N++, Space, X, Y, Z, Radius, Nx, Ny, Nz, Stretch, Dx, Dy, Dz, Pend, Fade, 0, ShapeSeed(T.Id), Asym, T.Id, 0, Tk, J * Copies + C);
+			const bool bSameTri = A.Tri == B.Tri;
+			const int32 ATri = (bSameTri || F < 0.5) ? int32(A.Tri) : int32(B.Tri);
+			const float AU = float(bSameTri ? (U1 + (U2 - U1) * F) : (F < 0.5 ? U1 : U2));
+			const float AV = float(bSameTri ? (V1 + (V2 - V1) * F) : (F < 0.5 ? V1 : V2));
+			const int32 Source = J * Copies + StableCopySlot(C);
+			Write(Out, N++, Space, X, Y, Z, Radius, Nx, Ny, Nz, Stretch, Dx, Dy, Dz, Pend, Fade, 0, ShapeSeed(T.Id), Asym, T.Id, 0, Tk, Source, ATri, AU, AV);
 		}
 	}
 	return N;
@@ -468,7 +508,7 @@ int32 FDropSweatEvaluator::EvalArcs(double Tt, double Intensity, const IDropSwea
 			double Sp = Len3(Vx, Vy, Vz);
 			if (Sp == 0) Sp = 1;
 			Write(Out, N++, Space, X, Y, Z, A.Radius * 1e-6, Vx / Sp, Vy / Sp, Vz / Sp, 1 + FMath::Min(1.5, Sp * 0.4),
-				1, 0, 0, 0, 1, 1, ShapeSeed(A.Id), 0, A.Id, 1, Tk, (File.Tracks.Num() + J) * Copies + C);
+				1, 0, 0, 0, 1, 1, ShapeSeed(A.Id), 0, A.Id, 1, Tk, (File.Tracks.Num() + J) * Copies + StableCopySlot(C), -1, 0.f, 0.f);
 		}
 	}
 	return N;
@@ -501,9 +541,12 @@ void FDropSweatEvaluator::CollectImpacts(double Pt, double Span, const IDropSwea
 }
 
 void FDropSweatEvaluator::Write(FDropSweatFrame& Out, int32 I, const FDropSweatSpace& Space, double X, double Y, double Z, double R, double Nx, double Ny, double Nz,
-	double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time, int32 Source)
+	double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time, int32 Source,
+	int32 AnchorTri, float AnchorU, float AnchorV)
 {
 	Out.Source[I] = Source;
+	Out.AnchorTri[I] = AnchorTri;
+	Out.AnchorUV[I] = FVector2f(AnchorU, AnchorV);
 	if (Space.IsIdentity())
 	{
 		Out.PosRadius[I] = FVector4f(float(X), float(Y), float(Z), float(R));

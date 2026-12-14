@@ -17,11 +17,11 @@
  * ```
  */
 import { Vector3, Quaternion, Matrix4, AttachedBindMode, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
-import { DropSim, buildProxy, frostSeed, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy } from '@drop-sweat/core';
+import { DropSim, buildProxy, frostGeometryBase, frostSeedFromBase, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy, type FrostBase } from '@drop-sweat/core';
 import { WetMapRasterizer, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH } from '@drop-sweat/bake';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
-import { FrostHold, ProxyVertexGrid, objectUp, setFrostSeedAttribute } from './frost.ts';
+import { FrostHold, ProxyVertexGrid, objectUp, ensureUniqueFrostGeometry, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
 import { hostPxPerMm, nextLod, lodDefaults, type DropSweatLodOptions, type DropSweatPlayerOptions } from './DropSweatPlayer.ts';
 
 type Attr = BufferAttribute | InterleavedBufferAttribute;
@@ -82,6 +82,22 @@ export class PosedProxy {
     const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
     for (let k = 0; k < 3; k++) out[k] = w * (P[a + k] - R[a + k]) + u * (P[b + k] - R[b + k]) + v * (P[c + k] - R[c + k]);
   }
+  /** position déformée du point (t, u, v) (interface `FrostSurface`) */
+  position(t: number, u: number, v: number, out: Float64Array): void {
+    const P = this.pos, tri = this.px.tri, w = 1 - u - v;
+    const a = tri[t * 3] * 3, b = tri[t * 3 + 1] * 3, c = tri[t * 3 + 2] * 3;
+    out[0] = w * P[a] + u * P[b] + v * P[c];
+    out[1] = w * P[a + 1] + u * P[b + 1] + v * P[c + 1];
+    out[2] = w * P[a + 2] + u * P[b + 2] + v * P[c + 2];
+  }
+  /** normale déformée unitaire du point (t, u, v) (interface `FrostSurface`) */
+  normal(t: number, u: number, v: number, out: Float64Array): void {
+    const N = this.vn, tri = this.px.tri, w = 1 - u - v;
+    const a = tri[t * 3] * 3, b = tri[t * 3 + 1] * 3, c = tri[t * 3 + 2] * 3;
+    const x = w * N[a] + u * N[b] + v * N[c], y = w * N[a + 1] + u * N[b + 1] + v * N[c + 1], z = w * N[a + 2] + u * N[b + 2] + v * N[c + 2];
+    const l = Math.hypot(x, y, z) || 1;
+    out[0] = x / l; out[1] = y / l; out[2] = z / l;
+  }
 }
 
 /** normale unitaire interpolée au point (t, u, v) à partir des normales de sommet `N` */
@@ -98,7 +114,12 @@ const P_ = [0, 0, 0], A_ = [0, 0, 0], D_ = [0, 0, 0], Q_ = [0, 0, 0];
  * Gouttes absorbées en transition (`MergeBlend` de @drop-sweat/bake, mêmes lois que les clés du bake) : de leur point
  * de fusion vers la survivante, rayon décroissant jusqu'à zéro, normale interpolée entre les deux points.
  */
-function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number, intensity: number, posed: PosedProxy | null, N: ArrayLike<number>): number {
+export interface LiveAnchorBuffers {
+  tri: Int32Array;
+  uv: Float32Array;
+}
+
+function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number, intensity: number, posed: PosedProxy | null, N: ArrayLike<number>, anchors?: LiveAnchorBuffers): number {
   const px = sim.px, max = field.maxInstances;
   for (const g of blend.ghosts) {
     const f = Math.max(0, blend.progress(g));
@@ -117,6 +138,7 @@ function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number
     if (Math.hypot(dx, dy, dz) < 1e-9) { dx = 0; dy = -1; dz = 0; }
     const fade = Math.min(1, (intensity - g.rank) / 0.05);
     const str = g.str + (MERGE_GHOST_STRETCH - g.str) * f;
+    if (anchors) { anchors.tri[n] = -1; anchors.uv[n * 2] = 0; anchors.uv[n * 2 + 1] = 0; }
     field.ids[n] = g.id;
     field.set(n++, P_[0] + (Q_[0] - P_[0]) * f, P_[1] + (Q_[1] - P_[1]) * f, P_[2] + (Q_[2] - P_[2]) * f, r, nx, ny, nz, str, dx, dy, dz, g.pend, fade, 0, (hash32(g.id) & 0xffff) / 65535, g.run ? Math.min(0.45, 0.24 * (str - 1)) : 0);
   }
@@ -128,7 +150,7 @@ function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number
  * à `intensity`, puis gouttes absorbées en transition (`blend`, branché sur `onMerge` du solveur), puis arcs en vol.
  * Renvoie le nombre d'instances.
  */
-export function fillFromSim(sim: DropSim, field: DropField, intensity: number, posed: PosedProxy | null = null, blend: MergeBlend | null = null): number {
+export function fillFromSim(sim: DropSim, field: DropField, intensity: number, posed: PosedProxy | null = null, blend: MergeBlend | null = null, anchors?: LiveAnchorBuffers): number {
   const px = sim.px, N = posed ? posed.vn : sim.vertexNormal;
   blend?.update();
   let n = 0;
@@ -157,10 +179,11 @@ export function fillFromSim(sim: DropSim, field: DropField, intensity: number, p
     const running = sim.state[i] === RUNNING;
     const a = blend ? blend.displayRadius(i) : sim.radiusOf(sim.vol[i]);
     const seed = (hash32(sim.id[i]) & 0xffff) / 65535;
+    if (anchors) { anchors.tri[n] = t; anchors.uv[n * 2] = u; anchors.uv[n * 2 + 1] = v; }
     field.ids[n] = sim.id[i];
     field.set(n++, P_[0], P_[1], P_[2], a, nx, ny, nz, running ? 1 + Math.min(2.2, sp / 0.08) : 1, dx, dy, dz, sim.pend[i], fade, 0, seed, running ? Math.min(0.45, sp * 3) : 0);
   }
-  if (blend) n = fillGhosts(sim, blend, field, n, intensity, posed, N);
+  if (blend) n = fillGhosts(sim, blend, field, n, intensity, posed, N, anchors);
   for (let k = 0; k < sim.arcUsed && n < max; k++) {
     if (!sim.arcAlive[k]) continue;
     const rank = sim.arcRank[k];
@@ -172,6 +195,7 @@ export function fillFromSim(sim: DropSim, field: DropField, intensity: number, p
     const r = Math.cbrt((3 * sim.arcVol[k]) / (4 * Math.PI));
     // arc : suit le déplacement de son triangle de départ (comme l'ancre d'un arc du fichier)
     if (posed) { posed.offset(sim.arcTri[k], 1 / 3, 1 / 3, D_); A_[0] += D_[0]; A_[1] += D_[1]; A_[2] += D_[2]; }
+    if (anchors) { anchors.tri[n] = -1; anchors.uv[n * 2] = 0; anchors.uv[n * 2 + 1] = 0; }
     field.ids[n] = sim.arcId[k];
     field.set(n++, A_[0], A_[1], A_[2], r, vx / sp, vy / sp, vz / sp, 1 + Math.min(1.5, sp * 0.4), 1, 0, 0, 0, 1, 1, (hash32(sim.arcId[k]) & 0xffff) / 65535, 0);
   }
@@ -280,6 +304,14 @@ export class DropSweatLive {
   private lod = 0;
   private readonly opts: DropSweatLiveOptions;
   private readonly lodOpts: ReturnType<typeof lodDefaults>;
+  private frostBase: FrostBase | null = null;
+  private frostSeeds: Float32Array | null = null;
+  private frostGrid: ProxyVertexGrid | null = null;
+  private frostHostMap: Uint32Array | null = null;
+  private frostReady = false;
+  private frostPrepPromise: Promise<void> | null = null;
+  private readonly anchors: LiveAnchorBuffers;
+  private readonly seedAtAnchorFn: (tri: number, u: number, v: number) => number;
   private readonly ownsField: boolean;
   private readonly ownsWet: boolean;
   private readonly wetTexture: { needsUpdate: boolean; dispose(): void } | null = null;
@@ -334,12 +366,24 @@ export class DropSweatLive {
     this.ownsField = !opts.field;
     this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.min(this.sim.cap + this.sim.arcCap, 16384), quality: opts.quality ?? 'game', contactAngle: this.sim.p.contactAngle });
     if (this.ownsField) host.add(this.field);
+    this.anchors = { tri: new Int32Array(this.field.maxInstances), uv: new Float32Array(this.field.maxInstances * 2) };
 
-    // givre (PLAN §13.4) : seuil de gel par sommet, porté par l'hôte pour le matériau et lu par le maintien des gouttes
-    const grid = new ProxyVertexGrid(this.proxy);
-    const seeds = frostSeed(this.proxy, { up: opts.frostUp ?? objectUp(host) });
-    this.frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
-    if (!opts.wet && opts.wetness !== false && !host.geometry.getAttribute('dsFrost')) setFrostSeedAttribute(host.geometry, grid, seeds);
+    // givre (PLAN §13.4, §14.3) : attribut d'attente avant applyWetness ; géométrie isolée si partagée (6.1c)
+    if (!opts.wet && opts.wetness !== false) {
+      const uniqueGeo = ensureUniqueFrostGeometry(host, this);
+      if (!uniqueGeo.getAttribute('dsFrost')) setFrostSeedAttribute(uniqueGeo, null, null);
+    }
+    this.frostHold = new FrostHold((x, y, z) => {
+      if (!this.frostGrid || !this.frostSeeds) return 0.5;
+      const v = this.frostGrid.nearest(x, y, z);
+      return v >= 0 ? this.frostSeeds[v] : 0.5;
+    });
+    this.seedAtAnchorFn = (tri: number, u: number, v: number) => {
+      const seeds = this.frostSeeds;
+      if (!seeds || tri < 0 || tri >= this.proxy.nTris) return 0.5;
+      const t3 = tri * 3, w = 1 - u - v;
+      return w * seeds[this.proxy.tri[t3]] + u * seeds[this.proxy.tri[t3 + 1]] + v * seeds[this.proxy.tri[t3 + 2]];
+    };
 
     // humidité : carte rastérisée au fil des dépôts du solveur
     if (opts.wet) { this.wet = opts.wet; this.raster = null; this.ownsWet = false; }
@@ -358,6 +402,53 @@ export class DropSweatLive {
       this.wet = null; this.raster = null; this.ownsWet = false;
     }
     this.listen();
+  }
+
+  /**
+   * Prépare le givre (base géométrique + seuils par sommet + attribut `dsFrost`) avant son activation (6.1c).
+   */
+  prepareFrostSync(): void {
+    if (this.frostReady) return;
+    if (!this.frostBase) this.frostBase = frostGeometryBase(this.proxy);
+    if (!this.frostGrid) this.frostGrid = new ProxyVertexGrid(this.proxy);
+    const up = this.opts.frostUp ?? objectUp(this.host);
+    this.frostSeeds = frostSeedFromBase(this.frostBase, up, this.frostSeeds ?? undefined);
+    if (!this.opts.wet && this.opts.wetness !== false) {
+      const g = ensureUniqueFrostGeometry(this.host, this);
+      if (!this.frostHostMap || this.frostHostMap.length !== g.getAttribute('position').count) {
+        const pos = g.getAttribute('position');
+        const map = new Uint32Array(pos.count);
+        for (let i = 0; i < pos.count; i++) {
+          const v = this.frostGrid.nearest(pos.getX(i), pos.getY(i), pos.getZ(i));
+          map[i] = v >= 0 ? v : 0;
+        }
+        this.frostHostMap = map;
+      }
+      setFrostSeedAttributeFromIndex(g, this.frostHostMap, this.frostSeeds);
+    }
+    this.frostReady = true;
+  }
+
+  /** Variante asynchrone de `prepareFrostSync` (6.1c), découpée sur une micro-tâche / tâche pour le chargement. */
+  prepareFrost(): Promise<void> {
+    if (this.frostReady) return Promise.resolve();
+    if (this.frostPrepPromise) return this.frostPrepPromise;
+    this.frostPrepPromise = new Promise<void>((resolve) => {
+      const run = () => { this.prepareFrostSync(); this.frostPrepPromise = null; resolve(); };
+      if (typeof setTimeout === 'function') setTimeout(run, 0);
+      else run();
+    });
+    return this.frostPrepPromise;
+  }
+
+  /** Met à jour les seuils de givre pour une nouvelle orientation sans recalculer la géométrie de base (6.1c). */
+  refreshFrostOrientation(up?: [number, number, number]): void {
+    if (!this.frostReady) { this.prepareFrostSync(); return; }
+    const u = up ?? this.opts.frostUp ?? objectUp(this.host);
+    this.frostSeeds = frostSeedFromBase(this.frostBase!, u, this.frostSeeds ?? undefined);
+    if (!this.opts.wet && this.opts.wetness !== false && this.frostHostMap) {
+      setFrostSeedAttributeFromIndex(this.host.geometry, this.frostHostMap, this.frostSeeds);
+    }
   }
 
   /** écouteur du solveur courant : transition des fusions et dépôts d'humidité */
@@ -433,9 +524,15 @@ export class DropSweatLive {
     st.stepMs = t2 - t1;
 
     // gouttes
-    st.instances = fillFromSim(this.sim, this.field, intensity, this.posed, this.blend);
-    if (this.frostHold.frost > 0 || this.frostHold.frozenCount > 0) {
-      st.instances = this.frostHold.apply(this.field, st.instances, this.field.ids, dt);
+    st.instances = fillFromSim(this.sim, this.field, intensity, this.posed, this.blend, this.anchors);
+    if (this.frostHold.frost > 0 || this.frostHold.activeCount > 0) {
+      if (!this.frostReady) this.prepareFrostSync();
+      st.instances = this.frostHold.apply(this.field, st.instances, this.field.ids, dt, {
+        anchorTri: this.anchors.tri,
+        anchorUV: this.anchors.uv,
+        surface: this.posed as FrostSurface | null,
+        seedAtAnchor: this.seedAtAnchorFn,
+      });
       this.field.commit(st.instances);
     }
     st.alive = this.sim.alive; st.arcs = this.sim.arcCount;
@@ -546,6 +643,7 @@ export class DropSweatLive {
     this.acc = 0;
     this.rainJob = null;
     this.lastPos = null; this.vel.set(0, 0, 0); this.accel.set(0, 0, 0);
+    this.frostHold.reset();
     this.field.commit(0);
     this.stats.instances = 0;
   }

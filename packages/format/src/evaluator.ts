@@ -67,6 +67,11 @@ export interface InstanceBuffers {
   kind: Uint8Array;
   /** temps de piste de la copie affichée (ticks, fractionnaire) */
   time: Float64Array;
+  /** identité de lecture interne stable au raccord (6.1b) : unique par (piste/arc, copie), indépendante du rang */
+  source?: Int32Array;
+  /** point d'appui barycentrique courant sur le proxy (6.1b) : triangle (−1 en vol) et (u, v) */
+  anchorTri?: Int32Array;
+  anchorUV?: Float32Array;
 }
 
 export function createInstanceBuffers(capacity: number): InstanceBuffers {
@@ -74,6 +79,7 @@ export function createInstanceBuffers(capacity: number): InstanceBuffers {
     capacity, posRadius: new Float32Array(capacity * 4), normalStretch: new Float32Array(capacity * 4),
     dirPend: new Float32Array(capacity * 4), misc: new Float32Array(capacity * 4),
     id: new Uint32Array(capacity), kind: new Uint8Array(capacity), time: new Float64Array(capacity),
+    source: new Int32Array(capacity), anchorTri: new Int32Array(capacity).fill(-1), anchorUV: new Float32Array(capacity * 2),
   };
 }
 
@@ -116,6 +122,9 @@ export class TrackEvaluator {
   readonly copies: number;
   private cursor: Int32Array;
   private lastDir: Float32Array;
+  /** compteur de tours de boucle pour stabiliser l'identité des copies au raccord (6.1b) */
+  private wrapCount = 0;
+  private prevTt = NaN;
   private readonly p1 = new Float64Array(3);
   private readonly p2 = new Float64Array(3);
   private readonly n1 = new Float64Array(3);
@@ -135,6 +144,16 @@ export class TrackEvaluator {
     this.lastDir = new Float32Array(T.count * this.copies * 3).fill(NaN);
   }
 
+  /** Réinitialise l'historique de lecture (saut temporel explicite, redémarrage, changement d'asset). */
+  resetPlayback(): void {
+    this.prevTt = NaN;
+    this.wrapCount = 0;
+    this.lastDir.fill(NaN);
+  }
+
+  /** Borne supérieure des indices `out.source`. */
+  get sourceCount(): number { return (this.file.tracks.count + this.file.arcs.count) * this.copies; }
+
   /**
    * Instances visibles à l'instant de boucle `tauSeconds` (ramené dans [0, T)). Avec `prevTauSeconds`, les arcs
    * atterris dans `(prevTau, tau]` (modulo T, au plus un tour) sont ajoutés à `impacts`.
@@ -144,6 +163,12 @@ export class TrackEvaluator {
     const L = this.loopTicks, rate = this.tickRate;
     let tt = snapTick((tauSeconds * rate) % L); if (tt < 0) tt += L;
     if (tt >= L) tt -= L;
+    if (this.prevTt === this.prevTt) {
+      const d = tt - this.prevTt;
+      if (d < -L * 0.5) this.wrapCount++;
+      else if (d > L * 0.5) this.wrapCount--;
+    }
+    this.prevTt = tt;
     let n = 0;
     n = this.evalTracks(tt, intensity, sampler, out, n);
     n = this.evalArcs(tt, intensity, sampler, out, n);
@@ -154,6 +179,12 @@ export class TrackEvaluator {
       if (span > 0) this.collectImpacts(pt, span, sampler, impacts);
     }
     return n;
+  }
+
+  /** Emplacement de copie stable au raccord de boucle (0..copies-1). */
+  private stableCopySlot(c: number): number {
+    const m = (this.wrapCount - c) % this.copies;
+    return m < 0 ? m + this.copies : m;
   }
 
   /** Indice de la clé active (dernière clé de tick ≤ rel) ; curseur amorti, dichotomie après un saut. */
@@ -202,6 +233,7 @@ export class TrackEvaluator {
         const pend = (K.pend[k] + (K.pend[k2] - K.pend[k]) * f) / 255;
         const state = K.state[k];
         // direction : du point de la clé vers celui de la suivante, dans le plan tangent ; sinon la précédente
+        const source = j * this.copies + this.stableCopySlot(c);
         const ds = j * this.copies * 3 + c * 3;
         let dx = p2[0] - p1[0], dy = p2[1] - p1[1], dz = p2[2] - p1[2];
         const dn = dx * nx + dy * ny + dz * nz;
@@ -216,7 +248,11 @@ export class TrackEvaluator {
         if ((T.flags[j] & TRACK_FADE_IN) !== 0) radius *= Math.min(1, (tk - t0 + 1) / cutTicks);
         const asym = state === RUNNING ? Math.min(0.45, 0.24 * (stretch - 1)) : 0;
         if (fade > 1) fade = 1;
-        this.write(out, n++, x, y, z, radius, nx, ny, nz, stretch, dx, dy, dz, pend, fade, 0, shapeSeed(T.id[j]), asym, T.id[j], 0, tk);
+        const sameTri = K.tri[k] === K.tri[k2];
+        const aTri = sameTri || f < 0.5 ? K.tri[k] : K.tri[k2];
+        const aU = sameTri ? u1 + (u2 - u1) * f : (f < 0.5 ? u1 : u2);
+        const aV = sameTri ? v1 + (v2 - v1) * f : (f < 0.5 ? v1 : v2);
+        this.write(out, n++, x, y, z, radius, nx, ny, nz, stretch, dx, dy, dz, pend, fade, 0, shapeSeed(T.id[j]), asym, T.id[j], 0, tk, source, aTri, aU, aV);
       }
     }
     return n;
@@ -239,8 +275,9 @@ export class TrackEvaluator {
         const sv = s + 0.5 / rate;
         const vx = A.v0[o] + A.g[o] * sv, vy = A.v0[o + 1] + A.g[o + 1] * sv, vz = A.v0[o + 2] + A.g[o + 2] * sv;
         const sp = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
+        const source = (this.file.tracks.count + j) * this.copies + this.stableCopySlot(c);
         this.write(out, n++, x, y, z, A.radius[j] * 1e-6, vx / sp, vy / sp, vz / sp, 1 + Math.min(1.5, sp * 0.4),
-          1, 0, 0, 0, 1, 1, shapeSeed(A.id[j]), 0, A.id[j], 1, tk);
+          1, 0, 0, 0, 1, 1, shapeSeed(A.id[j]), 0, A.id[j], 1, tk, source, -1, 0, 0);
       }
     }
     return n;
@@ -269,12 +306,15 @@ export class TrackEvaluator {
 
   private write(out: InstanceBuffers, i: number, x: number, y: number, z: number, r: number, nx: number, ny: number, nz: number,
     stretch: number, dx: number, dy: number, dz: number, pend: number, fade: number, falling: number, seed: number, asym: number,
-    id: number, kind: number, time: number): void {
+    id: number, kind: number, time: number, source: number, aTri: number, aU: number, aV: number): void {
     const o = i * 4;
     out.posRadius[o] = x; out.posRadius[o + 1] = y; out.posRadius[o + 2] = z; out.posRadius[o + 3] = r;
     out.normalStretch[o] = nx; out.normalStretch[o + 1] = ny; out.normalStretch[o + 2] = nz; out.normalStretch[o + 3] = stretch;
     out.dirPend[o] = dx; out.dirPend[o + 1] = dy; out.dirPend[o + 2] = dz; out.dirPend[o + 3] = pend;
     out.misc[o] = fade; out.misc[o + 1] = falling; out.misc[o + 2] = seed; out.misc[o + 3] = asym;
     out.id[i] = id; out.kind[i] = kind; out.time[i] = time;
+    if (out.source) out.source[i] = source;
+    if (out.anchorTri) out.anchorTri[i] = aTri;
+    if (out.anchorUV) { out.anchorUV[i * 2] = aU; out.anchorUV[i * 2 + 1] = aV; }
   }
 }

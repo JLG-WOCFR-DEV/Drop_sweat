@@ -1,6 +1,8 @@
 #include "DropSweatAsset.h"
+#include "DropSweatFrost.h"
 #include "DropSweatLog.h"
 #include "EditorFramework/AssetImportData.h"
+#include "Misc/ScopeLock.h"
 #include "UObject/AssetRegistryTagsContext.h"
 
 void UDropSweatAsset::PostInitProperties()
@@ -38,6 +40,10 @@ bool UDropSweatAsset::SetFileData(TArray<uint8>&& Bytes, FString& OutError)
 
 bool UDropSweatAsset::DecodeFileData(FString& OutError)
 {
+	{
+		FScopeLock Lock(&FrostBaseMutex);
+		FrostBaseCache.Reset();
+	}
 	bDecoded = FDropSweatFile::Decode(FileData, Decoded, OutError);
 	if (!bDecoded)
 	{
@@ -61,6 +67,16 @@ bool UDropSweatAsset::DecodeFileData(FString& OutError)
 	PoseCycles = M.PoseCycles;
 	UVChannel = M.UVChannel;
 	return true;
+}
+
+TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> UDropSweatAsset::GetOrBuildFrostBase() const
+{
+	FScopeLock Lock(&FrostBaseMutex);
+	if (FrostBaseCache.IsValid()) return FrostBaseCache;
+	if (!bDecoded) return nullptr;
+	FrostBaseCache = MakeShared<DropSweatFrost::FFrostBase, ESPMode::ThreadSafe>(
+		DropSweatFrost::ComputeBase(Decoded.Positions, Decoded.Indices));
+	return FrostBaseCache;
 }
 
 #if WITH_EDITOR

@@ -2686,3 +2686,57 @@ Trois blocages de compilation (sans toucher au solveur ni au comportement foncti
 6. **`WEB-D2` + `UE-D6` (MAJEUR — Blocage au premier gel + dépendance `DropSweatEditor` → Niagara) :**
    - Premier gel synchrone sur les 3 supports : `291,3 ms` (WebGPU), `294,5 ms` (WebGL2), `66,91 ms` (UE Dev), `53,05 ms` (UE Shipping) — à traiter en 6.1b.1.
    - `DropSweatEditor.Build.cs:10` dépend en dur de `Niagara`, `NiagaraCore`, `NiagaraEditor`, `NiagaraShader` (`DropSweatNiagaraBuilder.cpp`, `DropSweatBuildCommandlet.cpp`) : un projet qui désactive complètement Niagara ne peut pas compiler `DropSweatEditor` sans séparer ou conditionner la génération des assets Niagara (6.1a).
+
+## 2026-12-14 — Jalon 6.1 : fiabilité du Studio, du givre et correctifs de distribution 6.0
+
+Demande : exécuter le jalon 6.1 (`PLAN.md` §14.3, lots 6.1a, 6.1b, 6.1c) et solder les défauts de distribution critiques/majeurs ouverts au jalon 6.0 (`UE-D1` à `UE-D5`, `WEB-D1`, `WEB-D2`), sans modifier le format `.dsweat` v1 ni la physique du solveur ni `tools/golden/`.
+
+### Résolution des défauts de distribution 6.0
+
+1. **`UE-D1` (résolu) :** `FMaterialCache` (`DropSweatComponent.h/.cpp`) remplace la sentinelle `quiet_NaN()` (cassée sous `/fp:fast`) par un masque de bits `uint32 ScalarValidMask = 0`. En Win64 Shipping empaqueté, `midIntensity`, `midFrost` et `midLoopTime` suivent désormais exactement l'état du composant sur les 3 supports (`01_dry_overview` sec, `02_wet_overview` animé, `06_frost_overview` givré en surface).
+2. **`UE-D2` (résolu) :** `UTexture2D::CreateTransient(..., NAME_None)` dans `DropSweatComponent.cpp` supprime toute collision `/Engine/Transient.DropSweatFrostSeed` entre supports multiples.
+3. **`UE-D3` (résolu) :** `DropSweatContentBuilder.cpp` attribue des `FGuid` déterministes (`PinGuid(Kind, Name)`) à toutes les entrées/sorties de `MF_DropSweat_Wetness`. Les assets du plugin (`/DropSweat/Materials/*`) et de la démo (`M_DropSweat_Leaf`, `L_DropSweat_Demo`) ont été régénérés (`build.ps1 -Content`) : en Win64 Shipping, `03_close_plant.png` retrouve des feuilles vertes nervurées avec gouttes réfractées.
+4. **`UE-D4` (résolu) :** `DropSweatMeshes.cpp` initialise `Mat.UVChannelData = FMeshUVChannelInfo(1.f)` sur les maillages générés à la volée, éliminant l'`ensure()` et le hitch de 0,57 s en Development empaqueté.
+5. **`WEB-D1` + `UE-D5` (résolus via 6.1b.2) :** les gouttes gelées enregistrent leur ancre barycentrique `(tri, u, v)` et leur direction dans le repère tangent du triangle, et sont réévaluées chaque image sur la surface déformée (`SkinnedSampler` / `PosedProxy` côté Three.js, `FDropSweatSkinnedSurface` côté UE). `MeasureSkeletonLag()` gère `bPaused` et vérifie les gouttes gelées/en cours de dégel sur leur ancre barycentrique (`frozenLagInvalid = 0`, `maxSkeletonLagCm = 0,5695 cm` sur `8 776` vérifications en Shipping). Contrôle visuel confirmé sur `06_frost_overview.png` (WebGPU et UE Shipping) : aucune coquille flottante à côté du personnage animé.
+6. **`WEB-D2` (résolu via 6.1c) :** base de givre partagée + préparation asynchrone `prepareFrost()` / `PrepareFrost()`. Le pic de premier gel passe sur les 3 supports réunis de `291,3 ms` → **`3,6 ms`** (WebGPU), `294,5 ms` → **`6,3 ms`** (WebGL2) et `53,05 ms` → **`0,75 ms`** (UE Shipping).
+7. **`UE-D6` (statut conservé — éditeur seul) :** le module runtime `DropSweat` reste strictement indépendant de Niagara (vérifié par `build.ps1`), tandis que `DropSweatEditor` conserve `NiagaraEditor` uniquement pour le commandlet de génération des systèmes d'exemple `NS_DropSweat_*`.
+
+### Lot 6.1a — Fiabilité de l'export Studio
+
+- **`apps/studio/src/bakeState.ts`** : `computeBakeFingerprint()` hache géométrie, indices, UV, canal UV, `metersPerUV`, échelle, masque, gravité, tous les paramètres de simulation résolus, graine, pose skinnée (`SkinPoseData`) et `wetRes` (en excluant caméra et réglages visuels) ; `bakedFilename()` dérive le nom de fichier `.dsweat` uniquement du snapshot figé au lancement du bake.
+- **`apps/studio/src/bakeWorker.ts` & `apps/studio/src/main.ts`** :
+  - Identité de `params` préservée sur place (`Object.assign` dans `applyPreset`) et état `aspect` persistant (`syncAspect`) : les curseurs Tweakpane restent reliés après tout changement de preset ou de scène.
+  - Bornes de curseurs alignées sur les 7 presets (`siteDensity` jusqu'à `150 000` pour `dew = 120 000`, `contactAngle` jusqu'à `140°` pour `leafRain = 115°`, `dryTime` sans plafond bloquant pour `viscous`).
+  - Machine à états explicite du bake (`à calculer`, `en cours`, `prêt`, `obsolète`, `échec`), bouton `Annuler le bake`, filtrage par `id` de révision des réponses tardives du worker, téléchargement désactivé hors état `prêt`, et correction 404 `/favicon.ico` dans `apps/studio/index.html`.
+- **Recette Playwright (`tools/dist-check/test-studio-61a.mjs`) :** les 6 groupes de vérification passent (`presets`, `bindings` DOM + persistance réfraction, invalidation de masque pendant le bake, état `échec`, bake + mouvement caméra conservant `prêt` + changement de paramètre passant à `obsolète` + décodage `.dsweat`, changement d'empreinte pour deux GLB de même nom).
+
+### Lot 6.1b — Fiabilité du givre (Three.js & Unreal)
+
+- **Identité stable au raccord (6.1b.1) :** `TrackEvaluator` (`packages/format/src/evaluator.ts`) et `FDropSweatEvaluator` (`DropSweatEvaluator.h/.cpp`) maintiennent `wrapCount` / `stableCopySlot(c)` pour produire un indice dense `source` unique par copie active et invariant au franchissement du raccord de boucle, tout en préservant la parité bit à bit avec `tools/golden/sphere-sweat.eval.json` (`lastDir` et `cursor` inchangés).
+- **Ancrage barycentrique & skinning (6.1b.2) :** `InstanceBuffers` (`anchorTri`, `anchorUV`), `FDropSweatFrame` (`AnchorTri`, `AnchorUV`) et `fillFromSim` (`DropSweatLive.ts`) transmettent le triangle et `(u, v)` de chaque goutte posée. `FrostHold` et `FDropSweatFrostHold` échantillonnent le seuil au point d'appui barycentrique (`seedAtAnchor` / `VertexSeeds`) et réévaluent position, normale et direction tangente sur la surface déformée à chaque image.
+- **Dégel lisse sans saut (6.1b.3) :** `THAW_SECONDS = 0,3 s` : reprise immédiate si la piste vivante est restée proche (`≤ max(4r, 4 mm)`), sinon fondu sortant local de la copie gelée pendant que la piste vivante remonte en fondu entrant (ou fonte propre si la piste est terminée), dans le respect strict de `maxInstances` / `Capacity`.
+- **Séparation des horloges (6.1b.4) :** `DropSweatPlayer.seek()` / `UDropSweatComponent::Seek()` réinitialisent l'évaluateur et `FrostHold` sans émettre d'impacts ; `DropSweatPlayer.syncTime()` synchronise le Studio en mode fichier sans réinitialiser le givre ; la pause préserve les gouttes gelées.
+
+### Lot 6.1c — Partage de base de givre, orientations multiples et préparation hors activation
+
+- **Découpage base / orientation :** `frostGeometryBase` + `frostSeedFromBase` (`packages/core/src/mesh/frost.ts`) et `DropSweatFrost::ComputeBase` + `ComputeSeedsFromBase` (`DropSweatFrost.h/.cpp`) isolent soudure, Dijkstra et bruit de la direction du ciel `up`.
+- **Partage & isolation :**
+  - Three.js : cache `WeakMap<DsweatFile, SharedFrostCache>` partagé entre toutes les instances d'un même fichier ; `ensureUniqueFrostGeometry()` clone superficiellement la `BufferGeometry` (buffers de positions/UV/indices partagés par référence, seul `dsFrost` isolé) quand deux instances d'orientations distinctes partagent le même maillage ; `prepareFrost()` / `prepareFrostSync()` / `refreshFrostOrientation()` sur `DropSweatPlayer` et `DropSweatLive`.
+  - Unreal : `UDropSweatAsset::GetOrBuildFrostBase()` (protégé par mutex, partagé entre toutes les instances) ; `ComputeFrostUpInFileSpace()` calcule `Up` depuis la rotation monde du support ; `UDropSweatComponent::PrepareFrost()` / `bPrewarmFrost` / `RefreshFrostOrientation()` calculent seuils et rastérisation UV en tâche de fond `UE::Tasks::Launch` avec compteur de génération anti-obsolescence, ne laissant sur le fil de jeu que la création de `UTexture2D`.
+- **Mesure 1 vs 50 instances sur la plante (`plant-leafrain.dsweat`, 7 797 sommets / 15 534 triangles, Node/Three.js) :**
+  - 1re préparation à froid (construction de la `FrostBase` partagée) : **`368,31 ms`** (une seule fois par fichier).
+  - 49 instances supplémentaires d'orientations distinctes : **`6,95 ms` au total** = **`0,142 ms / instance`**.
+  - Surcoût d'activation préparée (`frost 0 → 0,6`) : **`+1,37 ms / instance`** (`≤ 2 ms`).
+
+### Matrice d'état par vérification (Jalon 6.1)
+
+| Vérification | Statut | Détail |
+| --- | --- | --- |
+| `pnpm typecheck` | **réussi** | 0 erreur sur l'ensemble du workspace |
+| `pnpm test` (Vitest) | **réussi** | **90/90 tests verts** (19 fichiers, incluant `apps/studio/test/bakeState.test.ts`, 7 tests `frost.test.ts` 6.1b/6.1c, `golden` et `sim-wasm`) |
+| `node tools/dist-check/test-studio-61a.mjs` (Playwright Studio) | **réussi** | 6/6 groupes 6.1a verts, 0 erreur console/réseau |
+| `node tools/dist-check/run-web.mjs` (WebGPU + WebGL2 isolé) | **réussi** | `firstFrostMs` = `3,6 ms` (WebGPU) / `6,3 ms` (WebGL2), `0` erreur, `WEB-D1` vérifié visuellement sur `06_frost_overview.png` |
+| `unreal/build.ps1 -Build -Test` | **réussi** | **18/18 tests UE verts** (dont `DropSweat.Frost.SeedParity`, `DropSweat.Frost.Hold`, `DropSweat.Frost.SkinnedAndWrap`, `DropSweat.Evaluator.Parity`, `DropSweat.Skinning.Engine`) |
+| `unreal/build.ps1 -Package -Witness -Config Shipping` | **réussi** | `firstFrostMs = 0,75 ms` (3 supports), `maxSkeletonLagCm = 0,5695 cm` (`8 776` vérifications, `frozenLagInvalid = 0`), `midIntensity`/`midFrost`/`midLoopTime` actifs, captures `01`/`02`/`03`/`06`/`07` validées visuellement |
+| Non-régression `tools/golden/` et format `.dsweat` v1 | **réussi** | Aucun fichier de `tools/golden/` modifié, parité bit à bit conservée |
+

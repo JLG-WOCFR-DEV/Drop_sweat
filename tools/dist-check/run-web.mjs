@@ -105,6 +105,7 @@ for (const mode of ['webgpu', 'webgl2']) {
 
   const info = await page.evaluate(() => ({
     backend: (window).__witness.backend,
+    prepareFrostMs: (window).__witness.prepareFrostMs,
     meta: (window).__witness.meta,
   }));
 
@@ -189,6 +190,7 @@ for (const mode of ['webgpu', 'webgl2']) {
   results[mode] = {
     requested: mode,
     actualBackend: info.backend,
+    prepareFrostMs: info.prepareFrostMs,
     firstFrostMs,
     meta: info.meta,
     consoleErrors,
@@ -211,5 +213,5 @@ writeFileSync(reportPath, JSON.stringify({
 }, null, 2) + '\n', 'utf8');
 console.log(`\nWeb report written to ${reportPath}`);
 for (const [k, r] of Object.entries(results)) {
-  console.log(`Summary [${k}]: actual=${r.actualBackend}, firstFrostMs=${r.firstFrostMs}, consoleErr=${r.consoleErrors.length}, pageErr=${r.pageErrors.length}, netErr=${r.failedRequests.length}`);
+  console.log(`Summary [${k}]: actual=${r.actualBackend}, prepareFrostMs=${r.prepareFrostMs}, firstFrostMs=${r.firstFrostMs}, consoleErr=${r.consoleErrors.length}, pageErr=${r.pageErrors.length}, netErr=${r.failedRequests.length}`);
 }

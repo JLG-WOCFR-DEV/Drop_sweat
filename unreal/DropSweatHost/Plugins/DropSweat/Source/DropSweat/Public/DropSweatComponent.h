@@ -178,8 +178,26 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0"))
 	float Sag = 1.f;
 
-	/** gouttes gelées maintenues (givre) */
+	/** pré-calcule en tâche de fond les seuils et la texture de givre dès BeginPlay (6.1c, activation ≤ 2 ms) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Givre et buée")
+	bool bPrewarmFrost = false;
+
+	/** gouttes gelées maintenues (givre, hors copies en cours de dégel) */
 	int32 GetFrozenCount() const { WaitAsync(); return FrostHold.FrozenCount(); }
+	/** copies en cours de fondu de dégel (6.1b) */
+	int32 GetThawingCount() const { WaitAsync(); return FrostHold.ThawingCount(); }
+
+	/** Lance en tâche de fond la préparation du givre (base partagée sur l'asset + seuils selon l'orientation + rastérisation UV) (6.1c). */
+	UFUNCTION(BlueprintCallable, Category = "DropSweat|Givre et buée")
+	void PrepareFrost();
+
+	/** Vrai lorsque la préparation du givre est terminée et prête pour une activation sans pic sur le fil de jeu. */
+	UFUNCTION(BlueprintPure, Category = "DropSweat|Givre et buée")
+	bool IsFrostPrepared() const;
+
+	/** Recalcule les seuils de givre pour l'orientation monde courante à partir de la base partagée (sans relancer Dijkstra) (6.1c). */
+	UFUNCTION(BlueprintCallable, Category = "DropSweat|Givre et buée")
+	void RefreshFrostOrientation();
 
 	/**
 	 * Règle les paramètres DropSweat_* (carte, temps, boucle, séchage, intensité, sécheresse, mètres par UV) des
@@ -302,6 +320,7 @@ private:
 		const IDropSweatSurface* Surface = nullptr;
 		bool bImpacts = false, bLod2 = false, bFrost = false, bInstances = false;
 		float FrostDeltaSeconds = 0.f;
+		FDropSweatFrostHold::FApplyContext FrostContext;
 		double Contact = 0, DrawnContact = 0;
 		double TaskMs = 0;
 	};
@@ -334,9 +353,27 @@ private:
 	/** temps réel écoulé depuis la dernière évaluation, pour la progression du gel (indépendant de la lecture) */
 	float FrostDeltaSeconds = 0.f;
 	FDropSweatFrostHold FrostHold;
+	/** seuils de gel par sommet du fichier (repère de l'orientation courante), pour échantillonnage barycentrique (6.1b) */
+	TArray<float> FrostVertexSeeds;
 	/** seuil de gel rastérisé à l'UV de la carte (DropSweat_FrostSeed des matériaux du support) */
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> FrostSeedTexture;
+	struct FFrostPrepResult
+	{
+		uint32 Generation = 0;
+		TWeakObjectPtr<const UDropSweatAsset> SourceAsset;
+		TArray<float> Seeds;
+		TArray<FVector3f> Points;
+		TArray<uint8> Pixels;
+		int32 Res = 512;
+	};
+	uint32 FrostPrepGen = 0;
+	UE::Tasks::FTask FrostPrepTask;
+	TSharedPtr<FFrostPrepResult, ESPMode::ThreadSafe> FrostPrepResult;
+	FVector3d ComputeFrostUpInFileSpace() const;
+	void CancelFrostPrep();
+	bool ConsumePreparedFrost(bool bWait);
+	void ApplyFrostPrepResult(FFrostPrepResult& Result);
 	void EnsureFrostSeeds();
 	TUniquePtr<FDropSweatEvaluator> Evaluator;
 	TUniquePtr<FDropSweatProxySurface> RestSurface;
@@ -379,7 +416,8 @@ private:
 	{
 		static constexpr int32 MaxScalars = 20;
 		TWeakObjectPtr<UMaterialInstanceDynamic> Mid;
-		float Scalars[MaxScalars];
+		float Scalars[MaxScalars] = {};
+		uint32 ScalarValidMask = 0;
 		TWeakObjectPtr<UTexture> Textures[3];
 		FLinearColor Light = FLinearColor::Black;
 		bool bLightSet = false;

@@ -122,6 +122,8 @@ struct DROPSWEAT_API FDropSweatSpace
 	bool IsIdentity() const { return Axis == FIntVector3(0, 1, 2) && Sign == FVector3f(1.f, 1.f, 1.f) && Scale == 1.0; }
 	FVector3d Point(double X, double Y, double Z) const;
 	FVector3d Direction(double X, double Y, double Z) const;
+	/** Inverse de Direction : repère de la trame → repère du fichier (permutation signée inverse). */
+	FVector3d InverseDirection(const FVector3d& FrameDir) const;
 };
 
 /**
@@ -166,10 +168,14 @@ struct DROPSWEAT_API FDropSweatFrame
 	TArray<double> Time;
 
 	/**
-	 * Source de la goutte dans le fichier, unique dans une trame : piste J copie C → J·Copies + C, arc J copie C →
-	 * (pistes + J)·Copies + C. Même identité que (nature, copie, identifiant), en indice dense (< GetSourceCount()).
+	 * Source de la goutte dans le fichier, unique dans une trame et stable au raccord de boucle (6.1b) :
+	 * piste J copie stable S → J·Copies + S, arc J copie stable S → (pistes + J)·Copies + S.
 	 */
 	TArray<int32> Source;
+
+	/** Triangle d'appui barycentrique courant sur le proxy (−1 en vol), et coordonnées (u, v) (6.1b). */
+	TArray<int32> AnchorTri;
+	TArray<FVector2f> AnchorUV;
 
 	UPROPERTY(BlueprintReadOnly, Category = "DropSweat")
 	TArray<FDropSweatImpact> Impacts;
@@ -201,6 +207,8 @@ public:
 	int32 GetCopies() const { return Copies; }
 	/** Borne des indices de FDropSweatFrame::Source. */
 	int32 GetSourceCount() const { return (File.Tracks.Num() + File.Arcs.Num()) * Copies; }
+	/** Réinitialise l'historique de lecture (saut temporel explicite, redémarrage, changement d'asset) (6.1b). */
+	void ResetPlayback();
 
 	/** Graine de forme d'une goutte (hachage identique à shapeSeed). */
 	static float ShapeSeed(uint32 Id);
@@ -218,18 +226,24 @@ public:
 	bool bParallel = true;
 
 private:
+	int32 StableCopySlot(int32 C) const;
 	int32 KeyAt(int32 J, int32 C, double Rel);
 	int32 EvalTrack(int32 J, double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, int32 Cap, const FDropSweatSpace& Space);
 	int32 EvalTracks(double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, const FDropSweatSpace& Space);
 	int32 EvalArcs(double Tt, double Intensity, const IDropSweatSurface& Surface, FDropSweatFrame& Out, int32 N, const FDropSweatSpace& Space);
 	void CollectImpacts(double Pt, double Span, const IDropSweatSurface& Surface, TArray<FDropSweatImpact>& Impacts, const FDropSweatSpace& Space);
 	static void Write(FDropSweatFrame& Out, int32 I, const FDropSweatSpace& Space, double X, double Y, double Z, double R, double Nx, double Ny, double Nz,
-		double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time, int32 Source);
+		double Stretch, double Dx, double Dy, double Dz, double Pend, double Fade, double Falling, double Seed, double Asym, uint32 Id, uint8 Kind, double Time, int32 Source,
+		int32 AnchorTri, float AnchorU, float AnchorV);
 
 	const FDropSweatFile& File;
 	double TickRate = 120.0;
 	int32 LoopTicks = 1;
 	int32 Copies = 2;
+	/** compteur de tours de boucle pour stabiliser FDropSweatFrame::Source au raccord (6.1b) */
+	int32 WrapCount = 0;
+	double PrevTt = 0.0;
+	bool bHasPrevTt = false;
 	/**
 	 * Index des pistes par tranche de boucle (jalon 3.8) : la tranche B liste, par indice croissant, les pistes actives à
 	 * au moins un instant de [B·w, (B+1)·w). L'évaluation ne parcourt que la liste de la tranche courante, sur-ensemble

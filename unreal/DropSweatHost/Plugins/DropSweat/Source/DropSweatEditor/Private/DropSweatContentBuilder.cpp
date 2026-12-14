@@ -410,9 +410,20 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 		"modèle Clear Coat, ClearCoat et ClearCoatRoughness. Le composant UDropSweatComponent règle les paramètres DropSweat_* par un MID.");
 	F->bExposeToLibrary = true;
 
+	auto PinGuid = [](const TCHAR* Kind, const TCHAR* Name)
+	{
+		const FString Key = FString::Printf(TEXT("DropSweat.Wetness.%s.%s"), Kind, Name);
+		return FGuid(
+			FCrc::StrCrc32(*Key),
+			FCrc::StrCrc32(*(Key + TEXT("#1"))),
+			FCrc::StrCrc32(*(Key + TEXT("#2"))),
+			FCrc::StrCrc32(*(Key + TEXT("#3"))));
+	};
+
 	int32 Sort = 0;
 	auto Input = [&](const TCHAR* Name, EFunctionInputType Type, const FVector4f& Preview, int32 Y) {
 		auto* I = Node<UMaterialExpressionFunctionInput>(F, -2000, Y);
+		I->Id = PinGuid(TEXT("In"), Name);
 		I->InputName = Name;
 		I->InputType = Type;
 		I->PreviewValue = Preview;
@@ -531,6 +542,7 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	Sort = 0;
 	auto Output = [&](const TCHAR* Name, FPin From, int32 Yo) {
 		auto* O = Node<UMaterialExpressionFunctionOutput>(F, -300, Yo);
+		O->Id = PinGuid(TEXT("Out"), Name);
 		O->OutputName = Name;
 		O->SortPriority = Sort++;
 		O->A.Connect(From.Output, From.Expression);

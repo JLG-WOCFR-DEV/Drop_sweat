@@ -9,6 +9,7 @@
 
 class UTexture2D;
 class UAssetImportData;
+namespace DropSweatFrost { struct FFrostBase; }
 
 UCLASS(BlueprintType)
 class DROPSWEAT_API UDropSweatAsset : public UDataAsset
@@ -90,6 +91,9 @@ public:
 	bool IsValidFile() const { return bDecoded; }
 	TConstArrayView<uint8> GetFileData() const { return FileData; }
 
+	/** Base géométrique de givre partagée entre toutes les instances de cet asset (calculée une seule fois, sûre en tâche de fond) (6.1c). */
+	TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> GetOrBuildFrostBase() const;
+
 	virtual void Serialize(FArchive& Ar) override;
 	virtual void PostLoad() override;
 	virtual void PostInitProperties() override;
@@ -103,4 +107,6 @@ private:
 	TArray<uint8> FileData;
 	FDropSweatFile Decoded;
 	bool bDecoded = false;
+	mutable FCriticalSection FrostBaseMutex;
+	mutable TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> FrostBaseCache;
 };

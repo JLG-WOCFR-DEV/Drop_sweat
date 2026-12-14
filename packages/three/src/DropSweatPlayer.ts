@@ -5,8 +5,35 @@ import {
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromImage, maskTextureFromImage, type WetnessOptions } from './wetness.ts';
-import { FrostHold, ProxyVertexGrid, objectUp, setFrostSeedAttribute } from './frost.ts';
-import { buildProxy, frostSeed } from '@drop-sweat/core';
+import { FrostHold, ProxyVertexGrid, ensureUniqueFrostGeometry, objectUp, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
+import { buildProxy, frostGeometryBase, frostSeedFromBase, type FrostBase, type Proxy } from '@drop-sweat/core';
+
+interface SharedFrostCache {
+  fpx: Proxy;
+  base: FrostBase;
+  /** correspondance sommet de file.positions -> sommet du proxy soudé */
+  fileToProxy: Uint32Array;
+  grid: ProxyVertexGrid;
+}
+
+const sharedFrostCache = new WeakMap<DsweatFile, SharedFrostCache>();
+
+function getSharedFrostCache(file: DsweatFile): SharedFrostCache {
+  let cached = sharedFrostCache.get(file);
+  if (cached) return cached;
+  const fpx = buildProxy({ positions: file.positions, indices: file.indices });
+  const base = frostGeometryBase(fpx);
+  const grid = new ProxyVertexGrid(fpx);
+  const nSrc = file.positions.length / 3;
+  const fileToProxy = new Uint32Array(nSrc);
+  for (let i = 0; i < nSrc; i++) {
+    const v = grid.nearest(file.positions[i * 3], file.positions[i * 3 + 1], file.positions[i * 3 + 2]);
+    fileToProxy[i] = v >= 0 ? v : 0;
+  }
+  cached = { fpx, base, fileToProxy, grid };
+  sharedFrostCache.set(file, cached);
+  return cached;
+}
 
 /** Fichier `.dsweat` décodé, prêt pour un ou plusieurs lecteurs. */
 export interface DropSweatAsset {
@@ -251,6 +278,12 @@ export class DropSweatPlayer {
   private rootBones: Object3D[] = [];
   private disposeWetTexture: (() => void) | null = null;
   private disposeMask: (() => void) | null = null;
+  private frostSeeds: Float32Array | null = null;
+  private frostCache: SharedFrostCache | null = null;
+  private frostHostMap: Uint32Array | null = null;
+  private frostPrepared = false;
+  private disposed = false;
+  private ownsSeedAttr = false;
 
   constructor(asset: DropSweatAsset, host: Mesh, opts: DropSweatPlayerOptions = {}) {
     this.asset = asset;
@@ -290,22 +323,43 @@ export class DropSweatPlayer {
     this.buf = {
       capacity: f.maxInstances, posRadius: f.posRadius, normalStretch: f.normalStretch, dirPend: f.dirPend, misc: f.misc,
       id: f.ids, kind: new Uint8Array(f.maxInstances), time: new Float64Array(f.maxInstances),
+      source: new Int32Array(f.maxInstances), anchorTri: new Int32Array(f.maxInstances).fill(-1), anchorUV: new Float32Array(f.maxInstances * 2),
     };
 
-    // givre (PLAN §13.4) : seuil de gel par sommet du proxy du fichier, porté par l'hôte et lu par le maintien des gouttes
-    // calcul paresseux, au premier givre non nul : le proxy du fichier coûte ~0,15 s pour 15 k triangles, ~4 s pour 330 k
-    // (le haut du monde est pris à ce moment-là) ; d'ici là l'attribut vaut 0,5
-    let seedAt: ((x: number, y: number, z: number) => number) | null = null;
-    const ownsSeedAttr = !opts.wet && opts.wetness !== false && !!file.wetMap && !host.geometry.getAttribute('dsFrost');
+    // givre (PLAN §13.4, §14.3 6.1b/6.1c) :
+    // - base géométrique (Dijkstra + bruit) partagée par DsweatFile ; contribution du ciel `up` évaluée par instance ;
+    // - attribut `dsFrost` isolé sur une géométrie dédiée si deux instances d'orientations différentes partagent le maillage ;
+    // - `prepareFrost()` prépare tout hors activation (≤ 2 ms à l'activation).
+    this.ownsSeedAttr = !opts.wet && opts.wetness !== false && !!file.wetMap;
     this.initFrost = () => {
-      if (seedAt) return;
-      const fpx = buildProxy({ positions: file.positions, indices: file.indices });
-      const grid = new ProxyVertexGrid(fpx), seeds = frostSeed(fpx, { up: objectUp(host) });
-      seedAt = (x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; };
-      if (ownsSeedAttr) setFrostSeedAttribute(host.geometry, grid, seeds);
+      if (this.frostPrepared) return;
+      const cache = getSharedFrostCache(file);
+      this.frostCache = cache;
+      this.frostSeeds = frostSeedFromBase(cache.base, objectUp(host));
+      if (this.ownsSeedAttr) {
+        const g = ensureUniqueFrostGeometry(host, this);
+        if (!this.frostHostMap) {
+          const pos = g.getAttribute('position') as PosAttr;
+          const map = new Uint32Array(pos.count);
+          for (let i = 0; i < pos.count; i++) {
+            const v = cache.grid.nearest(pos.getX(i), pos.getY(i), pos.getZ(i));
+            map[i] = v >= 0 ? v : 0;
+          }
+          this.frostHostMap = map;
+        }
+        setFrostSeedAttributeFromIndex(g, this.frostHostMap, this.frostSeeds);
+      }
+      this.frostPrepared = true;
     };
-    this.frostHold = new FrostHold((x, y, z) => { this.initFrost(); return seedAt!(x, y, z); });
-    if (ownsSeedAttr) setFrostSeedAttribute(host.geometry, null, null);
+    this.frostHold = new FrostHold((x, y, z) => {
+      this.initFrost();
+      const v = this.frostCache!.grid.nearest(x, y, z);
+      return v >= 0 ? this.frostSeeds![v] : 0.5;
+    });
+    if (this.ownsSeedAttr) {
+      const g = ensureUniqueFrostGeometry(host, this);
+      if (!g.getAttribute('dsFrost')) setFrostSeedAttribute(g, null, null);
+    }
 
     // humidité
     this.ownsWet = !opts.wet && opts.wetness !== false && !!file.wetMap;
@@ -339,10 +393,49 @@ export class DropSweatPlayer {
    */
   get clipTime(): number | null { return this.poseClock ? clipTimeAt(this.time, this.poseClock) : null; }
 
-  /** Place la lecture à l'instant `t` (s) sans remonter d'impacts. */
+  /** Place la lecture à l'instant `t` (s) : véritable saut temporel, réinitialise le givre et n'émet pas d'impacts. */
   seek(t: number): void {
     const L = this.loopSeconds;
     this.time = ((t % L) + L) % L;
+    this.evaluator.resetPlayback();
+    this.frostHold.reset();
+  }
+
+  /**
+   * Synchronise la lecture sur un instant `t` (s) piloté de l'extérieur (ex. Studio en mode fichier synchronisé au
+   * live), sans réinitialiser le givre à chaque image. `dt` est le temps réel écoulé pour le gel/dégel.
+   */
+  syncTime(t: number, dt: number, camera?: Camera): void {
+    const L = this.loopSeconds;
+    const target = ((t % L) + L) % L;
+    this.time = target;
+    this.evaluateAndCommit(dt, 0, target, camera);
+  }
+
+  /** Préparation explicite du givre (PLAN §14.3, 6.1c) : calcule et met en cache les seuils avant la première activation. */
+  prepareFrostSync(): void {
+    if (this.disposed) return;
+    this.initFrost();
+  }
+
+  /** Préparation asynchrone du givre pendant le chargement : cède un tour de boucle avant de préparer le cache. */
+  async prepareFrost(): Promise<void> {
+    if (this.frostPrepared || this.disposed) return;
+    await new Promise<void>((r) => setTimeout(r, 0));
+    if (this.disposed) return;
+    this.initFrost();
+  }
+
+  /** vrai si les données de givre sont déjà préparées */
+  get isFrostPrepared(): boolean { return this.frostPrepared; }
+
+  /** Met à jour la contribution du ciel `up` (ex. si l'hôte a pivoté) sans recalculer la géométrie (< 0,2 ms). */
+  refreshFrostOrientation(): void {
+    if (!this.frostPrepared || !this.frostCache || !this.frostSeeds) return;
+    frostSeedFromBase(this.frostCache.base, objectUp(this.host), this.frostSeeds);
+    if (this.ownsSeedAttr && this.frostHostMap) {
+      setFrostSeedAttributeFromIndex(this.host.geometry, this.frostHostMap, this.frostSeeds);
+    }
   }
 
   /** Niveau de détail pour la caméra (pixels par millimètre au point de l'hôte le plus proche). */
@@ -366,6 +459,15 @@ export class DropSweatPlayer {
     if (this.wet) this.wet.uniforms.frost.value = this.frostHold.frost;
   }
 
+  private readonly seedAtAnchor = (tri: number, u: number, v: number): number => {
+    this.initFrost();
+    const seeds = this.frostSeeds!, idx = this.asset.file.indices, map = this.frostCache!.fileToProxy;
+    const o = tri * 3;
+    if (o + 2 >= idx.length) return 0.5;
+    const w = 1 - u - v;
+    return w * seeds[map[idx[o]]] + u * seeds[map[idx[o + 1]]] + v * seeds[map[idx[o + 2]]];
+  };
+
   /** À chaque image : avance le temps, choisit le niveau de détail, évalue les pistes et met à jour l'humidité. */
   update(deltaSeconds: number, camera?: Camera): void {
     const L = this.loopSeconds;
@@ -376,6 +478,11 @@ export class DropSweatPlayer {
       this.time = loopTimeFromClip(this.followClip(), prev, this.poseClock);
       adv = ((((this.time - prev) % L) + 1.5 * L) % L) - 0.5 * L;
     } else this.time = (((prev + adv) % L) + L) % L;
+    this.evaluateAndCommit(deltaSeconds, adv, prev, camera);
+  }
+
+  private evaluateAndCommit(deltaSeconds: number, adv: number, prev: number, camera?: Camera): void {
+    const L = this.loopSeconds;
     this.impacts.length = 0;
     this.lod = this.computeLod(camera);
     this.stats.lod = this.lod;
@@ -413,13 +520,22 @@ export class DropSweatPlayer {
       }
     }
     let nn = n;
-    if (this.frostHold.frost > 0 || this.frostHold.frozenCount > 0) nn = this.frostHold.apply(this.field, n, this.field.ids, deltaSeconds);
+    if (this.frostHold.frost > 0 || this.frostHold.activeCount > 0) {
+      nn = this.frostHold.apply(this.field, n, this.field.ids, deltaSeconds, {
+        keys: this.buf.source,
+        anchorTri: this.buf.anchorTri,
+        anchorUV: this.buf.anchorUV,
+        surface: this.sampler as FrostSurface,
+        seedAtAnchor: this.seedAtAnchor,
+      });
+    }
     this.field.commit(nn);
     this.stats.instances = nn;
     this.stats.evalMs = performance.now() - t0;
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
     if (this.ownsWet) this.disposeWetTexture?.();
     else if (this.disposeMask) this.wet?.setMask(null);

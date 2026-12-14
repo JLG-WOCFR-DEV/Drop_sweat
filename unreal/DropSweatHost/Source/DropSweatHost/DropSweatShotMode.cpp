@@ -558,9 +558,11 @@ void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaS
 			if (S.bSkinned && S.Comp.IsValid() && S.Comp->IsFollowingSkeleton())
 			{
 				const double Lag = S.Comp->MeasureSkeletonLag();
-				if (S.Comp->Frost > 0.f || S.Comp->GetFrozenCount() > 0)
+				if (S.Comp->Frost > 0.f || S.Comp->GetFrozenCount() > 0 || S.Comp->GetThawingCount() > 0)
 				{
 					if (Lag > 1e6) ++WitnessFrozenLagInvalid;
+					else WitnessMaxSkeletonLagCm = FMath::Max(WitnessMaxSkeletonLagCm, Lag);
+					++WitnessSkinnedChecks;
 				}
 				else
 				{
@@ -890,6 +892,8 @@ void ADropSweatShotMode::StartWitness()
 			D->bAutoPlay = true;
 			D->bPauseWhenNotRendered = true;
 			D->Seek(0.f);
+			D->Refresh();
+			if (!FParse::Param(FCommandLine::Get(), TEXT("DropSweatColdFrost"))) D->PrepareFrost();
 			WitnessSupports.Add(S);
 			if (S.Name == TEXT("ledge") || !Drops) Drops = D;
 		}

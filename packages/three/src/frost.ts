@@ -1,5 +1,6 @@
-// Givre (PLAN §13.4) : seuil de gel par sommet porté par le maillage de rendu, et maintien des gouttes gelées.
-import { BufferAttribute, Matrix4, Vector3, type BufferGeometry, type Object3D } from 'three/webgpu';
+// Givre (PLAN §13.4, §14.3) : seuil de gel par sommet porté par le maillage de rendu, maintien des gouttes gelées
+// attachées à leur point d'appui barycentrique, identité de copie stable et dégel progressif.
+import { BufferAttribute, Matrix4, Vector3, type BufferGeometry, type Mesh, type Object3D } from 'three/webgpu';
 import type { Proxy } from '@drop-sweat/core';
 import type { DropField } from './DropField.ts';
 
@@ -41,6 +42,30 @@ export class ProxyVertexGrid {
   }
 }
 
+const frostGeometryOwner = new WeakMap<BufferGeometry, object>();
+
+/**
+ * Si plusieurs instances partagent la même `BufferGeometry` avec des orientations différentes (6.1c), clone
+ * superficiellement la géométrie pour isoler l'attribut `dsFrost` sans dupliquer les tampons de positions/UV/indices.
+ */
+export function ensureUniqueFrostGeometry(host: Mesh, ownerToken: object): BufferGeometry {
+  const g = host.geometry;
+  const existing = frostGeometryOwner.get(g);
+  if (existing && existing !== ownerToken) {
+    const cloned = g.clone();
+    // Partager les attributs géométriques immuables par référence, seul dsFrost est propre à cette instance
+    for (const name of Object.keys(g.attributes)) {
+      if (name !== 'dsFrost') cloned.setAttribute(name, g.attributes[name]);
+    }
+    if (g.index) cloned.setIndex(g.index);
+    host.geometry = cloned;
+    frostGeometryOwner.set(cloned, ownerToken);
+    return cloned;
+  }
+  frostGeometryOwner.set(g, ownerToken);
+  return g;
+}
+
 /**
  * Attribut `dsFrost` (seuil de gel, voir `frostSeed` de @drop-sweat/core) sur la géométrie de rendu : chaque sommet
  * reçoit le seuil du sommet du proxy le plus proche. À poser avant `applyWetness`, qui le lit s'il existe ; un
@@ -60,7 +85,52 @@ export function setFrostSeedAttribute(geometry: BufferGeometry, grid: ProxyVerte
   else geometry.setAttribute('dsFrost', new BufferAttribute(out, 1));
 }
 
-interface Frozen { data: Float32Array; t0: number; seed: number; frame: number }
+/** Variante rapide (6.1c) : écrit `dsFrost` directement depuis une table `hostVert -> seedVert` pré-calculée. */
+export function setFrostSeedAttributeFromIndex(geometry: BufferGeometry, vertexMap: Uint32Array | Int32Array, seeds: Float32Array): void {
+  const pos = geometry.getAttribute('position');
+  const prev = geometry.getAttribute('dsFrost');
+  const reuse = prev instanceof BufferAttribute && prev.count === pos.count && prev.itemSize === 1 && prev.array instanceof Float32Array;
+  const out = reuse ? (prev.array as Float32Array) : new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const v = vertexMap[i];
+    out[i] = v >= 0 && v < seeds.length ? seeds[v] : 0.5;
+  }
+  if (reuse) prev.needsUpdate = true;
+  else geometry.setAttribute('dsFrost', new BufferAttribute(out, 1));
+}
+
+/** Surface déformable sur laquelle réévaluer les gouttes gelées à leur point d'appui barycentrique (6.1b). */
+export interface FrostSurface {
+  position(tri: number, u: number, v: number, out: Float64Array): void;
+  normal(tri: number, u: number, v: number, out: Float64Array): void;
+}
+
+export interface FrostApplyOptions {
+  /** identité de lecture interne stable au raccord (par défaut : `ids`) */
+  keys?: ArrayLike<number>;
+  /** triangle d'appui barycentrique de chaque instance (−1 en vol ou inconnu) */
+  anchorTri?: ArrayLike<number>;
+  /** coordonnées barycentriques (u, v) de chaque instance (2 flottants par instance) */
+  anchorUV?: ArrayLike<number>;
+  /** surface courante (pose skinnée ou repos) pour maintenir les gouttes gelées attachées à la peau */
+  surface?: FrostSurface | null;
+  /** échantillonnage direct du seuil au point d'appui barycentrique (évite le plus proche voisin sur pose animée) */
+  seedAtAnchor?: (tri: number, u: number, v: number) => number;
+}
+
+interface Frozen {
+  data: Float32Array;
+  publicId: number;
+  t0: number;
+  seed: number;
+  frame: number;
+  tri: number;
+  u: number;
+  v: number;
+  dirA: number;
+  dirB: number;
+  thawStart: number;
+}
 
 /** direction du ciel (haut du monde, +Y) dans le repère objet de `obj`, pour `frostSeed({ up })` ; matrice monde à jour */
 export function objectUp(obj: Object3D): [number, number, number] {
@@ -71,23 +141,61 @@ export function objectUp(obj: Object3D): [number, number, number] {
 
 /** durée du gel d'une goutte (opacification, pointe), s */
 export const FREEZE_SECONDS = 0.4;
+/** durée du fondu local au dégel quand la piste sous-jacente s'est éloignée ou terminée (PLAN §14.3, 6.1b), s */
+export const THAW_SECONDS = 0.3;
+
+const _p0 = new Float64Array(3), _p1 = new Float64Array(3), _p = new Float64Array(3), _n = new Float64Array(3);
+
+function triBasis(surface: FrostSurface, tri: number, n: Float64Array, t1: Float64Array, t2: Float64Array): boolean {
+  surface.position(tri, 0, 0, _p0);
+  surface.position(tri, 1, 0, _p1);
+  let ex = _p1[0] - _p0[0], ey = _p1[1] - _p0[1], ez = _p1[2] - _p0[2];
+  const dn = ex * n[0] + ey * n[1] + ez * n[2];
+  ex -= dn * n[0]; ey -= dn * n[1]; ez -= dn * n[2];
+  const l = Math.hypot(ex, ey, ez);
+  if (l < 1e-12) return false;
+  t1[0] = ex / l; t1[1] = ey / l; t1[2] = ez / l;
+  t2[0] = n[1] * t1[2] - n[2] * t1[1];
+  t2[1] = n[2] * t1[0] - n[0] * t1[2];
+  t2[2] = n[0] * t1[1] - n[1] * t1[0];
+  return true;
+}
+
+const _t1 = new Float64Array(3), _t2 = new Float64Array(3);
+
+function evalFrozenOnSurface(f: Frozen, surface: FrostSurface): void {
+  surface.position(f.tri, f.u, f.v, _p);
+  surface.normal(f.tri, f.u, f.v, _n);
+  f.data[0] = _p[0]; f.data[1] = _p[1]; f.data[2] = _p[2];
+  f.data[4] = _n[0]; f.data[5] = _n[1]; f.data[6] = _n[2];
+  if (triBasis(surface, f.tri, _n, _t1, _t2)) {
+    const dx = f.dirA * _t1[0] + f.dirB * _t2[0];
+    const dy = f.dirA * _t1[1] + f.dirB * _t2[1];
+    const dz = f.dirA * _t1[2] + f.dirB * _t2[2];
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    f.data[8] = dx / dl; f.data[9] = dy / dl; f.data[10] = dz / dl;
+  }
+}
 
 /**
- * Maintien des gouttes gelées. Après le remplissage du `DropField` (live ou lecteur), `apply` :
- * - fige une goutte quand `frost` dépasse le seuil de gel sous elle : son instance est copiée et redessinée telle
- *   quelle, la piste ou la goutte du solveur continue mais n'est plus dessinée ;
- * - cache les gouttes apparues après le passage du front (dans une zone gelée, la vapeur se dépose en givre) ;
- * - dégèle (retire la copie) quand `frost` repasse sous le seuil.
- * Les gouttes en vol ne gèlent pas ; elles sont cachées à `frost` ≥ 0,999 (le live ne fait plus de pas). Encodage : `misc.y = −avancement` (0..1 gel en `FREEZE_SECONDS`, 1..2 givre sur
- * la goutte), voir dropMaterial.
+ * Maintien des gouttes gelées (PLAN §13.4 et §14.3, 6.1b). Après le remplissage du `DropField` (live ou lecteur), `apply` :
+ * - indexe par identité de copie stable (`opts.keys`, distincte pour deux copies simultanées de même `id` public) ;
+ * - échantillonne le seuil au point d'appui barycentrique (`opts.seedAtAnchor`) quand disponible ;
+ * - fige la goutte avec son ancre `(tri, u, v)` et la réévalue sur la surface déformée (`opts.surface`) à chaque image ;
+ * - cache les gouttes apparues après le passage du front ;
+ * - au dégel : reprend la piste immédiatement si elle est encore voisine, sinon fond la copie localement en `thawSeconds`
+ *   (0,3 s) pendant que la piste réapparaît progressivement (ou fond seule si la piste est terminée).
  */
 export class FrostHold {
   frost = 0;
+  /** durée du fondu local au dégel quand la piste s'est éloignée ou terminée (s) */
+  thawSeconds = THAW_SECONDS;
   private time = 0;
   private frame = 0;
   private readonly frozen = new Map<number, Frozen>();
   private readonly lastSeen = new Map<number, number>();
   private readonly seedCache = new Map<number, number>();
+  private readonly liveIndex = new Map<number, number>();
   private wasActive = false;
 
   private readonly seedAt: (x: number, y: number, z: number) => number;
@@ -98,57 +206,148 @@ export class FrostHold {
     return new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
   }
 
-  get frozenCount(): number { return this.frozen.size; }
+  /** nombre de gouttes actuellement prises dans la glace (hors copies en cours de fondu de dégel) */
+  get frozenCount(): number {
+    let c = 0;
+    for (const f of this.frozen.values()) if (f.thawStart !== f.thawStart) c++;
+    return c;
+  }
 
-  reset(): void { this.frozen.clear(); this.lastSeen.clear(); this.seedCache.clear(); this.wasActive = false; }
+  /** nombre de copies en cours de fondu de dégel */
+  get thawingCount(): number {
+    let c = 0;
+    for (const f of this.frozen.values()) if (f.thawStart === f.thawStart) c++;
+    return c;
+  }
 
-  /** `n` instances écrites dans `field`, identifiants dans `ids` ; renvoie le nouveau nombre (sans `commit`). */
-  apply(field: DropField, n: number, ids: ArrayLike<number>, dt: number): number {
-    this.time += dt;
+  /** vrai tant que des copies gelées ou en cours de dégel doivent être maintenues */
+  get activeCount(): number { return this.frozen.size; }
+
+  reset(): void { this.frozen.clear(); this.lastSeen.clear(); this.seedCache.clear(); this.liveIndex.clear(); this.wasActive = false; }
+
+  /** `n` instances écrites dans `field`, identifiants publics dans `ids` ; renvoie le nouveau nombre (sans `commit`). */
+  apply(field: DropField, n: number, ids: ArrayLike<number>, dt: number, opts?: FrostApplyOptions): number {
+    this.time += Math.max(0, dt);
     const frost = this.frost;
     if (frost <= 0 && this.frozen.size === 0) { this.wasActive = false; return n; }
     const first = !this.wasActive;
     this.wasActive = true;
     const frame = ++this.frame;
-    // dégel d'abord (avec hystérésis), pour que la goutte du solveur reparaisse dès cette image
-    for (const [id, f] of this.frozen) if (frost < f.seed - 0.02) this.frozen.delete(id);
     const pr = field.posRadius, ns = field.normalStretch, dp = field.dirPend, m = field.misc, fid = field.ids;
+    const keys = opts?.keys ?? ids;
+    const anchorTri = opts?.anchorTri;
+    const anchorUV = opts?.anchorUV;
+    const surface = opts?.surface ?? null;
+    const seedAtAnchor = opts?.seedAtAnchor;
+
+    // Index des gouttes posées présentes dans cette trame (pour décider reprise immédiate vs fondu au dégel)
+    this.liveIndex.clear();
+    for (let i = 0; i < n; i++) {
+      if (m[i * 4 + 1] <= 0.5) this.liveIndex.set(keys[i], i);
+    }
+
+    // 1. Mise à jour de la surface des copies existantes + dégel (hystérésis 0,02)
+    for (const [key, f] of this.frozen) {
+      if (f.tri >= 0 && surface) evalFrozenOnSurface(f, surface);
+      if (f.thawStart !== f.thawStart) {
+        if (frost < f.seed - 0.02) {
+          const li = this.liveIndex.get(key);
+          if (li !== undefined) {
+            const lo = li * 4;
+            const d = Math.hypot(pr[lo] - f.data[0], pr[lo + 1] - f.data[1], pr[lo + 2] - f.data[2]);
+            const near = Math.max(4 * f.data[3], 4e-3);
+            if (d <= near || this.thawSeconds <= 0) {
+              this.frozen.delete(key);
+              continue;
+            }
+          } else if (this.thawSeconds <= 0) {
+            this.frozen.delete(key);
+            continue;
+          }
+          f.thawStart = this.time;
+        }
+      } else {
+        if (frost > f.seed) {
+          f.thawStart = NaN;
+          f.t0 = this.time;
+        } else if (this.time - f.thawStart >= this.thawSeconds) {
+          this.frozen.delete(key);
+        }
+      }
+    }
+
+    // 2. Filtrage des gouttes vivantes : figer, cacher si nées derrière le front, ou faire réapparaître au dégel
     let w = 0;
     for (let i = 0; i < n; i++) {
-      const o = i * 4, id = ids[i];
+      const o = i * 4, pubId = ids[i], key = keys[i];
       if (m[o + 1] > 0.5) { // en vol ; à frost = 1 le live s'arrête : une goutte resterait suspendue en l'air
-        if (frost < 0.999) { copy(field, i, w); fid[w++] = id; }
+        if (frost < 0.999) { copy(field, i, w); fid[w++] = pubId; }
         continue;
       }
-      const known = first || this.lastSeen.has(id);
-      this.lastSeen.set(id, frame);
-      if (this.frozen.has(id)) { this.frozen.get(id)!.frame = frame; continue; }
-      let seed = this.seedCache.get(id);
-      if (seed === undefined) { seed = this.seedAt(pr[o], pr[o + 1], pr[o + 2]); this.seedCache.set(id, seed); }
+      const known = first || this.lastSeen.has(key);
+      this.lastSeen.set(key, frame);
+      const existing = this.frozen.get(key);
+      if (existing) {
+        existing.frame = frame;
+        if (existing.thawStart !== existing.thawStart) continue; // gelée : la piste reste cachée dessous
+        // dégel progressif d'une piste éloignée : réapparition sans saut à travers le support
+        const thawFrac = Math.min(1, Math.max(0, (this.time - existing.thawStart) / Math.max(1e-6, this.thawSeconds)));
+        if (w !== i) copy(field, i, w);
+        m[w * 4] *= thawFrac;
+        fid[w++] = pubId;
+        continue;
+      }
+      const tri = anchorTri ? anchorTri[i] : -1;
+      const u = anchorUV ? anchorUV[i * 2] : 0;
+      const v = anchorUV ? anchorUV[i * 2 + 1] : 0;
+      let seed: number;
+      if (tri >= 0 && seedAtAnchor) {
+        seed = seedAtAnchor(tri, u, v);
+      } else {
+        const cached = this.seedCache.get(key);
+        seed = cached !== undefined ? cached : this.seedAt(pr[o], pr[o + 1], pr[o + 2]);
+        if (cached === undefined) this.seedCache.set(key, seed);
+      }
       if (frost > seed) {
         if (known) {
           const data = new Float32Array(16);
           data.set(pr.subarray(o, o + 4), 0); data.set(ns.subarray(o, o + 4), 4); data.set(dp.subarray(o, o + 4), 8); data.set(m.subarray(o, o + 4), 12);
           data[15] = 0; // plus d'asymétrie de glisse
-          // première image du givre (scène chargée déjà gelée) : gouttes déjà prises, sans animation
-          this.frozen.set(id, { data, t0: first ? this.time - FREEZE_SECONDS : this.time, seed, frame });
-        } else this.lastSeen.delete(id); // née après le front : reste inconnue, donc cachée tant que la zone est gelée
-        continue; // gelée (copie ajoutée plus bas) ou née après le front (cachée)
+          let dirA = 1, dirB = 0;
+          if (tri >= 0 && surface) {
+            surface.normal(tri, u, v, _n);
+            if (triBasis(surface, tri, _n, _t1, _t2)) {
+              dirA = dp[o] * _t1[0] + dp[o + 1] * _t1[1] + dp[o + 2] * _t1[2];
+              dirB = dp[o] * _t2[0] + dp[o + 1] * _t2[1] + dp[o + 2] * _t2[2];
+            }
+          }
+          this.frozen.set(key, {
+            data, publicId: pubId, t0: first ? this.time - FREEZE_SECONDS : this.time,
+            seed, frame, tri, u, v, dirA, dirB, thawStart: NaN,
+          });
+        } else this.lastSeen.delete(key); // née après le front : reste inconnue, donc cachée tant que la zone est gelée
+        continue;
       }
       if (w !== i) copy(field, i, w);
-      fid[w++] = id;
+      fid[w++] = pubId;
     }
-    // copies gelées
-    for (const [id, f] of this.frozen) {
-      if (w >= field.maxInstances) continue;
+
+    // 3. Copies gelées et en cours de dégel (respect strict de field.maxInstances)
+    for (const f of this.frozen.values()) {
+      if (w >= field.maxInstances) break;
       const o = w * 4, d = f.data;
       pr.set(d.subarray(0, 4), o); ns.set(d.subarray(4, 8), o); dp.set(d.subarray(8, 12), o); m.set(d.subarray(12, 16), o);
-      const prog = Math.min(1, (this.time - f.t0) / FREEZE_SECONDS) + Math.min(1, Math.max(0, (frost - f.seed - 0.15) / 0.35));
+      let prog = Math.min(1, (this.time - f.t0) / FREEZE_SECONDS) + Math.min(1, Math.max(0, (frost - f.seed - 0.15) / 0.35));
+      if (f.thawStart === f.thawStart) {
+        const keep = Math.max(0, 1 - (this.time - f.thawStart) / Math.max(1e-6, this.thawSeconds));
+        m[o] *= keep;
+        prog *= keep;
+      }
       m[o + 1] = -Math.max(1e-3, prog);
-      fid[w++] = id;
+      fid[w++] = f.publicId;
     }
     if ((frame & 63) === 0) {
-      for (const [id, fr] of this.lastSeen) if (fr < frame - 2) this.lastSeen.delete(id);
+      for (const [k, fr] of this.lastSeen) if (fr < frame - 2) this.lastSeen.delete(k);
       if (this.seedCache.size > 65536) this.seedCache.clear();
     }
     return w;

@@ -10,6 +10,7 @@ import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestSc
 import { MaskPainter } from './maskPaint.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, PosedProxy, type LiveSim } from './simBridge.ts';
 import { loadGlbScene, sampleSkinPose, type GlbScene } from './glbScene.ts';
+import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSnapshot, type BakeStatus } from './bakeState.ts';
 
 const Q = new URLSearchParams(location.search);
 const qs = (k: string, d: string) => Q.get(k) ?? d;
@@ -62,6 +63,7 @@ const state = {
   /** gouttes et humidité affichées : simulation live ou fichier baké (lecteur), au même instant */
   source: qs('src', 'live'),
   stats: '',
+  bakeStatus: 'à calculer' as BakeStatus,
   bake: 'aucun bake',
   /** masque d'émission (étape 4.1) : pinceau actif (clic gauche peint, clic droit tourne la vue) */
   paint: false,
@@ -84,7 +86,24 @@ const state = {
 };
 /** ?p={"maxDrops":3000,…} : paramètres du solveur imposés par-dessus le preset (contrôles, parité avec le bake en ligne de commande) */
 const paramOverrides: Partial<DropParams> = Q.has('p') ? JSON.parse(Q.get('p')!) : {};
-let params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), ...paramOverrides, seed: state.seed };
+// Identité d'objet conservée pour les liaisons Tweakpane (6.1a) : toujours muter sur place via Object.assign
+const params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), ...paramOverrides, seed: state.seed };
+// État d'aspect persistant lié aux curseurs Tweakpane (6.1a) : survit aux reconstructions de field et wet
+const aspect = {
+  refract: 1,
+  rimDark: 0.7,
+  darken: 0.6,
+  porosity: 0.12,
+  filmHeight: 1,
+  microDensity: qn('micro', 0.12),
+  regrowTime: qn('regrow', 6),
+  condensation: qn('cond', 1),
+  fogScale: 1,
+  fogVeil: 1,
+  caustic: qn('caustic', 0.8),
+  capillaryLength: 0.0027,
+  sag: 1,
+};
 
 let host: THREE.Mesh | null = null;
 let field: DropField | null = null;
@@ -97,12 +116,21 @@ let liveWet: WetSource | null = null;
 /** lecteur du dernier bake et tick du solveur correspondant à τ = 0 */
 let player: DropSweatPlayer | null = null;
 let bakeStart = 0;
+let activeWorker: Worker | null = null;
+let bakeRevision = 0;
+let inFlightBake: BakeSnapshot | null = null;
+let bakedSnapshot: BakeSnapshot | null = null;
+let bakeDone = !Q.has('bake');
+let downloadBtn: any = null;
+let cancelBakeBtn: any = null;
 let evalMs = 0;
 let ts: TestScene = state.scene === 'glb' ? buildScene('sphere') : buildScene(state.scene, { tilt: state.tilt });
 let painter: MaskPainter | null = null;
 /** instant (s simulées) où la buée a été effacée pour se reformer ; null = buée établie */
 let fogStart: number | null = null;
 let frostHold: FrostHold | null = null;
+let liveFrostSeeds: Float32Array | null = null;
+const liveAnchors = { tri: new Int32Array(12000), uv: new Float32Array(24000) };
 /** scène glb chargée, contenu d'un fichier glissé-déposé (remplace l'url) */
 let glb: GlbScene | null = null;
 let dropped: { name: string; data: ArrayBuffer } | null = null;
@@ -113,6 +141,41 @@ let posed: PosedProxy | null = null;
 const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, metal: 0.04 };
 /** aspect par preset (rendu seulement, pas de paramètre du solveur) : densité de micro-condensation */
 const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0, leafRain: 0, dew: 0.35 };
+aspect.microDensity = qn('micro', MICRO[state.preset] ?? 0);
+
+function syncAspect() {
+  if (field) {
+    const du = field.material.dropUniforms;
+    du.contactAngle.value = (params.contactAngle * Math.PI) / 180;
+    du.refract.value = aspect.refract;
+    du.rimDark.value = aspect.rimDark;
+    du.caustic.value = aspect.caustic;
+    du.capillaryLength.value = aspect.capillaryLength;
+    du.sag.value = aspect.sag;
+  }
+  if (wet) {
+    const wu = wet.uniforms;
+    wu.dryTime.value = params.dryTime;
+    wu.metersPerUV.value = ts.metersPerUV;
+    wu.darken.value = aspect.darken;
+    wu.porosity.value = aspect.porosity;
+    wu.filmHeight.value = aspect.filmHeight;
+    wu.microDensity.value = aspect.microDensity;
+    wu.regrowTime.value = aspect.regrowTime;
+    wu.condensation.value = aspect.condensation;
+    wu.fogScale.value = aspect.fogScale;
+    wu.fogVeil.value = aspect.fogVeil;
+    wu.debugView.value = qn('wetdebug', 0);
+  }
+}
+
+function applyPreset(name: string) {
+  state.preset = name;
+  Object.assign(params, DEFAULT_PARAMS, PRESETS[name] ?? {}, paramOverrides, { seed: state.seed });
+  if (!Q.has('micro')) aspect.microDensity = MICRO[name] ?? 0;
+  rebuildSim();
+  pane?.refresh();
+}
 
 function objectGravity(): [number, number, number] {
   // repère du support : rotation monde de l'hôte (nœuds du glb compris)
@@ -124,7 +187,8 @@ function objectGravity(): [number, number, number] {
 /** clé du masque mémorisé : scène, ou fichier pour la scène glb */
 const maskKey = () => (state.scene === 'glb' && glb ? `glb:${glb.file}` : state.scene);
 async function rebuildScene() {
-  player = null; baked = null;
+  cancelBake(false);
+  player = null; baked = null; bakedSnapshot = null;
   if (host) {
     if (field) { host.remove(field); field.dispose(); }
     if (glb && host === glb.mesh) scene.remove(glb.root); else scene.remove(host);
@@ -147,12 +211,14 @@ async function rebuildScene() {
   // givre (PLAN §13.4) : seuil de gel par sommet sur la géométrie de rendu, maintien des gouttes gelées
   {
     const grid = new ProxyVertexGrid(painter.proxy), seeds = frostSeed(painter.proxy, { up: (() => { const v = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion().setFromEuler(ts.rotation).invert()); return [v.x, v.y, v.z] as [number, number, number]; })() });
+    liveFrostSeeds = seeds;
     setFrostSeedAttribute(ts.geometry, grid, seeds);
     frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
   }
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
   if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
+  aspect.porosity = POROSITY[ts.material] ?? 0.12;
   const mat = supportMaterial(ts.material);
   if (glb) {
     host = glb.mesh;
@@ -176,6 +242,7 @@ function rebuildSim() {
   const proxy = painter!.proxy; // masque lu par les sites et la pluie à la construction du solveur
   params.gravity = objectGravity();
   live = createLiveSim(ts, proxy, params, state.wetRes);
+  frostHold?.reset();
   // support animé : pose lue avant chaque tick (comme bakeLoop), gouttes affichées sur la pose courante
   poseSrc = poseData && state.animate ? new SkinPose(poseData, proxy) : null;
   posed = poseSrc ? new PosedProxy(proxy) : null;
@@ -183,17 +250,11 @@ function rebuildSim() {
   const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
   wetTex = texture;
   liveWet = source;
-  if (!wet) wet = applyWetness(host, source, { porosity: POROSITY[ts.material], dryTime: params.dryTime, metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0 });
+  if (!wet) wet = applyWetness(host, source, { porosity: aspect.porosity, dryTime: params.dryTime, metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0 });
   applyWetSource();
   wet.setMask(painter!.isFull() ? null : painter!.updateTexture(live.raster));
-  wet.uniforms.dryTime.value = params.dryTime;
-  wet.uniforms.metersPerUV.value = ts.metersPerUV;
-  wet.uniforms.microDensity.value = qn('micro', MICRO[state.preset] ?? 0);
-  wet.uniforms.debugView.value = qn('wetdebug', 0);
-  wet.uniforms.condensation.value = qn('cond', 1);
-  wet.uniforms.regrowTime.value = qn('regrow', 6);
-  field!.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
-  field!.material.dropUniforms.caustic.value = qn('caustic', 0.8);
+  syncAspect();
+  refreshBakeStatus();
 }
 
 function setCam(name: string) {
@@ -278,8 +339,7 @@ if (!shot) {
 
   const fSim = pane.addFolder({ title: 'Simulation' });
   fSim.addBinding(state, 'preset', { options: Object.fromEntries(PRESET_NAMES.map((s) => [s, s])) }).on('change', () => {
-    params = { ...DEFAULT_PARAMS, ...PRESETS[state.preset], ...paramOverrides, seed: state.seed };
-    rebuildSim(); pane!.refresh();
+    applyPreset(state.preset);
   });
   fSim.addBinding(state, 'seed', { min: 1, max: 999, step: 1 }).on('change', () => { params.seed = state.seed; rebuildSim(); });
   fSim.addBinding(state, 'playing', { label: 'lecture' });
@@ -291,13 +351,13 @@ if (!shot) {
 
   const live_ = (k: keyof DropParams, o: any = {}, rebuild = false) => (f: any) => f.addBinding(params, k, o).on('change', () => {
     if (!live) return;
-    if (rebuild) rebuildSim(); else { live.sim.p = { ...params, gravity: live.sim.p.gravity }; live.sim.applyParams(); live.sim.setGravity(...objectGravity()); }
+    if (rebuild) rebuildSim(); else { live.sim.p = { ...params, gravity: live.sim.p.gravity }; live.sim.applyParams(); live.sim.setGravity(...objectGravity()); refreshBakeStatus(); }
     if (k === 'dryTime' && wet) wet.uniforms.dryTime.value = params.dryTime;
     if (k === 'contactAngle' && field) field.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
   });
   const fE = pane.addFolder({ title: 'Émission', expanded: false });
   live_('mode', { options: { sueur: 'sweat', pluie: 'rain', les_deux: 'both' } }, true)(fE);
-  live_('siteDensity', { min: 1000, max: 80000, step: 500 }, true)(fE);
+  live_('siteDensity', { min: 1000, max: 150000, step: 500 }, true)(fE);
   live_('growthRate', { min: 1e-11, max: 5e-9 })(fE);
   live_('rainRate', { min: 0, max: 120 }, true)(fE);
   const fG = pane.addFolder({ title: 'Glisse', expanded: false });
@@ -310,7 +370,7 @@ if (!shot) {
   const fT = pane.addFolder({ title: 'Traînées', expanded: false });
   live_('filmThickness', { min: 0, max: 5e-5 })(fT);
   live_('trailWidth', { min: 0.2, max: 1.2 })(fT);
-  live_('dryTime', { min: 0.5, max: 60 })(fT);
+  live_('dryTime', { min: 0.5, step: 0.5 })(fT);
   live_('beadFraction', { min: 0, max: 1 })(fT);
   live_('evaporation', { min: 0, max: 5e-5 })(fT);
   const fS = pane.addFolder({ title: 'Surplombs', expanded: false });
@@ -319,23 +379,24 @@ if (!shot) {
   live_('edgeAngle', { min: 10, max: 120 })(fS);
   live_('edgeEscapeSpeed', { min: 0, max: 1 })(fS);
   const fA = pane.addFolder({ title: 'Aspect', expanded: false });
-  live_('contactAngle', { min: 20, max: 110 })(fA);
-  fA.addBinding(field!.material.dropUniforms.refract, 'value', { min: 0, max: 3, label: 'réfraction' });
-  fA.addBinding(field!.material.dropUniforms.rimDark, 'value', { min: 0, max: 1, label: 'bord sombre' });
-  fA.addBinding(wet!.uniforms.darken, 'value', { min: 0, max: 1, label: 'assombrissement' });
-  fA.addBinding(wet!.uniforms.porosity, 'value', { min: 0, max: 1, label: 'porosité' });
-  fA.addBinding(wet!.uniforms.filmHeight, 'value', { min: 0, max: 5, label: 'relief film' });
-  fA.addBinding(wet!.uniforms.microDensity, 'value', { min: 0, max: 1, label: 'micro-condensation' });
-  fA.addBinding(wet!.uniforms.regrowTime, 'value', { min: 0.5, max: 30, label: 'repousse (s)' });
-  fA.addBinding(wet!.uniforms.condensation, 'value', { min: 0, max: 1, label: 'buée' });
-  fA.addBinding(wet!.uniforms.fogScale, 'value', { min: 0.3, max: 3, label: 'taille buée' });
-  fA.addBinding(wet!.uniforms.fogVeil, 'value', { min: 0, max: 2, label: 'voile' });
+  live_('contactAngle', { min: 20, max: 140 })(fA);
+  const aspect_ = (k: keyof typeof aspect, o: any = {}) => fA.addBinding(aspect, k, o).on('change', () => syncAspect());
+  aspect_('refract', { min: 0, max: 3, label: 'réfraction' });
+  aspect_('rimDark', { min: 0, max: 1, label: 'bord sombre' });
+  aspect_('darken', { min: 0, max: 1, label: 'assombrissement' });
+  aspect_('porosity', { min: 0, max: 1, label: 'porosité' });
+  aspect_('filmHeight', { min: 0, max: 5, label: 'relief film' });
+  aspect_('microDensity', { min: 0, max: 1, label: 'micro-condensation' });
+  aspect_('regrowTime', { min: 0.5, max: 30, label: 'repousse (s)' });
+  aspect_('condensation', { min: 0, max: 1, label: 'buée' });
+  aspect_('fogScale', { min: 0.3, max: 3, label: 'taille buée' });
+  aspect_('fogVeil', { min: 0, max: 2, label: 'voile' });
   fA.addBinding(state, 'frost', { min: 0, max: 1, label: 'givre' });
   fA.addBinding(state, 'frostRate', { min: -0.2, max: 0.2, label: 'vitesse givre /s' });
   fA.addButton({ title: 'Rembuer' }).on('click', () => { fogStart = live ? live.sim.tick * DT : 0; });
-  fA.addBinding(field!.material.dropUniforms.caustic, 'value', { min: 0, max: 2, label: 'caustique' });
-  fA.addBinding(field!.material.dropUniforms.capillaryLength, 'value', { min: 0.0005, max: 0.01, step: 0.0001, label: 'long. capillaire (m)' });
-  fA.addBinding(field!.material.dropUniforms.sag, 'value', { min: 0, max: 3, label: 'affaissement' });
+  aspect_('caustic', { min: 0, max: 2, label: 'caustique' });
+  aspect_('capillaryLength', { min: 0.0005, max: 0.01, step: 0.0001, label: 'long. capillaire (m)' });
+  aspect_('sag', { min: 0, max: 3, label: 'affaissement' });
   const fM = pane.addFolder({ title: 'Masque', expanded: state.paint || state.showMask });
   fM.addBinding(state, 'paint', { label: 'pinceau' }).on('change', () => setPaintMode());
   fM.addBinding(state, 'brushMode', { options: { peindre: 'paint', effacer: 'erase' }, label: 'mode' });
@@ -348,15 +409,18 @@ if (!shot) {
   fM.addBinding(state, 'maskInfo', { readonly: true, label: '' });
 
   const fB = pane.addFolder({ title: 'Bake' });
+  fB.addBinding(state, 'bakeStatus', { readonly: true, label: 'état' });
   fB.addButton({ title: 'Baker la boucle' }).on('click', () => startBake());
-  fB.addBinding(state, 'bakeRes', { options: { '1024²': 1024, '2048²': 2048, '4096²': 4096 }, label: 'carte' });
+  cancelBakeBtn = fB.addButton({ title: 'Annuler le bake' }).on('click', () => cancelBake(true));
+  fB.addBinding(state, 'bakeRes', { options: { '1024²': 1024, '2048²': 2048, '4096²': 4096 }, label: 'carte' }).on('change', () => refreshBakeStatus());
   fB.addBinding(state, 'showBaked', { label: 'carte bakée' }).on('change', () => applyWetSource());
   fB.addBinding(state, 'source', { options: { live: 'live', fichier: 'file' }, label: 'lecture' }).on('change', () => applyWetSource());
   fB.addBinding(state, 'periodic', { label: 'forçage périodique' }).on('change', () => rebuildSim());
-  fB.addButton({ title: 'Télécharger .dsweat' }).on('click', () => downloadBake());
+  downloadBtn = fB.addButton({ title: 'Télécharger .dsweat' }).on('click', () => downloadBake());
   fB.addBinding(state, 'bake', { readonly: true, multiline: true, rows: 7, label: '' });
   const fD = pane.addFolder({ title: 'Diagnostic' });
   fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 7, label: '' });
+  updateBakeButtons();
 }
 
 // ---------------------------------------------------------------- masque peint
@@ -429,50 +493,160 @@ function applyWetSource() {
   const s = (state.showBaked || (state.source === 'file' && player)) && bakedWet ? bakedWet : liveWet;
   if (s) wet.setSource(s);
 }
-let baking = false;
-let bakeDone = !Q.has('bake');
-function startBake() {
-  if (baking) return;
-  baking = true; baked = null;
+
+function currentBakeSpec(): BakeInputSpec {
   const g = ts.geometry;
-  const req = {
+  const sc = new THREE.Vector3(1, 1, 1);
+  if (host) host.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), sc);
+  const uvAttr = g.getAttribute(uvAttrOf(ts));
+  return {
     positions: Float32Array.from(g.getAttribute('position').array as Float32Array),
     indices: g.index ? Uint32Array.from(g.index.array as ArrayLike<number>) : null,
-    uvs: g.getAttribute(uvAttrOf(ts)) ? Float32Array.from(g.getAttribute(uvAttrOf(ts)).array as Float32Array) : null,
-    uvChannel: ts.uvChannel ?? 0,
-    params: { ...params, gravity: objectGravity() }, wetRes: state.bakeRes, metersPerUV: ts.metersPerUV,
-    mask: painter!.isFull() ? null : painter!.toSource(),
+    uvs: uvAttr ? Float32Array.from(uvAttr.array as Float32Array) : null,
+    uvChannel: (ts.uvChannel ?? 0) as 0 | 1,
+    metersPerUV: ts.metersPerUV,
+    scale: [sc.x, sc.y, sc.z],
+    mask: painter && !painter.isFull() ? painter.toSource() : null,
+    gravity: objectGravity(),
+    params: { ...params, gravity: objectGravity() },
     pose: poseSrc ? poseData : null,
+    wetRes: state.bakeRes,
   };
-  const w = new Worker(new URL('./bakeWorker.ts', import.meta.url), { type: 'module' });
-  const t0 = performance.now();
+}
+
+function currentBakeFingerprint(): string {
+  return computeBakeFingerprint(currentBakeSpec());
+}
+
+function updateBakeButtons() {
+  if (downloadBtn) downloadBtn.disabled = state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot;
+  if (cancelBakeBtn) cancelBakeBtn.disabled = !activeWorker;
+}
+
+function refreshBakeStatus() {
+  if (!painter) return;
+  const fp = currentBakeFingerprint();
+  if (activeWorker && inFlightBake) {
+    if (inFlightBake.fingerprint !== fp) {
+      // Entrées modifiées pendant le calcul (6.1a) : invalider la réponse tardive de A
+      inFlightBake = null;
+      activeWorker.terminate();
+      activeWorker = null;
+      bakeDone = true;
+      state.bakeStatus = baked && bakedSnapshot ? 'obsolète' : 'à calculer';
+      state.bake = 'entrées modifiées pendant le bake : relancer le calcul';
+    } else {
+      state.bakeStatus = 'en cours';
+    }
+  } else if (baked && bakedSnapshot) {
+    state.bakeStatus = bakedSnapshot.fingerprint === fp ? 'prêt' : 'obsolète';
+  } else if (state.bakeStatus !== 'échec') {
+    state.bakeStatus = 'à calculer';
+  }
+  updateBakeButtons();
+}
+
+function cancelBake(updateUi = true) {
+  if (activeWorker) {
+    activeWorker.terminate();
+    activeWorker = null;
+  }
+  inFlightBake = null;
+  bakeRevision++;
+  bakeDone = true;
+  if (updateUi) {
+    if (baked && bakedSnapshot) {
+      state.bakeStatus = bakedSnapshot.fingerprint === currentBakeFingerprint() ? 'prêt' : 'obsolète';
+    } else {
+      state.bakeStatus = 'à calculer';
+    }
+    state.bake = 'bake annulé';
+    updateBakeButtons();
+    pane?.refresh();
+  }
+}
+
+function startBake(opts?: { forceError?: string }) {
+  cancelBake(false);
+  const id = ++bakeRevision;
+  const spec = currentBakeSpec();
+  const fp = computeBakeFingerprint(spec);
+  const sceneLabel = state.scene === 'glb' && glb ? glb.file.replace(/\.glb$/i, '') : state.scene;
+  const snap: BakeSnapshot = { id, fingerprint: fp, sceneLabel, preset: state.preset, seed: params.seed, wetRes: state.bakeRes };
+  inFlightBake = snap;
+  bakeDone = false;
+  state.bakeStatus = 'en cours';
   state.bake = 'bake en cours…';
+  updateBakeButtons();
+
+  const w = new Worker(new URL('./bakeWorker.ts', import.meta.url), { type: 'module' });
+  activeWorker = w;
+  const t0 = performance.now();
   w.onmessage = (e) => {
     const m = e.data;
+    // Ignorer toute réponse tardive d'une révision remplacée ou annulée (6.1a)
+    if (m.id !== bakeRevision || activeWorker !== w || !inFlightBake || inFlightBake.id !== id) return;
     if (m.kind === 'progress') { state.bake = m.msg; return; }
-    baking = false; w.terminate(); bakeDone = true;
-    if (m.kind === 'error') { state.bake = `échec : ${m.msg}`; console.error(m.msg); return; }
+    activeWorker = null;
+    w.terminate();
+    bakeDone = true;
+    const finishedSnap = inFlightBake;
+    inFlightBake = null;
+    if (m.kind === 'error') {
+      state.bakeStatus = 'échec';
+      state.bake = `échec : ${m.msg}`;
+      console.error(m.msg);
+      updateBakeButtons();
+      pane?.refresh();
+      return;
+    }
+    // Vérification finale : une réponse tardive après changement d'entrées ne remplace ni le lecteur ni le fichier
+    if (currentBakeFingerprint() !== finishedSnap.fingerprint) {
+      state.bakeStatus = baked && bakedSnapshot ? 'obsolète' : 'à calculer';
+      state.bake = 'résultat ignoré (entrées modifiées pendant le calcul)';
+      updateBakeButtons();
+      pane?.refresh();
+      return;
+    }
     const r = m.report;
-    const f = useBaked(m.bytes, r.periods * loopTicksOf(params.loopDuration));
+    const f = useBaked(m.bytes, r.periods * loopTicksOf(spec.params.loopDuration));
+    bakedSnapshot = finishedSnap;
+    state.bakeStatus = 'prêt';
     const kind = r.kind === 'exact' ? `exacte${r.cycle > 1 ? `, ${r.cycle} périodes` : ''}` : 'approchée';
-    state.bake = `boucle ${kind} ${(r.loopTicks / 120).toFixed(1)} s
-` +
-      (r.kind === 'exact' ? `convergée en ${r.periods} périodes
-` : `${r.stitched} raccords, ${r.periods} périodes
-`) +
-      `pistes ${r.tracks}  arcs ${r.arcs}
-clés ${r.keys}
-` +
-      `simultanées max ${r.maxConcurrent}
-` +
-      (r.pose ? `clip « ${r.pose.clip} » × ${r.pose.cycles}${r.pose.stretch !== 1 ? ` (étiré ${((r.pose.stretch - 1) * 100).toFixed(1)} %)` : ''}
-` : '') +
-      `fichier ${(r.bytes / 1e6).toFixed(2)} Mo${f.mask ? `, masque ${f.mask.width}²` : ''}
-` +
+    state.bake = `boucle ${kind} ${(r.loopTicks / 120).toFixed(1)} s\n` +
+      (r.kind === 'exact' ? `convergée en ${r.periods} périodes\n` : `${r.stitched} raccords, ${r.periods} périodes\n`) +
+      `pistes ${r.tracks}  arcs ${r.arcs}\nclés ${r.keys}\n` +
+      `simultanées max ${r.maxConcurrent}\n` +
+      (r.pose ? `clip « ${r.pose.clip} » × ${r.pose.cycles}${r.pose.stretch !== 1 ? ` (étiré ${((r.pose.stretch - 1) * 100).toFixed(1)} %)` : ''}\n` : '') +
+      `fichier ${(r.bytes / 1e6).toFixed(2)} Mo${f.mask ? `, masque ${f.mask.width}²` : ''}\n` +
       `durée ${((performance.now() - t0) / 1000).toFixed(1)} s, solveur ${m.engine === 'wasm' ? 'Rust (WebAssembly)' : 'TypeScript'}`;
-    (window as any).__bake = { ...r, hashes: undefined, engine: m.engine };
+    (window as any).__bake = { ...r, hashes: undefined, engine: m.engine, revision: id, fingerprint: finishedSnap.fingerprint, filename: bakedFilename(finishedSnap) };
+    updateBakeButtons();
+    pane?.refresh();
   };
-  w.postMessage(req);
+  w.onerror = (err) => {
+    if (activeWorker !== w) return;
+    activeWorker = null;
+    inFlightBake = null;
+    bakeDone = true;
+    state.bakeStatus = 'échec';
+    state.bake = `échec worker : ${err.message || 'erreur inconnue'}`;
+    updateBakeButtons();
+    pane?.refresh();
+  };
+  w.postMessage({
+    id,
+    positions: spec.positions,
+    indices: spec.indices,
+    uvs: spec.uvs,
+    uvChannel: spec.uvChannel,
+    params: spec.params,
+    wetRes: spec.wetRes,
+    metersPerUV: spec.metersPerUV,
+    mask: spec.mask,
+    pose: spec.pose,
+    ...(opts?.forceError ? { forceError: opts.forceError } : {}),
+  });
 }
 /**
  * Fichier baké joué sur le support courant (bake du Studio, ou `?dsweat=<url>` : fichier du bake en ligne de commande).
@@ -493,10 +667,10 @@ function useBaked(bytes: Uint8Array, start: number) {
   return f;
 }
 function downloadBake() {
-  if (!baked) return;
+  if (state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot) return;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([baked as BlobPart], { type: 'application/octet-stream' }));
-  a.download = `${state.scene}-${state.preset}-${state.seed}.dsweat`;
+  a.download = bakedFilename(bakedSnapshot);
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -557,6 +731,40 @@ async function downloadGlb() {
   },
 };
 (window as any).__exportGlb = async () => { const b = await exportGlb(); return b ? Array.from(new Uint8Array(b)) : null; };
+// API de test contrôlé pour la recette Playwright 6.1a (PLAN §14.3)
+(window as any).__studio = {
+  state,
+  params,
+  aspect,
+  applyPreset,
+  rebuildScene,
+  rebuildSim,
+  setCam,
+  syncAspect,
+  startBake,
+  cancelBake,
+  refreshBakeStatus,
+  getBakeStatus: () => state.bakeStatus,
+  getBakeFilename: () => (state.bakeStatus === 'prêt' && baked && bakedSnapshot ? bakedFilename(bakedSnapshot) : null),
+  isDownloadDisabled: () => (downloadBtn ? Boolean(downloadBtn.disabled) : state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot),
+  getBakedBytes: () => (state.bakeStatus === 'prêt' && baked ? Array.from(baked) : null),
+  getCurrentFingerprint: () => currentBakeFingerprint(),
+  getSimParams: () => (live ? { ...live.sim.p } : null),
+  getMaterialUniforms: () => ({
+    refract: field?.material.dropUniforms.refract.value ?? null,
+    contactAngleDeg: field ? +(field.material.dropUniforms.contactAngle.value * 180 / Math.PI).toFixed(4) : null,
+    porosity: wet?.uniforms.porosity.value ?? null,
+    microDensity: wet?.uniforms.microDensity.value ?? null,
+    dryTime: wet?.uniforms.dryTime.value ?? null,
+  }),
+  setMaskFraction: (v: number) => { if (!painter) return; painter.fill(v); commitMask(); },
+  loadGlbBytes: async (name: string, bytes: number[]) => {
+    dropped = { name, data: new Uint8Array(bytes).buffer };
+    state.scene = 'glb';
+    await rebuildScene();
+    pane?.refresh();
+  },
+};
 if (Q.has('bake')) startBake();
 else if (Q.has('dsweat')) {
   // fichier baké ailleurs (bake en ligne de commande) : joué tel quel, τ = temps simulé (`t=` choisit l'instant)
@@ -585,16 +793,24 @@ renderer.setAnimationLoop(() => {
     const sim = live.sim;
     applyDisplayPose();
     if (state.source === 'file' && player) {
-      // même instant que le live : τ = (tick − début de l'enregistrement) modulo la boucle
+      // même instant que le live, sans déclencher de réinitialisation du givre à chaque image (6.1b.4)
       player.intensity = state.intensity;
-      player.seek((sim.tick - bakeStart) / 120);
-      player.update(0, camera);
+      player.syncTime((sim.tick - bakeStart) / 120, dt, camera);
       evalMs = evalMs * 0.9 + player.stats.evalMs * 0.1;
     } else {
-      let n = fillFromSim(sim, field, state.intensity, posed, live.blend);
-      if (frostHold && (state.frost > 0 || frostHold.frozenCount > 0)) {
+      let n = fillFromSim(sim, field, state.intensity, posed, live.blend, liveAnchors);
+      if (frostHold && (state.frost > 0 || frostHold.activeCount > 0)) {
         frostHold.frost = state.frost;
-        n = frostHold.apply(field, n, field.ids, dt);
+        const seeds = liveFrostSeeds, px = live.proxy;
+        n = frostHold.apply(field, n, field.ids, dt, {
+          anchorTri: liveAnchors.tri,
+          anchorUV: liveAnchors.uv,
+          surface: posed,
+          seedAtAnchor: seeds ? (tri, u, v) => {
+            const t3 = tri * 3, w = 1 - u - v;
+            return w * seeds[px.tri[t3]] + u * seeds[px.tri[t3 + 1]] + v * seeds[px.tri[t3 + 2]];
+          } : undefined,
+        });
         field.commit(n);
       }
     }

@@ -1,5 +1,4 @@
 #include "DropSweatFrost.h"
-#include "DropSweatEvaluator.h"
 
 namespace
 {
@@ -28,6 +27,22 @@ namespace
 	{
 		return FIntVector(int32(FMath::FloorToDouble(P.X / Cell)), int32(FMath::FloorToDouble(P.Y / Cell)), int32(FMath::FloorToDouble(P.Z / Cell)));
 	}
+
+	bool TriBasis(const IDropSweatSurface& Surface, const FDropSweatSpace& Space, int32 Tri, const FVector3d& N, FVector3d& OutT1, FVector3d& OutT2)
+	{
+		double P0[3], P1[3];
+		Surface.Position(uint32(Tri), 0.0, 0.0, P0);
+		Surface.Position(uint32(Tri), 1.0, 0.0, P1);
+		const FVector3d FP0 = Space.IsIdentity() ? FVector3d(P0[0], P0[1], P0[2]) : Space.Point(P0[0], P0[1], P0[2]);
+		const FVector3d FP1 = Space.IsIdentity() ? FVector3d(P1[0], P1[1], P1[2]) : Space.Point(P1[0], P1[1], P1[2]);
+		FVector3d E = FP1 - FP0;
+		E -= N * FVector3d::DotProduct(E, N);
+		const double L = E.Size();
+		if (L < 1e-12) return false;
+		OutT1 = E / L;
+		OutT2 = FVector3d::CrossProduct(N, OutT1);
+		return true;
+	}
 }
 
 double DropSweatFrost::ValueNoise3(double X, double Y, double Z, uint32 Seed)
@@ -46,12 +61,12 @@ double DropSweatFrost::ValueNoise3(double X, double Y, double Z, uint32 Seed)
 	return Y0 + (Y1 - Y0) * Sz;
 }
 
-TArray<float> DropSweatFrost::ComputeSeeds(TConstArrayView<FVector3f> Positions, TConstArrayView<uint32> Indices, const FSeedOptions& O)
+DropSweatFrost::FFrostBase DropSweatFrost::ComputeBase(TConstArrayView<FVector3f> Positions, TConstArrayView<uint32> Indices, const FSeedOptions& O)
 {
+	FFrostBase Base;
 	const int32 NSrc = Positions.Num();
-	TArray<float> Out;
-	Out.Init(0.5f, NSrc);
-	if (NSrc == 0) return Out;
+	Base.NumSourceVerts = NSrc;
+	if (NSrc == 0) return Base;
 
 	// --- soudure (buildProxy) : grille de pas eps, recherche dans les 27 cases voisines
 	FVector3d Mn(TNumericLimits<double>::Max()), Mx(-TNumericLimits<double>::Max());
@@ -59,8 +74,7 @@ TArray<float> DropSweatFrost::ComputeSeeds(TConstArrayView<FVector3f> Positions,
 	const double Diag = (Mx - Mn).Size();
 	const double Eps = FMath::Max(1e-6, 1e-6 * (Diag > 0 ? Diag : 1.0));
 	TMap<FIntVector, TArray<int32>> WeldGrid;
-	TArray<int32> SrcToProxy;
-	SrcToProxy.SetNumUninitialized(NSrc);
+	Base.SrcToProxy.SetNumUninitialized(NSrc);
 	TArray<FVector3d> Pos;
 	for (int32 I = 0; I < NSrc; ++I)
 	{
@@ -78,9 +92,10 @@ TArray<float> DropSweatFrost::ComputeSeeds(TConstArrayView<FVector3f> Positions,
 			Found = Pos.Add(P);
 			WeldGrid.FindOrAdd(C).Add(Found);
 		}
-		SrcToProxy[I] = Found;
+		Base.SrcToProxy[I] = Found;
 	}
 	const int32 NV = Pos.Num();
+	Base.NumProxyVerts = NV;
 
 	// --- triangles valides, normales et aires
 	TArray<FIntVector> Tri;
@@ -89,7 +104,7 @@ TArray<float> DropSweatFrost::ComputeSeeds(TConstArrayView<FVector3f> Positions,
 	for (int32 T = 0; T + 2 < Indices.Num(); T += 3)
 	{
 		if (int32(Indices[T]) >= NSrc || int32(Indices[T + 1]) >= NSrc || int32(Indices[T + 2]) >= NSrc) continue;
-		const int32 A = SrcToProxy[Indices[T]], B = SrcToProxy[Indices[T + 1]], C = SrcToProxy[Indices[T + 2]];
+		const int32 A = Base.SrcToProxy[Indices[T]], B = Base.SrcToProxy[Indices[T + 1]], C = Base.SrcToProxy[Indices[T + 2]];
 		if (A == B || B == C || A == C) continue;
 		const FVector3d Nr = FVector3d::CrossProduct(Pos[B] - Pos[A], Pos[C] - Pos[A]);
 		const double L = Nr.Size();
@@ -161,22 +176,97 @@ TArray<float> DropSweatFrost::ComputeSeeds(TConstArrayView<FVector3f> Positions,
 		}
 	}
 
-	// --- seuil
-	const double Ul = O.Up.Size() > 0 ? O.Up.Size() : 1.0;
-	TArray<float> Proxy;
-	Proxy.SetNumUninitialized(NV);
+	// --- base indépendante de l'orientation Up
+	Base.BaseTerm.SetNumUninitialized(NV);
+	Base.ProxyNormal.SetNumUninitialized(NV);
 	for (int32 V = 0; V < NV; ++V)
 	{
 		const double L = VN[V].Size() > 0 ? VN[V].Size() : 1.0;
-		const double Sky = FVector3d::DotProduct(VN[V], O.Up) / (L * Ul);
+		Base.ProxyNormal[V] = VN[V] / L;
 		const double Edge = FMath::Min(1.0, Dist[V] / O.Reach);
 		const FVector3d Q = Pos[V] / O.NoiseScale;
 		const double Noise = 0.6 * ValueNoise3(Q.X, Q.Y, Q.Z, O.Seed) + 0.4 * ValueNoise3(Q.X * 2.7, Q.Y * 2.7, Q.Z * 2.7, O.Seed + 1);
-		const double S = 0.12 + 0.45 * Edge + 0.22 * (0.5 - 0.5 * Sky) + 0.22 * Noise;
+		Base.BaseTerm[V] = 0.12 + 0.45 * Edge + 0.22 * Noise;
+	}
+	return Base;
+}
+
+TArray<float> DropSweatFrost::ComputeSeedsFromBase(const FFrostBase& Base, const FVector3d& Up)
+{
+	TArray<float> Out;
+	Out.Init(0.5f, Base.NumSourceVerts);
+	if (!Base.IsValid()) return Out;
+	const double Ul = Up.Size() > 0 ? Up.Size() : 1.0;
+	const FVector3d U = Up / Ul;
+	TArray<float> Proxy;
+	Proxy.SetNumUninitialized(Base.NumProxyVerts);
+	for (int32 V = 0; V < Base.NumProxyVerts; ++V)
+	{
+		const double Sky = FVector3d::DotProduct(Base.ProxyNormal[V], U);
+		const double S = Base.BaseTerm[V] + 0.22 * (0.5 - 0.5 * Sky);
 		Proxy[V] = float(FMath::Clamp(S, 0.05, 0.95));
 	}
-	for (int32 I = 0; I < NSrc; ++I) Out[I] = Proxy[SrcToProxy[I]];
+	for (int32 I = 0; I < Base.NumSourceVerts; ++I) Out[I] = Proxy[Base.SrcToProxy[I]];
 	return Out;
+}
+
+TArray<float> DropSweatFrost::ComputeSeeds(TConstArrayView<FVector3f> Positions, TConstArrayView<uint32> Indices, const FSeedOptions& O)
+{
+	return ComputeSeedsFromBase(ComputeBase(Positions, Indices, O), O.Up);
+}
+
+TArray<uint8> DropSweatFrost::RasterizeSeedsToUV(TConstArrayView<uint32> Indices, TConstArrayView<FVector2f> CornerUV, TConstArrayView<float> Seeds, int32 Res)
+{
+	TArray<uint8> Px;
+	Px.Init(0, Res * Res);
+	TBitArray<> Set(false, Res * Res);
+	const int32 NT = FMath::Min(Indices.Num(), CornerUV.Num()) / 3;
+	for (int32 T = 0; T < NT; ++T)
+	{
+		FVector2f Uv[3];
+		float Sv[3];
+		for (int32 K = 0; K < 3; ++K)
+		{
+			Uv[K] = CornerUV[T * 3 + K] * float(Res);
+			const uint32 V = Indices[T * 3 + K];
+			Sv[K] = Seeds.IsValidIndex(int32(V)) ? Seeds[V] : 0.5f;
+		}
+		const float Area = (Uv[1].X - Uv[0].X) * (Uv[2].Y - Uv[0].Y) - (Uv[2].X - Uv[0].X) * (Uv[1].Y - Uv[0].Y);
+		if (FMath::Abs(Area) < 1e-12f) continue;
+		const int32 X0 = FMath::Clamp(FMath::FloorToInt32(FMath::Min3(Uv[0].X, Uv[1].X, Uv[2].X)), 0, Res - 1);
+		const int32 X1 = FMath::Clamp(FMath::CeilToInt32(FMath::Max3(Uv[0].X, Uv[1].X, Uv[2].X)), 0, Res - 1);
+		const int32 Y0 = FMath::Clamp(FMath::FloorToInt32(FMath::Min3(Uv[0].Y, Uv[1].Y, Uv[2].Y)), 0, Res - 1);
+		const int32 Y1 = FMath::Clamp(FMath::CeilToInt32(FMath::Max3(Uv[0].Y, Uv[1].Y, Uv[2].Y)), 0, Res - 1);
+		for (int32 Y = Y0; Y <= Y1; ++Y) for (int32 X = X0; X <= X1; ++X)
+		{
+			const FVector2f P(X + 0.5f, Y + 0.5f);
+			const float W1 = ((P.X - Uv[0].X) * (Uv[2].Y - Uv[0].Y) - (Uv[2].X - Uv[0].X) * (P.Y - Uv[0].Y)) / Area;
+			const float W2 = ((Uv[1].X - Uv[0].X) * (P.Y - Uv[0].Y) - (P.X - Uv[0].X) * (Uv[1].Y - Uv[0].Y)) / Area;
+			const float W0 = 1.f - W1 - W2;
+			if (W0 < -1e-4f || W1 < -1e-4f || W2 < -1e-4f) continue;
+			Px[Y * Res + X] = uint8(FMath::Clamp(FMath::RoundToInt32((W0 * Sv[0] + W1 * Sv[1] + W2 * Sv[2]) * 255.f), 0, 255));
+			Set[Y * Res + X] = true;
+		}
+	}
+	for (int32 Pass = 0; Pass < 4; ++Pass)
+	{
+		TBitArray<> Next = Set;
+		for (int32 Y = 0; Y < Res; ++Y) for (int32 X = 0; X < Res; ++X)
+		{
+			if (Set[Y * Res + X]) continue;
+			int32 Sum = 0, N = 0;
+			for (const FIntPoint D : { FIntPoint(1, 0), FIntPoint(-1, 0), FIntPoint(0, 1), FIntPoint(0, -1) })
+			{
+				const int32 Xn = X + D.X, Yn = Y + D.Y;
+				if (Xn < 0 || Yn < 0 || Xn >= Res || Yn >= Res || !Set[Yn * Res + Xn]) continue;
+				Sum += Px[Yn * Res + Xn]; ++N;
+			}
+			if (N) { Px[Y * Res + X] = uint8(Sum / N); Next[Y * Res + X] = true; }
+		}
+		Set = MoveTemp(Next);
+	}
+	for (int32 I = 0; I < Res * Res; ++I) if (!Set[I]) Px[I] = 128;
+	return Px;
 }
 
 void FDropSweatFrostHold::SetSeeds(TArray<FVector3f> InPoints, TArray<float> InSeeds)
@@ -224,26 +314,108 @@ float FDropSweatFrostHold::SeedAt(const FVector3f& P) const
 	return Best >= 0 ? Seeds[Best] : 0.5f;
 }
 
+int32 FDropSweatFrostHold::FrozenCount() const
+{
+	int32 C = 0;
+	for (const TPair<int32, FFrozen>& Kv : Frozen) if (!Kv.Value.bThawing) ++C;
+	return C;
+}
+
+int32 FDropSweatFrostHold::ThawingCount() const
+{
+	int32 C = 0;
+	for (const TPair<int32, FFrozen>& Kv : Frozen) if (Kv.Value.bThawing) ++C;
+	return C;
+}
+
 void FDropSweatFrostHold::Reset()
 {
 	Frozen.Reset();
 	LastSeen.Reset();
 	SeedCache.Reset();
+	LiveIndex.Reset();
 	bWasActive = false;
 }
 
-void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt)
+void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt, const FApplyContext* Ctx)
 {
-	Time += Dt;
+	Time += FMath::Max(0.0, Dt);
 	const float Fr = Frost;
 	if (Fr <= 0.f && Frozen.Num() == 0) { bWasActive = false; return; }
 	const bool bFirst = !bWasActive;
 	bWasActive = true;
 	const uint32 Fi = ++FrameIndex;
-	// dégel d'abord (avec hystérésis), pour que la goutte du fichier reparaisse dès cette image
-	for (auto It = Frozen.CreateIterator(); It; ++It) if (Fr < It.Value().Seed - 0.02f) It.RemoveCurrent();
+	const bool bHasAnchors = F.AnchorTri.Num() >= F.Num && F.AnchorUV.Num() >= F.Num;
+	const IDropSweatSurface* Surface = Ctx ? Ctx->Surface : nullptr;
+	const FDropSweatSpace Space = Ctx ? Ctx->Space : FDropSweatSpace();
+	const double Scale = Space.Scale;
 
-	auto Move = [&F](int32 From, int32 To)
+	// Index des gouttes posées présentes dans cette trame (décision reprise immédiate vs fondu au dégel)
+	LiveIndex.Reset();
+	for (int32 I = 0; I < F.Num; ++I)
+	{
+		if (F.Kind[I] == 0 && F.Misc[I].Y <= 0.5f) LiveIndex.Add(F.Source[I], I);
+	}
+
+	// 1. Mise à jour sur la surface courante (skinning) + gestion du dégel (hystérésis 0,02)
+	for (auto It = Frozen.CreateIterator(); It; ++It)
+	{
+		FFrozen& Z = It.Value();
+		if (Z.AnchorTri >= 0 && Surface)
+		{
+			double P[3], N[3];
+			Surface->Position(uint32(Z.AnchorTri), Z.AnchorU, Z.AnchorV, P);
+			Surface->Normal(uint32(Z.AnchorTri), Z.AnchorU, Z.AnchorV, N);
+			const FVector3d FP = Space.IsIdentity() ? FVector3d(P[0], P[1], P[2]) : Space.Point(P[0], P[1], P[2]);
+			const FVector3d FN = (Space.IsIdentity() ? FVector3d(N[0], N[1], N[2]) : Space.Direction(N[0], N[1], N[2])).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector3d(0, 0, 1));
+			Z.PosRadius.X = float(FP.X); Z.PosRadius.Y = float(FP.Y); Z.PosRadius.Z = float(FP.Z);
+			Z.NormalStretch.X = float(FN.X); Z.NormalStretch.Y = float(FN.Y); Z.NormalStretch.Z = float(FN.Z);
+			FVector3d T1, T2;
+			if (TriBasis(*Surface, Space, Z.AnchorTri, FN, T1, T2))
+			{
+				const FVector3d D = (Z.DirA * T1 + Z.DirB * T2).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, T1);
+				Z.DirPend.X = float(D.X); Z.DirPend.Y = float(D.Y); Z.DirPend.Z = float(D.Z);
+			}
+		}
+		if (!Z.bThawing)
+		{
+			if (Fr < Z.Seed - 0.02f)
+			{
+				if (const int32* Li = LiveIndex.Find(It.Key()))
+				{
+					const FVector3d LP(F.PosRadius[*Li].X, F.PosRadius[*Li].Y, F.PosRadius[*Li].Z);
+					const FVector3d ZP(Z.PosRadius.X, Z.PosRadius.Y, Z.PosRadius.Z);
+					const double Near = FMath::Max(4.0 * double(Z.PosRadius.W), 4e-3 * Scale);
+					if (FVector3d::Dist(LP, ZP) <= Near || ThawDuration <= 0.0)
+					{
+						It.RemoveCurrent();
+						continue;
+					}
+				}
+				else if (ThawDuration <= 0.0)
+				{
+					It.RemoveCurrent();
+					continue;
+				}
+				Z.bThawing = true;
+				Z.ThawStart = Time;
+			}
+		}
+		else
+		{
+			if (Fr > Z.Seed)
+			{
+				Z.bThawing = false;
+				Z.T0 = Time;
+			}
+			else if (Time - Z.ThawStart >= ThawDuration)
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
+
+	auto Move = [&F, bHasAnchors](int32 From, int32 To)
 	{
 		if (From == To) return;
 		F.PosRadius[To] = F.PosRadius[From];
@@ -254,22 +426,53 @@ void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt)
 		F.Kind[To] = F.Kind[From];
 		F.Time[To] = F.Time[From];
 		F.Source[To] = F.Source[From];
+		if (bHasAnchors)
+		{
+			F.AnchorTri[To] = F.AnchorTri[From];
+			F.AnchorUV[To] = F.AnchorUV[From];
+		}
 	};
+
+	auto SampleSeed = [&](int32 I, int32 Id, int32 Tri, float U, float V) -> float
+	{
+		if (Tri >= 0 && Ctx && Ctx->VertexSeeds.Num() > 0 && Ctx->Indices.Num() >= (Tri + 1) * 3)
+		{
+			const uint32 A = Ctx->Indices[Tri * 3], B = Ctx->Indices[Tri * 3 + 1], C = Ctx->Indices[Tri * 3 + 2];
+			if (Ctx->VertexSeeds.IsValidIndex(int32(A)) && Ctx->VertexSeeds.IsValidIndex(int32(B)) && Ctx->VertexSeeds.IsValidIndex(int32(C)))
+			{
+				const float W = 1.f - U - V;
+				return W * Ctx->VertexSeeds[A] + U * Ctx->VertexSeeds[B] + V * Ctx->VertexSeeds[C];
+			}
+		}
+		float* Cached = SeedCache.Find(Id);
+		return Cached ? *Cached : SeedCache.Add(Id, SeedAt(FVector3f(F.PosRadius[I].X, F.PosRadius[I].Y, F.PosRadius[I].Z)));
+	};
+
+	// 2. Filtrage des gouttes vivantes
 	int32 W = 0;
 	for (int32 I = 0; I < F.Num; ++I)
 	{
 		const int32 Id = F.Source[I];
 		if (F.Kind[I] != 0 || F.Misc[I].Y > 0.5f)
 		{
-			// en vol ; à Frost = 1 plus rien ne coule (référence live), une goutte resterait suspendue
 			if (Fr < 0.999f) Move(I, W++);
 			continue;
 		}
 		const bool bKnown = bFirst || LastSeen.Contains(Id);
 		LastSeen.Add(Id, Fi);
-		if (FFrozen* Fz = Frozen.Find(Id)) { (void)Fz; continue; }
-		float* Cached = SeedCache.Find(Id);
-		const float Seed = Cached ? *Cached : SeedCache.Add(Id, SeedAt(FVector3f(F.PosRadius[I].X, F.PosRadius[I].Y, F.PosRadius[I].Z)));
+		if (FFrozen* Fz = Frozen.Find(Id))
+		{
+			if (!Fz->bThawing) continue; // gelée : la piste reste cachée dessous
+			const float ThawFrac = float(FMath::Clamp((Time - Fz->ThawStart) / FMath::Max(1e-6, ThawDuration), 0.0, 1.0));
+			Move(I, W);
+			F.Misc[W].X *= ThawFrac;
+			++W;
+			continue;
+		}
+		const int32 Tri = bHasAnchors ? F.AnchorTri[I] : -1;
+		const float U = bHasAnchors ? F.AnchorUV[I].X : 0.f;
+		const float V = bHasAnchors ? F.AnchorUV[I].Y : 0.f;
+		const float Seed = SampleSeed(I, Id, Tri, U, V);
 		if (Fr > Seed)
 		{
 			if (bKnown)
@@ -278,26 +481,45 @@ void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt)
 				Z.PosRadius = F.PosRadius[I]; Z.NormalStretch = F.NormalStretch[I]; Z.DirPend = F.DirPend[I]; Z.Misc = F.Misc[I];
 				Z.Misc.W = 0.f; // plus d'asymétrie de glisse
 				Z.Id = F.Id[I]; Z.TrackTime = F.Time[I];
-				// première image du givre (scène chargée déjà gelée) : gouttes déjà prises, sans animation
 				Z.T0 = bFirst ? Time - FreezeSeconds : Time;
 				Z.Seed = Seed;
+				Z.AnchorTri = Tri; Z.AnchorU = U; Z.AnchorV = V;
+				if (Tri >= 0 && Surface)
+				{
+					const FVector3d FN = FVector3d(Z.NormalStretch.X, Z.NormalStretch.Y, Z.NormalStretch.Z).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector3d(0, 0, 1));
+					FVector3d T1, T2;
+					if (TriBasis(*Surface, Space, Tri, FN, T1, T2))
+					{
+						const FVector3d D(Z.DirPend.X, Z.DirPend.Y, Z.DirPend.Z);
+						Z.DirA = FVector3d::DotProduct(D, T1);
+						Z.DirB = FVector3d::DotProduct(D, T2);
+					}
+				}
 				Frozen.Add(Id, Z);
 			}
-			else LastSeen.Remove(Id); // née après le front : reste inconnue, donc cachée tant que la zone est gelée
+			else LastSeen.Remove(Id); // née après le front : reste cachée tant que la zone est gelée
 			continue;
 		}
 		Move(I, W++);
 	}
-	// copies gelées
+
+	// 3. Copies gelées et en cours de dégel (respect strict de F.Capacity())
 	const int32 Capacity = F.Capacity();
 	for (const TPair<int32, FFrozen>& Kv : Frozen)
 	{
 		if (W >= Capacity) break;
 		const FFrozen& Z = Kv.Value;
 		F.PosRadius[W] = Z.PosRadius; F.NormalStretch[W] = Z.NormalStretch; F.DirPend[W] = Z.DirPend; F.Misc[W] = Z.Misc;
-		const double Prog = FMath::Min(1.0, (Time - Z.T0) / FreezeSeconds) + FMath::Clamp((double(Fr) - Z.Seed - 0.15) / 0.35, 0.0, 1.0);
+		double Prog = FMath::Min(1.0, (Time - Z.T0) / FreezeSeconds) + FMath::Clamp((double(Fr) - Z.Seed - 0.15) / 0.35, 0.0, 1.0);
+		if (Z.bThawing)
+		{
+			const double Keep = FMath::Clamp(1.0 - (Time - Z.ThawStart) / FMath::Max(1e-6, ThawDuration), 0.0, 1.0);
+			F.Misc[W].X *= float(Keep);
+			Prog *= Keep;
+		}
 		F.Misc[W].Y = -float(FMath::Max(1e-3, Prog));
 		F.Id[W] = Z.Id; F.Kind[W] = 0; F.Time[W] = Z.TrackTime; F.Source[W] = Kv.Key;
+		if (bHasAnchors) { F.AnchorTri[W] = Z.AnchorTri; F.AnchorUV[W] = FVector2f(Z.AnchorU, Z.AnchorV); }
 		++W;
 	}
 	F.Num = W;

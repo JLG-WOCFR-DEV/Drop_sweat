@@ -1,10 +1,10 @@
-// Givre (PLAN §13.4, jalon 5.6) : port de frostSeed (packages/core/src/mesh/frost.ts) et de FrostHold
-// (packages/three/src/frost.ts). Rendu seulement : n'entre ni dans le format ni dans l'évaluateur.
+// Givre (PLAN §13.4, §14.3, jalons 5.6 et 6.1) : port de frostSeed/frostGeometryBase/frostSeedFromBase
+// (packages/core/src/mesh/frost.ts) et de FrostHold (packages/three/src/frost.ts).
+// Rendu seulement : n'entre ni dans le format ni dans l'évaluateur.
 #pragma once
 
 #include "CoreMinimal.h"
-
-struct FDropSweatFrame;
+#include "DropSweatEvaluator.h"
 
 namespace DropSweatFrost
 {
@@ -22,42 +22,82 @@ namespace DropSweatFrost
 	};
 
 	/**
-	 * Seuil de gel par sommet de `Positions`, dans [0,05 ; 0,95] : une zone gèle quand `frost` dépasse son seuil.
-	 * Sommets soudés par position comme buildProxy (grille de pas 1e-6 × diagonale), arêtes vives et de bord comme
-	 * sources, distance géodésique le long des arêtes (Dijkstra), exposition au ciel, bruit de valeur. Même résultat que
-	 * frostSeed sur le proxy soudé (test DropSweat.Frost.SeedParity).
+	 * Base géométrique indépendante de l'orientation (6.1c) : soudure, distance géodésique aux arêtes vives/de bord,
+	 * normales de sommet et bruit de nucléation. Partagée entre toutes les instances d'un même UDropSweatAsset ; seule
+	 * la contribution du ciel `Up` reste à évaluer par instance via ComputeSeedsFromBase.
+	 */
+	struct DROPSWEAT_API FFrostBase
+	{
+		int32 NumSourceVerts = 0;
+		int32 NumProxyVerts = 0;
+		TArray<int32> SrcToProxy;
+		/** 0.12 + 0.45 * Edge + 0.22 * Noise (par sommet proxy) */
+		TArray<double> BaseTerm;
+		/** normale de sommet unitaire (par sommet proxy) */
+		TArray<FVector3d> ProxyNormal;
+
+		bool IsValid() const { return NumSourceVerts > 0 && NumProxyVerts > 0; }
+	};
+
+	/** Calcule la base géométrique du givre (indépendante de l'orientation Up). */
+	DROPSWEAT_API FFrostBase ComputeBase(TConstArrayView<FVector3f> Positions, TConstArrayView<uint32> Indices, const FSeedOptions& Options = FSeedOptions());
+
+	/** Évalue les seuils par sommet [0,05 ; 0,95] à partir d'une base partagée et d'une direction du ciel `Up` (6.1c). */
+	DROPSWEAT_API TArray<float> ComputeSeedsFromBase(const FFrostBase& Base, const FVector3d& Up);
+
+	/**
+	 * Seuil de gel par sommet de `Positions`, dans [0,05 ; 0,95] : équivalent bit à bit à ComputeSeedsFromBase(ComputeBase(...), Up).
+	 * Même résultat que frostSeed sur le proxy soudé (test DropSweat.Frost.SeedParity).
 	 */
 	DROPSWEAT_API TArray<float> ComputeSeeds(TConstArrayView<FVector3f> Positions, TConstArrayView<uint32> Indices, const FSeedOptions& Options = FSeedOptions());
+
+	/** Rastérise les seuils par sommet dans une image G8 (Res × Res) aux UV de la carte + dilatation 4 texels (tâche de fond sûre). */
+	DROPSWEAT_API TArray<uint8> RasterizeSeedsToUV(TConstArrayView<uint32> Indices, TConstArrayView<FVector2f> CornerUV, TConstArrayView<float> Seeds, int32 Res = 512);
 
 	/** Bruit de valeur 3D de la référence (valueNoise3 de packages/core/src/noise.ts), dans [−1, 1]. */
 	DROPSWEAT_API double ValueNoise3(double X, double Y, double Z, uint32 Seed);
 }
 
 /**
- * Maintien des gouttes gelées sur une trame évaluée (port de FrostHold) :
- * - une goutte posée que le front atteint est copiée et redessinée telle quelle (la piste du fichier continue dessous,
- *   cachée) ; `Misc.Y` = −avancement (0 à 1 : prise en FreezeSeconds ; 1 à 2 : givre sur la goutte) ;
- * - une goutte apparue après le passage du front reste cachée ;
- * - dégel quand `Frost` repasse sous le seuil − 0,02 ; les gouttes en vol ne gèlent pas, et sont cachées à Frost ≥ 0,999.
- * Identité d'une goutte : FDropSweatFrame::Source.
+ * Maintien des gouttes gelées sur une trame évaluée (PLAN §13.4 et §14.3, 6.1b) :
+ * - identité par copie stable au raccord (`FDropSweatFrame::Source`) ;
+ * - attachement barycentrique `(AnchorTri, AnchorUV)` réévalué chaque image sur `Context->Surface` (skinning sans retard) ;
+ * - échantillonnage du seuil au point d'appui barycentrique (`Context->VertexSeeds`) ;
+ * - dégel lisse (`ThawSeconds = 0.3 s`) : reprise immédiate si la piste vivante est proche, sinon fondu local sans saut.
  */
 class DROPSWEAT_API FDropSweatFrostHold
 {
 public:
 	static constexpr double FreezeSeconds = 0.4;
+	static constexpr double ThawSeconds = 0.3;
+
+	struct FApplyContext
+	{
+		const IDropSweatSurface* Surface = nullptr;
+		FDropSweatSpace Space;
+		TConstArrayView<uint32> Indices;
+		TConstArrayView<float> VertexSeeds;
+	};
 
 	float Frost = 0.f;
+	/** durée du fondu local au dégel quand la piste s'est éloignée ou terminée (s) */
+	double ThawDuration = ThawSeconds;
 
-	/** Seuils aux points `Points` (repère de la trame) ; la goutte prend le seuil du point le plus proche. */
+	/** Seuils aux points `Points` (repère de la trame) ; secours si aucun appui barycentrique n'est fourni. */
 	void SetSeeds(TArray<FVector3f> Points, TArray<float> Seeds);
 	bool HasSeeds() const { return Seeds.Num() > 0; }
 	float SeedAt(const FVector3f& P) const;
 
-	int32 FrozenCount() const { return Frozen.Num(); }
+	/** Nombre de gouttes actuellement gelées (hors copies en cours de dégel). */
+	int32 FrozenCount() const;
+	/** Nombre de copies en cours de fondu de dégel. */
+	int32 ThawingCount() const;
+	/** Nombre total d'entrées actives (gelées + en cours de dégel). */
+	int32 ActiveCount() const { return Frozen.Num(); }
 	void Reset();
 
-	/** Filtre la trame sur place (copies gelées ajoutées en fin, dans la capacité). */
-	void Apply(FDropSweatFrame& Frame, double DeltaSeconds);
+	/** Filtre la trame sur place (copies gelées et en cours de dégel ajoutées en fin, dans la capacité). */
+	void Apply(FDropSweatFrame& Frame, double DeltaSeconds, const FApplyContext* Context = nullptr);
 
 private:
 	struct FFrozen
@@ -67,6 +107,13 @@ private:
 		double TrackTime = 0;
 		double T0 = 0;
 		float Seed = 0;
+		int32 AnchorTri = -1;
+		float AnchorU = 0.f;
+		float AnchorV = 0.f;
+		double DirA = 1.0;
+		double DirB = 0.0;
+		bool bThawing = false;
+		double ThawStart = 0.0;
 	};
 	TArray<FVector3f> Points;
 	TArray<float> Seeds;
@@ -75,6 +122,7 @@ private:
 	TMap<int32, FFrozen> Frozen;
 	TMap<int32, uint32> LastSeen;
 	TMap<int32, float> SeedCache;
+	TMap<int32, int32> LiveIndex;
 	double Time = 0;
 	uint32 FrameIndex = 0;
 	bool bWasActive = false;
