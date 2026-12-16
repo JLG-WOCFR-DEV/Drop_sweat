@@ -40,3 +40,7 @@ tools/dist-check/web-consumer/pnpm-lock.yaml
 tools/dist-check/ue-no-niagara/
 unreal/Packaged/
 unreal/DropSweatHost/Build/
+# copie locale du jeu cible pour l'épreuve en jeu (lot 6.3c) : jamais versionnée
+unreal/target/
+# sorties de l'essai en jeu (captures du jeu, journaux) : jamais versionnées
+tools/raider-trial/out/

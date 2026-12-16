@@ -1,0 +1,138 @@
+// Drop_sweat, lot 6.3c : voir RaiderDropSweat.h.
+#include "RaiderDropSweat.h"
+#include "V17Weather.h"
+#include "DropSweatComponent.h"
+#include "DropSweatAsset.h"
+#include "Components/StaticMeshComponent.h"
+#include "EngineUtils.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonWriter.h"
+#include "Serialization/JsonSerializer.h"
+#include "UObject/UObjectIterator.h"
+
+URaiderDropSweatWeather::URaiderDropSweatWeather(){
+ PrimaryComponentTick.bCanEverTick=true;
+ PrimaryComponentTick.TickGroup=TG_PrePhysics;
+}
+
+void URaiderDropSweatWeather::TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction){
+ Super::TickComponent(Dt,TickType,ThisTickFunction);
+ if(!Weather.IsValid()){
+  for(TActorIterator<AV17Weather> It(GetWorld());It;++It){Weather=*It;break;}
+ }
+ bWeatherFound=Weather.IsValid();
+ if(!bWeatherFound)return;
+ TInlineComponentArray<UDropSweatComponent*> Comps(GetOwner());
+ if(!Comps.Num())return;
+ Rain=Weather->State().Rain;
+ PollClock-=Dt;
+ if(PollClock<=0){
+  PollClock=ShelterPollSeconds;
+  // au-dessus du support (centre de ses bornes) : le tracé part hors du maillage porteur, qui n'a pas de collision
+  const UMeshComponent* Mesh=Comps[0]->GetTargetMeshComponent();
+  const FVector P=(Mesh?Mesh->Bounds.Origin+FVector(0,0,Mesh->Bounds.BoxExtent.Z+2.0):GetOwner()->GetActorLocation())+ShelterProbeOffset;
+  bSheltered=Weather->IsSheltered(P);
+ }
+ const bool bDry=bSheltered||Rain<RainThreshold;
+ const float Seconds=bDry?(bSheltered?DryUnderShelterSeconds:DryAfterRainSeconds):WetSeconds;
+ Dryness=FMath::FInterpConstantTo(Dryness,bDry?1.f:0.f,Dt,1.f/FMath::Max(Seconds,.01f));
+ if(!bFollowRain)return;
+ for(UDropSweatComponent* C:Comps){C->Intensity=FMath::Clamp(Rain*RainToIntensity,0.f,1.f);C->Dryness=Dryness;}
+}
+
+UDropSweatComponent* URaiderDropSweatWeather::AddDropsTo(UMeshComponent* Mesh,UDropSweatAsset* Asset,UDropSweatBinding* Binding,bool bRain){
+ if(!Mesh||!Mesh->GetOwner())return nullptr;
+ AActor* Owner=Mesh->GetOwner();
+ UDropSweatComponent* C=NewObject<UDropSweatComponent>(Owner,NAME_None,RF_Transient);
+ C->Asset=Asset;C->Binding=Binding;
+ C->SetupAttachment(Mesh);
+ // RegisterComponent appelle BeginPlay si l'acteur joue déjà
+ C->RegisterComponent();
+ Owner->AddInstanceComponent(C);
+ URaiderDropSweatWeather* W=Owner->FindComponentByClass<URaiderDropSweatWeather>();
+ if(!W){
+  W=NewObject<URaiderDropSweatWeather>(Owner,NAME_None,RF_Transient);
+  W->RegisterComponent();
+  Owner->AddInstanceComponent(W);
+ }
+ W->bFollowRain=bRain;
+ C->Refresh();
+ return C;
+}
+
+FString URaiderDropSweatWeather::DescribeDrops(UObject* WorldContext){
+ UWorld* World=WorldContext?WorldContext->GetWorld():nullptr;
+ TArray<TSharedPtr<FJsonValue>> Items;
+ for(TObjectIterator<UDropSweatComponent> It;It;++It){
+  UDropSweatComponent* C=*It;
+  if(!World||C->GetWorld()!=World||!C->IsRegistered())continue;
+  auto O=MakeShared<FJsonObject>();
+  const UMeshComponent* M=C->GetTargetMeshComponent();
+  O->SetStringField(TEXT("owner"),C->GetOwner()?C->GetOwner()->GetName():TEXT(""));
+  O->SetStringField(TEXT("mesh"),M?M->GetName():TEXT(""));
+  O->SetStringField(TEXT("asset"),C->Asset?C->Asset->GetName():TEXT(""));
+  O->SetNumberField(TEXT("instances"),C->GetStatInstances());
+  O->SetNumberField(TEXT("lod"),C->GetLod());
+  O->SetNumberField(TEXT("px_per_mm"),C->GetStatPxPerMm());
+  O->SetBoolField(TEXT("paused"),C->IsPaused());
+  O->SetNumberField(TEXT("eval_ms"),C->GetStatEvalMs());
+  O->SetNumberField(TEXT("update_ms"),C->GetStatUpdateMs());
+  O->SetNumberField(TEXT("material_ms"),C->GetStatMaterialMs());
+  O->SetNumberField(TEXT("async_ms"),C->GetStatAsyncMs());
+  O->SetNumberField(TEXT("intensity"),C->Intensity);
+  O->SetNumberField(TEXT("dryness"),C->Dryness);
+  O->SetNumberField(TEXT("loop_time"),C->LoopTime);
+  O->SetBoolField(TEXT("target_rendered"),M&&M->WasRecentlyRendered(.25f));
+  if(const URaiderDropSweatWeather* W=C->GetOwner()?C->GetOwner()->FindComponentByClass<URaiderDropSweatWeather>():nullptr){
+   O->SetNumberField(TEXT("rain"),W->Rain);O->SetBoolField(TEXT("sheltered"),W->bSheltered);O->SetBoolField(TEXT("weather_found"),W->bWeatherFound);
+  }
+  Items.Add(MakeShared<FJsonValueObject>(O));
+ }
+ FString Out;auto Writer=TJsonWriterFactory<>::Create(&Out);FJsonSerializer::Serialize(Items,Writer);return Out;
+}
+
+int32 URaiderDropSweatWeather::SetDropsVisible(UObject* WorldContext,bool bVisible){
+ UWorld* World=WorldContext?WorldContext->GetWorld():nullptr;int32 N=0;
+ for(TObjectIterator<UInstancedStaticMeshComponent> It;It;++It){
+  if(!World||It->GetWorld()!=World||!It->GetName().StartsWith(TEXT("DropSweat")))continue;
+  It->SetVisibility(bVisible,false);++N;
+ }
+ return N;
+}
+
+ARaiderDropSweatSupport::ARaiderDropSweatSupport(){
+ PrimaryActorTick.bCanEverTick=false;
+ Carrier=CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Carrier"));
+ Carrier->SetMobility(EComponentMobility::Movable);
+ Carrier->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ Carrier->SetCastShadow(false);
+ Carrier->SetCanEverAffectNavigation(false);
+ RootComponent=Carrier;
+ Drops=CreateDefaultSubobject<UDropSweatComponent>(TEXT("Drops"));
+ Drops->SetupAttachment(Carrier);
+ WeatherLink=CreateDefaultSubobject<URaiderDropSweatWeather>(TEXT("WeatherLink"));
+}
+
+void ARaiderDropSweatSupport::Setup(UStaticMesh* Mesh,UDropSweatAsset* Asset,UDropSweatBinding* Binding,UMaterialInterface* CarrierMaterial){
+ Carrier->SetStaticMesh(Mesh);
+ Drops->Asset=Asset;Drops->Binding=Binding;
+ SetCarrierMaterial(CarrierMaterial);
+ if(HasActorBegunPlay())Drops->Refresh();
+}
+
+void ARaiderDropSweatSupport::SetCarrierMaterial(UMaterialInterface* CarrierMaterial){
+ if(CarrierMaterial)for(int32 i=0;i<Carrier->GetNumMaterials();++i)Carrier->SetMaterial(i,CarrierMaterial);
+ // porteur invisible : SetVisibility sans propagation, les gouttes (enfants) restent dessinées
+ Carrier->SetVisibility(CarrierMaterial!=nullptr,false);
+}
+
+ARaiderDropSweatSupport* ARaiderDropSweatSupport::SpawnSupport(UObject* WorldContext,const FTransform& Transform,UStaticMesh* Mesh,UDropSweatAsset* Asset,UDropSweatBinding* Binding,UMaterialInterface* CarrierMaterial){
+ UWorld* World=WorldContext?WorldContext->GetWorld():nullptr;
+ if(!World)return nullptr;
+ ARaiderDropSweatSupport* A=World->SpawnActorDeferred<ARaiderDropSweatSupport>(ARaiderDropSweatSupport::StaticClass(),Transform);
+ if(!A)return nullptr;
+ A->Setup(Mesh,Asset,Binding,CarrierMaterial);
+ A->FinishSpawning(Transform);
+ return A;
+}

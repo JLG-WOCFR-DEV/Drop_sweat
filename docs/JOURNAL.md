@@ -2934,3 +2934,72 @@ Reste ouvert :
 - Le cas « UV propres » sous `lightRain` pendant 10 s ne donne que 79 gouttes : suffisant pour vérifier la liaison, trop peu pour juger l'image.
 - Le cas atlas est baké au repos, mais son glb exporté contient le clip « sway » : les deux moteurs le jouent, les gouttes suivent la peau. Pas de contrôle de l'écart au squelette sur ce cas (mesuré ailleurs : 0 cm sur le personnage de démonstration).
 - `/Game/DropSweatPipeline` est ignoré par Git (`.gitignore`) : il se régénère par le parcours.
+
+## 2026-12-16 — Lot 6.3c : essai dans une copie de Raider (vitre, appui, visage)
+
+Fait : l'effet tourne dans le vrai jeu, sur une copie de `RaiderIntegration` (`unreal/target/Raider`, ignorée par Git), pilotée hors écran par le pont QA du jeu (`-DemoQA`) et un script Python en jeu (`tools/raider-trial/`). Trois supports sont posés à l'exécution, sans toucher la carte : vitrage du vantail F32 (fenêtre du rez-de-chaussée, face à la cour), appui de pierre de la même fenêtre découpé dans la façade, visage MetaHuman du personnage. La météo de Raider pilote les gouttes par un petit composant (`URaiderDropSweatWeather`), copié dans `docs/integration/raider/`. Captures avec et sans effet, taille des gouttes et coût mesurés.
+
+Constaté :
+
+- **Copie.** `Project` sans `Saved`, `Intermediate` ni `DerivedDataCache` : 12,58 Go, 11 807 fichiers. **Écart à la fiche** : DDC racine copié aussi (1,80 Go, 26 210 fichiers), puisque le lanceur du jeu s'en sert. Profils `UserData-Joueur` et `UserDataQA` copiés (27 Mo). L'original n'a jamais été ouvert ; aucun asset d'origine de la copie n'a été réenregistré (dates de la carte et du visage inchangées).
+- **Témoin.** **Écart à la fiche** : les binaires copiés (build 60738873) ne correspondent pas au moteur installé `H:\Unreal_Engine_5.8\UE_5.9` (61469031), puisque celui du lanceur (`C:\Program Files\Epic Games\UE_5.9`) n'existe plus. La copie a donc été recompilée **sans** le plugin avant le témoin (`Build.bat KergDemoEditor`, réussi). Elle démarre et joue : carte chargée, personnage, robe simulée, météo claire. Lancement hors écran : arguments du lanceur sans OptiScaler, plus `-RenderOffscreen -unattended -nosound -DisablePlugins=FSR -RaiderNoDLSS5`, comme le banc de Raider.
+- **Plugin installé** (sources et contenu, sans binaires) : il se charge, et l'image du lieu de départ reste celle du témoin (écart moyen 0,44 / 255, p99 3, bruit temporel).
+- **Exports.** `GLTFExporter` appelé par un commandlet Python (`exporter.py`). Il écrit `(x, z, y) / 100` et l'import Interchange rend les coordonnées de l'asset d'origine : les porteurs se posent à la transformation de l'acteur d'origine, sans correction. Le vantail `SM_F32_Bas_G` (0,72 × 1,91 m) a deux primitives : menuiserie et verre. Le verre seul (`--prim 1`, 20 triangles, 10 carreaux, 1,14 m²) sert de porteur. L'appui est tiré de `SM_K57_chunk_0636_SansAnciensCadres` (7,3 × 3,3 m) par la boîte x 380 à 580, y 380 à 520, z 40 à 140 cm : bloc de 1,77 × 0,20 × 0,09 m, dessus à 1,16 m, 16 triangles. Nouvel outil `pnpm bake-cli:cut`. Le visage (`SKM_MHC_Spring_Youth_FaceMesh`, 5 048 triangles, 7 primitives) est exporté tel quel.
+- **Bakes** (2048², Rust/WASM) : vitre `lightRain` 20 s, 15 893 pistes, atlas généré en UV1 (UV0 en mosaïque), 42 s ; appui `storm` 20 s, 17 132 pistes, atlas en UV1, 34 s ; visage `sweat` 60 s, 89 297 pistes, UV0, une seule coque, 130 s.
+- **Liaisons** (`lier.ps1`, commandlet de 6.3b) : vitre et appui sur leur porteur importé, résidu max 0,0001 et 0,0003 mm ; visage **sur le maillage MetaHuman d'origine**, sans import, résidu max 0,0001 mm, 875 os, poids lus sur 3 789 sommets.
+- **Vitrage de Raider.** `Vitrage_Clair` est **opaque** et le verre est un plan à une face tourné vers l'intérieur : depuis la cour, il est éliminé de dos, d'où la transparence. Le bake pose donc les gouttes côté intérieur, calottes vues de dos : rien à l'image (10 pixels changés). Porteur retourné (échelle Y −1, le plan étant à y = 0) : les gouttes apparaissent.
+- **Abri.** `IsSheltered` trace 30 m à la verticale. Devant la fenêtre F32, il touche le cadre du vantail (départ au ras du verre), le porche à 30 cm, puis l'avant-toit à 5,5 m jusqu'à 60 cm devant la façade. Ciel libre à 110 cm devant la vitre et à 60 cm devant l'appui. Au premier passage, vitre et appui étaient « abrités », donc secs (0 goutte). Le raccord a reçu `ShelterProbeOffset`, réglé à ces distances pour l'essai.
+- **Éclaircie.** `Intensity` suit la pluie : à 0, toutes les gouttes disparaissent d'un coup (0 instance dès la première capture, 4 s après l'arrêt). Rien ne finit de couler.
+- **Personnage.** Sous la pluie, Raider joue une pose « main sur le front » qui couvre le haut du visage. À la caméra par défaut (3,5 m), le visage passe au niveau 2 : aucune goutte. À 1,1 m : 2 300 gouttes environ, grain sombre de 1 à 2 px, visible seulement sur l'image éclaircie. **Mains non testées** : elles sont sur le maillage du corps, pas sur celui du visage.
+- **Porteur invisible.** Jamais dessiné, il n'est jamais suspendu (`bPauseWhenNotRendered` attend un premier rendu) : ses gouttes sont évaluées même hors champ, pour 0,01 à 0,02 ms chacune au niveau 2.
+- **Porteur visible** : film d'eau translucide d'essai, créé dans la copie seulement (`materiau_film.py`, `MF_DropSweat_Wetness`, opacité Wet × 0,55, éclairage de surface par pixel). Sur l'appui, les traînées apparaissent enfin (847 taches contre 728). Sur la vitre, rien de plus. Ce matériau n'existe pas dans le plugin : l'adopter demanderait son équivalent TSL dans le même lot.
+- **Antialiasing.** Dans ces lancements hors écran, l'antialiasing est TSR (`r.AntiAliasingMethod 4`) à 66,7 %, et DLSS n'est pas actif. L'audit de Raider parle de DLSS à 66,7 % : résolution interne identique, reconstruction différente.
+- **GPU partagé.** Une autre séance mesurait un autre projet Unreal sur la même machine. Depuis la mesure de coût, le lanceur attend qu'aucun autre Unreal ne tourne. Un recouvrement partiel n'est pas exclu.
+
+Taille des gouttes (2560 × 1440, comparée au calcul du guide § 8) :
+
+| Distance | Support | Champ | px/mm | Gouttes | Taches à l'image |
+| --- | --- | --- | --- | --- | --- |
+| 0,6 m | appui (`storm`) | 85° | calcul 2,3 ; composant faux (1 397, caméra dans la sphère englobante) | 5 300 à 6 000, niveau 0 | diamètre médian 2,3 px, aire p90 38 px |
+| 0,6 m | vitre (`lightRain`), porteur retourné | 85° | idem | 5 300 à 5 500, niveau 0 | 35 taches, diamètre médian 1,1 px |
+| 1,1 m | visage (`sweat`) | 75° | 2,34 (composant) | 2 300, niveau 1 | grain diffus |
+| 3,5 m | visage | 84° | 0,46 (composant ; calcul 0,4) | 0, niveau 2 | — |
+
+Coût en jeu (2560 × 1440, TSR 66,7 %, pluie 0,7, 12 h 30, `t.MaxFPS 0`, 15 s de `csvprofile` par mesure, sans puis avec dans la même séance ; ms) :
+
+| Vue | Gouttes | Image moy. (p95) | GPU moy. (p95) | Fil de jeu | Fil de rendu | GPU translucide |
+| --- | --- | --- | --- | --- | --- | --- |
+| audit (0, 10 500, 850), supports hors champ | 0 (niveau 2) | 9,07 (11,23) → 9,05 (10,36) | 8,28 (8,61) → 8,33 (8,66) | 5,55 → 5,57 | 8,80 → 8,88 | 0,21 → 0,21 |
+| façade à 0,9 m, vitre et appui | 4 715 + 5 310 (niveau 0) | 8,50 (9,55) → 10,47 (13,08) | 6,53 (6,80) → 6,98 (7,22) | 5,31 → 6,25 | 7,59 → 8,22 | 0,17 → 0,29 |
+| personnage à 1,1 m, visage | 1 641 (niveau 1) | 8,56 (9,58) → 8,97 (10,97) | 6,27 (6,54) → 6,43 (6,70) | 5,39 → 6,40 | 7,92 → 8,18 | 0,16 → 0,20 |
+
+Surcoût : à peu près nul hors champ ; +0,45 ms de GPU et +0,94 ms de fil de jeu devant la façade (9 images au-dessus de 16,67 ms, contre 0) ; +0,16 ms de GPU et +1,0 ms de fil de jeu sur le visage. Le composant du visage annonce 0,70 ms de fil de jeu à lui seul, sans tâche de fond (support squelettique). Ceux de la façade annoncent 0,11 à 0,13 ms chacun, plus 0,5 ms de tâche de fond chacun. L'écart restant est à chercher en 6.3d.
+
+Ce qui gêne le plus à l'image, par ordre (fixe l'ordre de 6.4) :
+
+1. **Les gouttes n'accrochent pas la lumière.** Sous ciel couvert ou de nuit, elles réfractent un fond sombre et n'ont ni reflet du ciel ni point brillant. Vitre : presque invisibles. Pierre : anneaux sombres. Peau : grain sombre. → 6.4a d'abord.
+2. **Sans porteur visible, il n'y a ni mouillé ni traînée.** Le jeu n'a pas d'équivalent des traînées, et le film d'essai les montre. → 6.4b : matériau de superposition ou film dans le plugin, dans les deux moteurs.
+3. **À la distance de jeu (3,5 m), rien sur le personnage** : niveau 2 sans gouttes, et le matériau MetaHuman ne lit pas la carte d'humidité. → 6.4b, peau mouillée à distance.
+4. **L'éclaircie efface tout d'un coup.** `Intensity` règle la présence, pas l'arrivée. Il manque une baisse d'émission qui laisse couler ce qui est déjà là. → raccord et composant, avant 6.6.
+5. **Abri trop strict pour les façades** (tracé vertical, avant-toit) → raccord : tracé incliné par le vent, ou exposition partielle.
+6. **Vitrages à une face vers l'intérieur** → option « retourner » au bake ou au porteur, et note dans le guide (fait).
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Copie et témoin sans plugin | réussi | après recompilation, la carte charge et le jeu tourne ; `tools/raider-trial/out/temoin/` |
+| Plugin installé, relance | réussi | image identique au témoin (écart moyen 0,44 / 255) |
+| Exports glb (vantail, façade, visage) | réussi | `GLTFExporter`, 29 Ko / 569 Ko / 1,9 Mo |
+| Liaisons | réussi | trois, résidus ≤ 0,0003 mm |
+| Captures avec / sans, regardées | réussi | vitre, appui, visage à 1,1 m et 3,5 m ; orage, éclaircie, nuit ; porteur invisible et visible ; `tools/raider-trial/out/captures-*`, `vitre-2` |
+| Surcoût GPU et fil de jeu | réussi | trois paires ci-dessus ; `tools/raider-trial/out/perf-1/profil.json` |
+| `pnpm typecheck`, `pnpm test` | réussi | 94/94 |
+| Tests UE du plugin | non relancés | plugin inchangé dans ce lot |
+| Mains du personnage | non testé | sur le maillage du corps ; repli prévu par la fiche |
+| DLSS réel, HDR, nuit comparée pixel à pixel | non mesuré | lancements hors écran en TSR ; éclairs et exposition automatique entre deux captures de nuit |
+
+Reste ouvert :
+
+- La mesure de coût de la vitre date d'avant le retournement du porteur : même nombre de gouttes, calottes alors vues de dos.
+- Les paires ont été prises sans puis avec, dans une seule séance et sans alternance. L'ordre peut biaiser l'écart de quelques centièmes de ms (bruit observé sur la vue de l'audit : 0,05 ms de GPU).
+- `GetStatPxPerMm` est faux quand la caméra est dans la sphère englobante. À corriger avec 6.4 ou 6.3d.
+- Le matériau de film et le raccord ne vivent que dans la copie et dans `docs/integration/raider/`. Rien n'est livré au jeu.

@@ -37,6 +37,8 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Lier une boucle à un maillage | `unreal/build.ps1 -Bind -Dsweat <f.dsweat> -Glb <f.glb> -Mesh /Game/…/SM_X [-Report f.json]` |
 | Capturer une liaison quelconque | `unreal/build.ps1 -Shots -Binding /Game/…/DSB_X` |
 | Parcours glb → Studio → Unreal → Web | `node tools/dist-check/run-pipeline.mjs` (19 contrôles, une dizaine de minutes) |
+| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre` ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
+| Découper un glb exporté d'Unreal | `pnpm bake-cli:cut <in.glb> <out.glb> [--prim 1] [--box-ue x0,y0,z0,x1,y1,z1]` |
 
 **Contrôles communs avant commit**
 
@@ -75,6 +77,12 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Interchange range un glb statique dans `<dossier>/<fichier>/StaticMeshes/` | Prendre le maillage dans le résultat de l'import, pas par son chemin |
 | Générer le vrai menu contextuel du Content Browser dans un test | Plantage dans PluginBrowser (contexte incomplet) : jouer la section dans un menu propre au test |
 | `-Bench` « off » | Passe au niveau 2 : le shader d'humidité tourne encore, son coût GPU n'est donc **pas** mesuré |
+| Binaires de la copie de Raider (build 60738873) et moteur installé (61469031) | Recompiler `KergDemoEditor` par `Build.bat` avant tout lancement, sinon `-game` refuse les modules |
+| Vitrages de Raider | Plans à une face tournés vers l'intérieur, matériau opaque : un bake y pose les gouttes côté intérieur. Retourner le porteur (échelle Y −1) |
+| `AV17Weather::IsSheltered` devant une façade | Le tracé vertical touche cadre, porche ou avant-toit : point d'essai décalé devant la façade (`ShelterProbeOffset`) |
+| Chemin `/Game/…` passé depuis Git Bash | Converti en `C:/Program Files/Git/Game/…` : lancer `lier.ps1` depuis PowerShell |
+| `BeginDeferredActorSpawnFromClass` en Python | Non exposé : passer par une fonction C++ (`ARaiderDropSweatSupport::SpawnSupport`) |
+| CSV de `csvprofile` | Colonnes ajoutées en cours de capture : l'en-tête complet est la ligne `EVENTS` de la fin |
 
 ## 5. Avancement
 
@@ -84,7 +92,7 @@ Cocher ici, détailler dans le journal.
 |---|---|
 | 6.3a Ressources à jour, chronomètre complet | fait (16 décembre) |
 | 6.3b Lier n'importe quel maillage, parcours complet | fait (16 décembre) |
-| 6.3c Essai dans Raider | à faire |
+| 6.3c Essai dans Raider | fait (16 décembre) |
 | 6.3d Charge Unreal | à faire |
 | 6.3e Charge Web | à faire |
 | 6.3f Cycles et contrôles fonctionnels | à faire |
@@ -147,6 +155,8 @@ Relevé le 16 décembre 2026, en lecture seule.
 | 2 m | 78° | 0,8 | 2,4 px |
 | 3,5 m (défaut) | 84° | 0,4 | 1,2 px |
 | 6,5 m | 95° | 0,2 | 0,5 px |
+
+**Mesuré en 6.3c** (hors écran : TSR à 66,7 %, DLSS non actif) : à 3,5 m, 0,46 px/mm sur le visage, niveau 2, aucune goutte (calcul confirmé) ; à 1,1 m, 2,3 px/mm relevés par le composant (distance prise à la sphère englobante, plus proche que la caméra), niveau 1, 2 300 gouttes environ ; à 0,6 m, taches médianes de 2,3 px sur l'appui (`storm`) et 1,1 px sur la vitre (`lightRain`) : les gouttes réelles sont plus petites que celle de 3 mm du tableau. Le px/mm du composant devient faux (1 397) quand la caméra est dans la sphère englobante.
 
 Les gouttes de moins de 1,5 px s'effacent (`DropMinPixels`). Sous 0,5 px/mm, le composant passe au niveau 2 : plus aucune goutte, humidité uniforme. Il mesure la distance jusqu'à la sphère englobante du support, donc un personnage à 3,5 m se trouve tout près de ce seuil. À la distance normale, le joueur ne verra donc que **le mouillé et les traînées**. Les gouttes comptent en vue première personne, près d'une pierre ou d'une vitre. C'est ce qui fixe l'ordre des lots 6.4.
 

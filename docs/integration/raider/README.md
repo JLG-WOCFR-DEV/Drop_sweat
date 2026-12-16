@@ -1,0 +1,37 @@
+# Raccord de DropSweat dans Raider (lot 6.3c)
+
+Code écrit pour l'essai dans une copie de Raider (`unreal/target/Raider`, jamais versionnée), gardé ici pour référence.
+Rien d'autre du projet Raider n'est copié dans ce dépôt.
+
+## Fichiers
+
+- `RaiderDropSweat.h`, `RaiderDropSweat.cpp` : à poser dans `Project/Source/KergDemo/`. Ajouter dans
+  `KergDemo.Build.cs` : `PublicDependencyModuleNames.Add("DropSweat");` et copier le plugin dans `Project/Plugins/DropSweat`
+  (sans `Binaries` ni `Intermediate`), puis recompiler `KergDemoEditor`.
+
+## Ce qu'ils font
+
+- `URaiderDropSweatWeather` (composant) pilote les `UDropSweatComponent` de son acteur depuis `AV17Weather` :
+  `Intensity = Rain × RainToIntensity` ; `Dryness` monte en `DryUnderShelterSeconds` (6 s) sous abri, en
+  `DryAfterRainSeconds` (30 s) quand la pluie passe sous `RainThreshold`, et redescend en `WetSeconds` (1,5 s).
+  L'abri est `AV17Weather::IsSheltered`, interrogé toutes les 0,5 s au-dessus des bornes du support, décalé de
+  `ShelterProbeOffset`.
+- `URaiderDropSweatWeather::AddDropsTo(Mesh, Asset, Binding, bRain)` pose des gouttes sur un maillage déjà dans le monde
+  (le visage `Face` de `BP_Spring_PlayableVisual`) et le raccord sur son acteur.
+- `ARaiderDropSweatSupport::SpawnSupport(…)` pose un porteur : maillage statique sans collision ni ombre, gouttes, raccord.
+  Matériau nul : porteur invisible (gouttes seules) ; sinon porteur visible (film d'eau translucide de l'essai).
+- `DescribeDrops` et `SetDropsVisible` servent aux relevés et aux captures « avec / sans ».
+
+## À savoir avant de s'en servir
+
+- **Abri des façades.** `IsSheltered` trace 30 m à la verticale. Devant la fenêtre F32, le tracé touche le cadre du
+  vantail (0 cm), le porche (30 cm), puis l'avant-toit à 5,5 m (60 cm) ; le ciel n'est libre qu'à 110 cm devant la vitre
+  et 60 cm devant l'appui. Sans `ShelterProbeOffset`, toute façade sous l'avant-toit sèche aussitôt.
+- **Fin de la pluie.** `Intensity = 0` efface toutes les gouttes d'un coup : l'éclaircie ne laisse rien couler.
+- **Vitrages.** Les vitres de Raider sont des plans à une face tournés vers l'intérieur, en matériau opaque (invisibles
+  depuis la cour). Un bake du vitrage pose les gouttes côté intérieur : retourner le porteur (échelle Y −1, le plan
+  étant à y = 0 dans le repère du vantail).
+- **Porteur invisible.** Jamais dessiné, il n'est jamais suspendu par `bPauseWhenNotRendered` : ses gouttes sont
+  évaluées même hors champ.
+- **Exports glTF.** `GLTFExporter` écrit `(x, z, y) / 100` ; l'import Interchange rend les coordonnées de l'asset
+  d'origine, d'où un porteur posé à la transformation de l'acteur d'origine, sans correction.
