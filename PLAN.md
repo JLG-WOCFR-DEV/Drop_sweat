@@ -929,3 +929,33 @@ Cinq cibles visuelles servent de jugement : vitre mouillée, pierre, peau, feuil
 **Limite à conserver.** Unreal rejoue une boucle : une accélération imprévue du personnage ne dévie pas les gouttes. Seul le mode live du Web recalcule les trajectoires. Un shader ne change pas cela.
 
 **Dossier de livraison B.** Version exacte du modèle et de la boucle, cadrage reproductible, courte séquence côte à côte WebGPU / Unreal, contrôle WebGL2, temps de calcul, écarts connus. Verdict par usage : « validé sur cible », « validé sur démonstrateur », « à corriger » ou « non testé ». Mettre à jour les deux README et le journal avec les seules configurations vérifiées.
+
+### 14.10 Jalon 6.8 — Étalonner l'accrochage et le glissement (facultatif)
+
+Le §4.5 vise un rendu juste à l'œil. Ce jalon vérifie seulement que les réglages par défaut restent dans des ordres de grandeur physiques. Il ne remplace pas la recette visuelle du jalon 6.7.
+
+**Référence hors ligne.** Le module `surface_tension` de [PhysStudio](https://github.com/zju3dv/PhysStudio) sert de référence. Il implémente Capillary Contact (SIGGRAPH 2021) sous licence Apache-2.0, révision 70338d9 du 16 décembre 2026. L'environnement `physstudio-bh` est installé dans WSL2 sur le PC Windows. Aucun code de ce dépôt n'entre dans `packages/core`.
+
+**Seuil de décrochage.** La relation de Furmidge s'écrit ρ·g·V·sin α = γ·w·(cos θr − cos θa). Le volume V varie comme a³ et la largeur de contact w comme a. Elle donne donc un seuil de la forme a²·s > constante, celle de `D > D_c` au §4.5.
+
+Calculer le `pinRadius` correspondant, pour de l'eau, avec trois hystérésis d'angle de contact :
+
+| Surface | Hystérésis d'angle |
+|---|---|
+| Verre propre | Faible |
+| Pierre | Moyenne |
+| Peau | Forte |
+
+Le `pinRadius` doit rester de l'ordre de la longueur capillaire, environ 2,7 mm. La table est ensuite convertie à l'échelle du modèle. Comparer ces valeurs aux préréglages actuels et noter les écarts voulus pour la lisibilité.
+
+**Vitesse de glissement.** Comparer `U = mobility × (D − D_c)/pinRadius²` aux vitesses limites des gouttes glissantes simulées par `surface_tension`, sur une paroi inclinée à trois angles. Un ordre de grandeur suffit.
+
+**Pluie.** Vérifier que l'émission par `rainRate` et la vitesse d'impact restent cohérentes avec des vitesses terminales de 6 à 9 m/s.
+
+**Sortie.** Rédiger une fiche `docs/etape6/6.8-etalonnage.md` contenant :
+
+- le tableau des réglages actuels, de la référence et de l'écart retenu ;
+- la révision PhysStudio ;
+- un test `core` qui fige les seuils calculés.
+
+Toute modification de loi passe par une révision calibrée et versionnée, comme le prévoit le jalon 6.6.
