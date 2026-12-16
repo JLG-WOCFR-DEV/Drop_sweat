@@ -2,6 +2,8 @@
 #   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static|plant] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x] [-Posed] [-AnimSeconds x] [-UV]
 #     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b] [-CVars ...]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace] [-CVars 'DropSweat.EvalChunks=1,…']]
+#     [-Bind -Dsweat <fichier ou /Game/…> -Mesh /Game/… [-Glb <fichier>] [-MeshType static|skeletal] [-Dest /Game/…] [-Binding /Game/…] [-Report <f.json>]]
+#     [-Shots -Binding /Game/…/DSB_X [-Times a,b]]   (capture d'une liaison quelconque, tools/shots/out/bind)
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
 # -NoHotReloadFromIDE (sinon « Unable to build while Live Coding is active »).
 param(
@@ -11,6 +13,14 @@ param(
     [switch]$Shots,
     [switch]$Package,
     [switch]$Witness,
+    [switch]$Bind,
+    [string]$Dsweat = '',
+    [string]$Mesh = '',
+    [string]$Glb = '',
+    [ValidateSet('', 'static', 'skeletal')] [string]$MeshType = '',
+    [string]$Dest = '',
+    [string]$Binding = '',
+    [string]$Report = '',
     [ValidateSet('Development', 'Shipping')] [string]$Config = 'Development',
     [string]$PackageDir = '',
     [switch]$LodSweep,
@@ -35,7 +45,7 @@ param(
     [string]$Engine = ''
 )
 $ErrorActionPreference = 'Stop'
-if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench -or $Package -or $Witness)) { $Build = $true }
+if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench -or $Package -or $Witness -or $Bind)) { $Build = $true }
 
 if (-not $Engine) {
     $candidates = @('C:\Program Files\Epic Games\UE_5.9\Engine')
@@ -82,6 +92,18 @@ if ($Content) {
     & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $project -run=DropSweatBuild -AllowCommandletRendering -unattended -nosplash
     if ($LASTEXITCODE -ne 0) { throw "DropSweatBuild : code $LASTEXITCODE" }
 }
+if ($Bind) {
+    # liaison d'une boucle à n'importe quel maillage (lot 6.3b) : import facultatif du glTF et du .dsweat, liaison, rapport
+    if (-not $Dsweat -or -not $Mesh) { throw '-Bind : -Dsweat et -Mesh sont obligatoires.' }
+    $bindArgs = @($project, '-run=DropSweatBind', "-Dsweat=$Dsweat", "-Mesh=$Mesh", '-unattended', '-nosplash')
+    if ($Glb) { $bindArgs += "-Glb=$((Resolve-Path $Glb).Path)" }
+    if ($MeshType) { $bindArgs += "-MeshType=$MeshType" }
+    if ($Dest) { $bindArgs += "-Dest=$Dest" }
+    if ($Binding) { $bindArgs += "-Binding=$Binding" }
+    if ($Report) { $bindArgs += "-Report=$([IO.Path]::GetFullPath($Report))" }
+    & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" @bindArgs | Select-String -Pattern 'LogDropSweatBind' | ForEach-Object { Write-Host $_.Line }
+    if ($LASTEXITCODE -ne 0) { throw "DropSweatBind : code $LASTEXITCODE" }
+}
 if ($Test) {
     & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $project "-ExecCmds=Automation RunTests $Filter; Quit" -unattended -nullrhi -nosplash -log | Out-Null
     $code = $LASTEXITCODE
@@ -111,15 +133,18 @@ if ($Shots) {
     # -Scene plant (jalon 5.6, « pnpm plant ») : plante à feuilles sous la pluie ; -Frost x, -Condensation x, -FogAge s :
     # givre et buée du composant (toutes scènes) ; -Close : vue rapprochée de la plante ; -Times a,b : instants des
     # captures fixes (tools/shots/out/ue56)
-    $step5 = $Scene -eq 'plant' -or $Frost -ge 0 -or $Condensation -ge 0 -or $FogAge -ge 0
-    $out = Join-Path (Split-Path -Parent $root) $(if ($step5) { 'tools\shots\out\ue56' } elseif ($LodSweep) { 'tools\shots\out\ue38' } elseif ($UV) { 'tools\shots\out\ue43' } elseif ($Posed -or $AnimSeconds -ge 0) { 'tools\shots\out\ue42' } elseif ($Masked -or $Micro -ge 0) { 'tools\shots\out\ue41' } elseif ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
+    # -Binding /Game/…/DSB_X (lot 6.3b) : support et boucle de n'importe quelle liaison, cadrés sur le maillage
+    # (tools/shots/out/bind) ; squelettique : clip <maillage>_Anim s'il existe
+    $step5 = -not $Binding -and ($Scene -eq 'plant' -or $Frost -ge 0 -or $Condensation -ge 0 -or $FogAge -ge 0)
+    $out = Join-Path (Split-Path -Parent $root) $(if ($Binding) { 'tools\shots\out\bind' } elseif ($step5) { 'tools\shots\out\ue56' } elseif ($LodSweep) { 'tools\shots\out\ue38' } elseif ($UV) { 'tools\shots\out\ue43' } elseif ($Posed -or $AnimSeconds -ge 0) { 'tools\shots\out\ue42' } elseif ($Masked -or $Micro -ge 0) { 'tools\shots\out\ue41' } elseif ($Niagara) { 'tools\shots\out\ue37' } elseif ($Scene -ne 'ledge') { 'tools\shots\out\ue36' } else { 'tools\shots\out\ue35' })
     New-Item -ItemType Directory -Force $out | Out-Null
-    $logName = $(if ($step5) { "DropSweatShot-$Scene-56.log" } elseif ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($UV) { "DropSweatShot-$Scene-43.log" } elseif ($Posed -or $AnimSeconds -ge 0) { "DropSweatShot-$Scene-42$(if ($Posed) { '-posed' }).log" } elseif ($Masked -or $Micro -ge 0) { "DropSweatShot-$Scene-41.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
+    $logName = $(if ($Binding) { "DropSweatShot-bind-$(($Binding -split '[/.]')[-1]).log" } elseif ($step5) { "DropSweatShot-$Scene-56.log" } elseif ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($UV) { "DropSweatShot-$Scene-43.log" } elseif ($Posed -or $AnimSeconds -ge 0) { "DropSweatShot-$Scene-42$(if ($Posed) { '-posed' }).log" } elseif ($Masked -or $Micro -ge 0) { "DropSweatShot-$Scene-41.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
     # -Scene map : carte de démonstration générée par -Content, ouverte telle quelle
     $map = $(if ($Scene -eq 'map') { '/Game/DropSweatDemo/L_DropSweat_Demo' } else { '/Engine/Maps/Entry' })
     $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-windowed',
         '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", "-DropSweatScene=$Scene", '-DropSweatAnim', '-unattended', '-nosplash', "-log=$logName")
     if ($Niagara) { $shotArgs += "-DropSweatNiagara=$Niagara" }
+    if ($Binding) { $shotArgs += "-DropSweatBinding=$Binding" }
     if ($LodSweep) { $shotArgs += '-DropSweatLodSweep' }
     if ($Masked) { $shotArgs += '-DropSweatMasked' }
     if ($Micro -ge 0) { $shotArgs += "-DropSweatMicro=$($Micro.ToString([Globalization.CultureInfo]::InvariantCulture))" }

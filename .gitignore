@@ -19,6 +19,8 @@ examples/minimal/public/*.glb
 examples/minimal/public/*.dsweat
 # contenu de démonstration généré (unreal/build.ps1 -Content)
 unreal/DropSweatHost/Content/DropSweatDemo/
+# parcours GLB vers Unreal (lot 6.3b, node tools/dist-check/run-pipeline.mjs)
+unreal/DropSweatHost/Content/DropSweatPipeline/
 # environnement des captures UE (node tools/envmap/dump.mjs)
 tools/envmap/room.hdr
 # personnage squelettique de démonstration (pnpm character)

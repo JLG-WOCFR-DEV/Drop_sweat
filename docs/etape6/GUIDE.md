@@ -30,10 +30,13 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `111057a`) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `111057a`, 21 après 6.3b) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
+| Lier une boucle à un maillage | `unreal/build.ps1 -Bind -Dsweat <f.dsweat> -Glb <f.glb> -Mesh /Game/…/SM_X [-Report f.json]` |
+| Capturer une liaison quelconque | `unreal/build.ps1 -Shots -Binding /Game/…/DSB_X` |
+| Parcours glb → Studio → Unreal → Web | `node tools/dist-check/run-pipeline.mjs` (19 contrôles, une dizaine de minutes) |
 
 **Contrôles communs avant commit**
 
@@ -68,6 +71,9 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Témoin après `Seek(0)` | Appeler `Refresh()` |
 | `-Micro` | Fraction : 0,6 et non 60 |
 | `GetStatEvalMs() + GetStatUpdateMs()` | N'inclut pas les matériaux tant que 6.3a n'est pas fait |
+| `UE_LOG` seul dans un `if` / `else` | Erreur C3878 : accolades, comme pour les compteurs |
+| Interchange range un glb statique dans `<dossier>/<fichier>/StaticMeshes/` | Prendre le maillage dans le résultat de l'import, pas par son chemin |
+| Générer le vrai menu contextuel du Content Browser dans un test | Plantage dans PluginBrowser (contexte incomplet) : jouer la section dans un menu propre au test |
 | `-Bench` « off » | Passe au niveau 2 : le shader d'humidité tourne encore, son coût GPU n'est donc **pas** mesuré |
 
 ## 5. Avancement
@@ -77,7 +83,7 @@ Cocher ici, détailler dans le journal.
 | Lot | État |
 |---|---|
 | 6.3a Ressources à jour, chronomètre complet | fait (16 décembre) |
-| 6.3b Lier n'importe quel maillage, parcours complet | à faire |
+| 6.3b Lier n'importe quel maillage, parcours complet | fait (16 décembre) |
 | 6.3c Essai dans Raider | à faire |
 | 6.3d Charge Unreal | à faire |
 | 6.3e Charge Web | à faire |

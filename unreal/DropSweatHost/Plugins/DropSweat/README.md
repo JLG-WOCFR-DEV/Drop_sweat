@@ -24,17 +24,73 @@ Tout est généré par le commandlet (`unreal/build.ps1 -Content`), rien n'est f
 
 ## Mise en place sur un maillage
 
-1. Importer le `.dsweat` (glisser le fichier dans le Content Browser) : on obtient un `UDropSweatAsset`, sa carte
-   d'humidité (`_Wet`) et, si le fichier a un bloc `MASK` (masque peint dans le Studio), son masque d'émission
-   (`_Mask`, G8 filtré, `UDropSweatAsset::MaskTexture`).
-2. Créer la liaison (`UDropSweatBinding`) par `DropSweatBindingBuilder::Build` (module `DropSweatEditor`), comme le
-   fait `-run=DropSweatBuild` pour la démonstration. La conversion de repère entre le bake et le maillage importé
-   est cherchée automatiquement. Pas encore d'action dans le Content Browser. Sans liaison, le composant suppose la
-   conversion glTF d'Interchange, soit (x, z, y) × 100.
+Il faut deux fichiers issus du **même** bake : le `.dsweat` et le glb du support. Avec le Studio, prendre le glb
+de **Exporter le glb** : il porte l'atlas des traînées s'il en a généré un, et le clip joué pendant le bake. Avec
+`pnpm bake-cli`, prendre le glb de `--glb-out` si un atlas a été écrit, sinon le modèle d'origine.
+
+### Dans l'éditeur
+
+1. Importer le glb (Interchange) et le `.dsweat` (glisser les fichiers dans le Content Browser). Le `.dsweat` donne
+   un `UDropSweatAsset`, sa carte d'humidité (`_Wet`) et, si le fichier a un bloc `MASK` (masque peint dans le
+   Studio), son masque d'émission (`_Mask`, G8 filtré, `UDropSweatAsset::MaskTexture`). Un glb skinné doit devenir
+   un maillage **squelettique** : le pipeline par défaut d'Interchange peut en faire un statique.
+2. Clic droit sur l'asset DropSweat, **Lier à un maillage…**, choisir le maillage. La conversion de repère entre le
+   bake et le maillage est cherchée parmi 96 candidats (axes, signes, échelle 1 ou 100). La liaison `DSB_<nom>` est
+   enregistrée à côté de la boucle, et un message donne le résidu. Sans liaison, le composant suppose la conversion
+   glTF d'Interchange, soit (x, z, y) × 100.
 3. Ajouter un `UDropSweatComponent` attaché au maillage, et renseigner `Asset` et `Binding`.
 4. Rendre le support humide : insérer `MF_DropSweat_Wetness` dans son matériau (ci-dessous). Le composant crée
    lui-même les instances dynamiques des emplacements qui exposent `DropSweat_LoopTime`, et pilote leurs paramètres
    (`bDriveHostMaterials`).
+
+### En ligne de commande
+
+`-run=DropSweatBind` fait les étapes 1 et 2 sans ouvrir l'éditeur (module `DropSweatEditor`, mêmes fonctions que
+l'action du menu et que `-run=DropSweatBuild`) :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Bind `
+  -Dsweat tools/dist-check/out/pipeline/clean.dsweat `
+  -Glb tools/dist-check/out/pipeline/clean.glb `
+  -Mesh /Game/DropSweatPipeline/clean/SM_PipelineClean `
+  -Dest /Game/DropSweatPipeline/clean -Report clean-bind.json
+```
+
+| Option | Rôle |
+| --- | --- |
+| `-Dsweat` | fichier `.dsweat` (importé dans `-Dest` sous le nom `DS_<fichier>`) ou asset existant `/Game/…` |
+| `-Mesh` | maillage existant ; avec `-Glb`, chemin de destination du glb importé |
+| `-Glb` | glb à importer ; squelettique s'il a un squelette (`skins`), sinon statique |
+| `-MeshType static\|skeletal` | impose le type à l'import |
+| `-Dest` | dossier de la boucle importée et de la liaison (défaut : celui du maillage) |
+| `-Binding` | paquet de la liaison (défaut : `DSB_<nom de la boucle>` dans `-Dest`) |
+| `-Report` | résultat en JSON : maillage, boucle, liaison, échelle, résidus, écart d'UV, ex æquo, os, clip importé |
+
+Directement : `UnrealEditor-Cmd.exe <projet> -run=DropSweatBind -Dsweat=… -Mesh=… [-Glb=…]`. La commande écrit une
+ligne `DropSweatBind : liaison … ; échelle …, résidu max … mm, écart d'UV …, … candidats ex aequo`. Code de retour 1
+en cas d'échec. Un glb statique importé dont les matériaux n'ont pas l'usage Nanite perd Nanite (sinon : matériau
+par défaut en jeu).
+
+`unreal/build.ps1 -Shots -Binding /Game/…/DSB_X` capture n'importe quelle liaison, cadrée sur son maillage, à 45 et
+85 % de la boucle, puis en lecture (`tools/shots/out/bind`). Un maillage squelettique joue son clip `<maillage>_Anim`
+s'il existe.
+
+### Refus
+
+La liaison échoue, sans toucher à une liaison existante, et le message nomme le maillage et la boucle :
+
+| Cas | Message (extrait) |
+| --- | --- |
+| autre modèle | `SK_X : aucune conversion de repère ne le fait coïncider avec le proxy de DS_Y (meilleur résidu d'au moins 1.7 mm, tolérance 0.5 mm) : ce n'est pas le maillage du bake, ou il a été modifié depuis (décimé, déplacé, remis à l'échelle)` |
+| modèle décimé après le bake | même message, résidu d'au moins 7.1 mm pour une décimation à 6 mm |
+| canal d'UV absent | `SK_X : la carte d'humidité de DS_Y est bakée dans le canal d'UV 1, absent du maillage (1 canal(aux)) : importer le glb exporté avec l'atlas du bake` |
+
+### Parcours vérifié
+
+`node tools/dist-check/run-pipeline.mjs` joue le parcours entier sans fenêtre : Studio (glb chargé, masque, bake,
+export), liaison par `-Bind`, captures Unreal, relecture par le paquet `@drop-sweat/three` en WebGPU et WebGL2. Trois
+cas valides (UV propres, atlas régénéré dans UV1, boucle animée) et les trois refus ci-dessus. Rapport :
+`tools/dist-check/out/pipeline/report.json`.
 
 ## Maillage squelettique
 

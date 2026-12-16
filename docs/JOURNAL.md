@@ -2889,3 +2889,48 @@ Reste ouvert :
 - Le JSON témoin du banc n'a pas de champ `materialMs` (le total du composant l'inclut déjà).
 - Le coût GPU du shader d'humidité au niveau 2 n'est toujours pas isolé.
 - L'écart du rebord et de la surface statique avec le 11 décembre est à revoir en 6.3d, sur un poste calme.
+
+## 2026-12-16 — Lot 6.3b : lier n'importe quel maillage, parcours complet
+
+Fait : la liaison d'une boucle à un maillage ne demande plus de code. Trois accès passent par les mêmes fonctions (`DropSweatBindTools`, module `DropSweatEditor`) : le commandlet `-run=DropSweatBind` (`unreal/build.ps1 -Bind`), l'action **Lier à un maillage…** du Content Browser sur un asset DropSweat, et `-run=DropSweatBuild`, réécrit pour s'en servir. Les refus nomment le maillage, la boucle et la cause. `tools/dist-check/run-pipeline.mjs` joue tout le parcours sans fenêtre : Studio → liaison → captures Unreal → relecture Web, avec trois cas valides et trois erreurs volontaires.
+
+Constaté :
+
+- **Test d'abord.** `DropSweat.Binding.Errors` a échoué comme prévu : les messages ne nommaient ni le maillage ni la boucle. Il passe après correction de `DropSweatBindingBuilder::Build`. Le résidu affiché pour un refus est un minimum (recherche du plus proche voisin limitée à deux anneaux de cellules) : le message dit « d'au moins ».
+- **Menu.** Générer le vrai menu `ContentBrowser.AssetContextMenu.DropSweatAsset` dans un test plante dans PluginBrowser, qui attend un Content Browser ouvert. Le test `DropSweat.Binding.Menu` vérifie donc que la section est étendue, puis joue la même fonction (`DropSweatEditorMenu::AddBindEntry`) dans un menu propre au test : entrée présente avec un asset sélectionné, absente avec deux. **Non vérifié** : le clic réel et la fenêtre de choix du maillage, faute d'éditeur avec fenêtre.
+- **Interchange** range un glb statique importé par l'éditeur dans `<dossier>/<fichier>/StaticMeshes/`. Le commandlet prend le maillage dans le résultat de l'import. Le type (statique ou squelettique) se déduit des `skins` du glb, ou s'impose par `-MeshType`.
+- **Capture d'une liaison quelconque.** Nouvelle option `-Shots -Binding /Game/…/DSB_X` : cadrage sur la sphère englobante, instants à 45 et 85 % de la boucle, clip `<maillage>_Anim` joué s'il existe. Les scènes existantes ne changent pas : rebord 845 / 820 / 838 gouttes, personnage 2 965 / 3 046 / 2 995, comme les passages précédents.
+- **`-Content` rejoué** avec le commandlet réécrit : les sept liaisons de démonstration retrouvent les mêmes axes, signes, échelles et résidus nuls. Les ressources régénérées du plugin, produites par un code inchangé, ont été remises à leur état de `2620ea8` pour ne pas alourdir le commit.
+- **Consommateur Web** : nouveau point d'entrée `entry.ts`, avec `?pair=<glb>,<dsweat>` pour relire un couple quelconque. La scène témoin des jalons 6.0 et 6.1 (`run-web.mjs`) passe toujours, sans erreur, avec les mêmes nombres de gouttes.
+- **Modèle décimé** fabriqué par `pnpm bake-cli:variant` (nouvel outil) : regroupement des sommets par cellules de 6 mm, 11 675 → 4 726 sommets. Le même outil retire `TEXCOORD_1` pour le cas « canal absent ».
+
+Parcours (`node tools/dist-check/run-pipeline.mjs`, 19/19). Bakes du Studio : boucle de 10 s, 1 500 gouttes au plus, masque uniforme à 0,6 pour la sueur.
+
+| Cas | Studio | Liaison Unreal | Captures Unreal | Web WebGPU / WebGL2 |
+| --- | --- | --- | --- | --- |
+| UV propres (rebord, `lightRain`) | 94 pistes, canal 0, 20 s de bake | statique, × 100, résidu 0,0000 mm, écart d'UV 0, 2 ex æquo | 80 / 78 / 79 gouttes | écart 0 mm, 79 gouttes |
+| atlas régénéré (personnage aux UV repliées, sans UV1) | 1 128 pistes, atlas généré dans UV1, 29 s | squelettique, résidu 0,0000 mm, écart d'UV (canal 1) 0, 8 ex æquo | 722 / 712 / 722 | écart 0 mm, 722 gouttes, canal 1 |
+| boucle animée (personnage, clip « sway ») | 1 188 pistes, 5 cycles du clip, 31 s | squelettique, résidu 0,0000 mm, 8 ex æquo, clip importé | 778 / 784 / 777 | écart 0 mm, 786 gouttes, clip suivi |
+
+| Erreur volontaire | Refus | Message (début) |
+| --- | --- | --- |
+| mauvais modèle (boucle du rebord sur le personnage) | réussi | `SK_PipelineAtlas : aucune conversion de repère ne le fait coïncider avec le proxy de DS_clean (meilleur résidu d'au moins 1.7 mm, tolérance 0.5 mm)…` |
+| canal d'UV absent | réussi | `SK_PipelineNoUV1 : la carte d'humidité de DS_atlas est bakée dans le canal d'UV 1, absent du maillage (1 canal(aux)) : importer le glb exporté avec l'atlas du bake…` |
+| modèle décimé | réussi | `SM_PipelineDecimated : … meilleur résidu d'au moins 7.1 mm…` |
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `pnpm typecheck` | réussi | — |
+| `pnpm test` | réussi | 94/94 |
+| `unreal/build.ps1 -Build -Test` | réussi | 21/21 tests UE (nouveaux : `DropSweat.Binding.Errors`, `DropSweat.Binding.Menu`) |
+| `unreal/build.ps1 -Content` | réussi | 7 liaisons de démonstration, résidus nuls, 0 erreur |
+| `node tools/dist-check/run-pipeline.mjs` | réussi | 19/19 ; rapport `tools/dist-check/out/pipeline/report.json` |
+| `node tools/dist-check/run-web.mjs` | réussi | WebGPU et WebGL2, 0 erreur de console, de page ou de réseau |
+| Captures regardées | réussi | `tools/shots/out/bind/` (gouttes posées, traînées du cas atlas continues des deux côtés du corps) ; `tools/dist-check/out/pipeline/web-*.png` |
+| Action du Content Browser cliquée dans l'éditeur | non mesuré | éditeur sans fenêtre ; section et entrée vérifiées par le test |
+
+Reste ouvert :
+
+- Le cas « UV propres » sous `lightRain` pendant 10 s ne donne que 79 gouttes : suffisant pour vérifier la liaison, trop peu pour juger l'image.
+- Le cas atlas est baké au repos, mais son glb exporté contient le clip « sway » : les deux moteurs le jouent, les gouttes suivent la peau. Pas de contrôle de l'écart au squelette sur ce cas (mesuré ailleurs : 0 cm sur le personnage de démonstration).
+- `/Game/DropSweatPipeline` est ignoré par Git (`.gitignore`) : il se régénère par le parcours.

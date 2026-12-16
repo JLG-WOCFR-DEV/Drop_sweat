@@ -36,6 +36,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ShaderCompiler.h"
 #include "UnrealClient.h"
@@ -121,13 +122,18 @@ void ADropSweatShotMode::StartPlay()
 	const bool bCharLook = bCharacter || bStaticChar;
 	// plant (jalon 5.6) : plante à feuilles sous la pluie (pnpm plant), givre et buée en option
 	const bool bPlant = Scene == TEXT("plant");
+	// -DropSweatBinding=/Game/…/DSB_X (lot 6.3b) : n'importe quelle liaison, cadrée sur son maillage ; instants par défaut
+	// à 45 et 85 % de la boucle
+	FString BindingArg;
+	const bool bBindingScene = FParse::Value(FCommandLine::Get(), TEXT("DropSweatBinding="), BindingArg) && !BindingArg.IsEmpty();
 	FString TimesArg = bCharLook ? TEXT("20,45") : TEXT("7.3,15.9");
-	FParse::Value(FCommandLine::Get(), TEXT("DropSweatTimes="), TimesArg);
+	const bool bTimesGiven = FParse::Value(FCommandLine::Get(), TEXT("DropSweatTimes="), TimesArg);
 	TArray<FString> Parts;
 	TimesArg.ParseIntoArray(Parts, TEXT(","));
 	for (const FString& P : Parts) Times.Add(FCString::Atof(*P));
 	bAnim = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAnim"));
 	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : bPlant ? TEXT("ue-plant") : TEXT("ue");
+	if (bBindingScene) Prefix = TEXT("ue-bind-") + FPackageName::GetShortName(FPackageName::ObjectPathToPackageName(BindingArg));
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatBench="), BenchFrames);
 	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatBench")) && BenchFrames <= 0) BenchFrames = 600;
 
@@ -179,34 +185,53 @@ void ADropSweatShotMode::StartPlay()
 	const bool bUVVariant = bCharacter && !bMasked && !bPosed && FParse::Param(FCommandLine::Get(), TEXT("DropSweatUV"));
 	if (bUVVariant) Prefix += TEXT("-uv");
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatAnimSeconds="), AnimSeconds);
-	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, bUVVariant ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterUV.DSB_CharacterUV")
+	UDropSweatBinding* Binding = bBindingScene ? LoadObject<UDropSweatBinding>(nullptr, *(BindingArg.Contains(TEXT(".")) ? BindingArg
+		: BindingArg + TEXT(".") + FPackageName::GetShortName(BindingArg)), nullptr, LOAD_NoWarn) : LoadObject<UDropSweatBinding>(nullptr, bUVVariant ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterUV.DSB_CharacterUV")
 		: bPosed ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterAnim.DSB_CharacterAnim")
 		: bMasked ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterMask.DSB_CharacterMask")
 		: bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
 		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic")
 		: bPlant ? TEXT("/Game/DropSweatDemo/Plant/DSB_PlantLeafRain.DSB_PlantLeafRain") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
+	// liaison quelconque : squelettique si son maillage l'est, clip <maillage>_Anim facultatif (nom donné par Interchange)
+	const bool bSkeletal = bCharacter || (bBindingScene && Cast<USkeletalMesh>(MeshObject));
 	UAnimSequence* Anim = bCharacter ? LoadObject<UAnimSequence>(nullptr, bUVVariant ? TEXT("/Game/DropSweatDemo/Character/SK_CharacterUV_Anim.SK_CharacterUV_Anim")
-		: TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim")) : nullptr;
-	if (!Binding || !MeshObject || !Binding->Asset || (bCharacter ? (!Anim || !Cast<USkeletalMesh>(MeshObject)) : !Cast<UStaticMesh>(MeshObject)))
+		: TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim"))
+		: bSkeletal ? LoadObject<UAnimSequence>(nullptr, *(MeshObject->GetOutermost()->GetName() + TEXT("_Anim.") + MeshObject->GetName() + TEXT("_Anim")), nullptr, LOAD_NoWarn | LOAD_Quiet)
+		: nullptr;
+	if (!Binding || !MeshObject || !Binding->Asset || (bCharacter ? (!Anim || !Cast<USkeletalMesh>(MeshObject)) : !bSkeletal && !Cast<UStaticMesh>(MeshObject)))
 	{
-		UE_LOG(LogDropSweatShot, Error, TEXT("contenu absent : lancer « unreal/build.ps1 -Content »"));
+		UE_LOG(LogDropSweatShot, Error, TEXT("contenu absent (%s) : lancer « unreal/build.ps1 -Content »%s"), bBindingScene ? *BindingArg : TEXT("démonstration"),
+			bBindingScene ? TEXT(" ou « unreal/build.ps1 -Bind »") : TEXT(""));
 		FPlatformMisc::RequestExit(false, TEXT("DropSweatShot"));
 		return;
+	}
+	if (bBindingScene)
+	{
+		if (!bTimesGiven)
+		{
+			Times = { Binding->Asset->LoopDuration * 0.45f, Binding->Asset->LoopDuration * 0.85f };
+		}
+		UE_LOG(LogDropSweatShot, Display, TEXT("liaison %s : %s sur %s (%s%s), boucle %.1f s, résidu max %.4f mm"), *Binding->GetPathName(), *Binding->Asset->GetName(),
+			*MeshObject->GetPathName(), bSkeletal ? TEXT("squelettique") : TEXT("statique"), Anim ? *FString::Printf(TEXT(", clip %s"), *Anim->GetName()) : TEXT(""),
+			Binding->Asset->LoopDuration, Binding->MaxResidualCm * 10.f);
 	}
 
 	// support à l'origine (rebord, ou personnage animé en boucle), gouttes figées à l'instant demandé
 	AActor* Ledge = nullptr;
 	UMeshComponent* HostMesh = nullptr;
-	if (bCharacter)
+	if (bSkeletal)
 	{
 		ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
 		Body = Actor->GetSkeletalMeshComponent();
 		Body->SetSkeletalMeshAsset(Cast<USkeletalMesh>(MeshObject));
-		Body->PlayAnimation(Anim, true);
-		// pose figée des captures fixes : écart maximal du balancement, au quart de la période
-		Body->SetPosition(StillPose, false);
-		Body->SetPlayRate(0.f);
+		if (Anim)
+		{
+			Body->PlayAnimation(Anim, true);
+			// pose figée des captures fixes : écart maximal du balancement, au quart de la période
+			Body->SetPosition(StillPose, false);
+			Body->SetPlayRate(0.f);
+		}
 		Ledge = Actor;
 		HostMesh = Body;
 	}
@@ -359,9 +384,17 @@ void ADropSweatShotMode::StartPlay()
 	// vue « close » sur les feuilles basses
 	const bool bClose = bPlant && FParse::Param(FCommandLine::Get(), TEXT("DropSweatClose"));
 	if (bClose) Prefix += TEXT("-close");
-	const FVector Eye = bCharLook ? ToUE(0.55, 0.55, 1.15) : bClose ? ToUE(0.08, 0.22, 0.2) : bPlant ? ToUE(0.1, 0.42, 0.46) : ToUE(0.12, 0.04, 0.25);
-	const FVector Target = bCharLook ? ToUE(0, 0.37, 0) : bPlant ? ToUE(0, 0.18, 0) : ToUE(0, 0, 0.02);
-	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharLook ? 0.f : 1.f);
+	FVector Eye = bCharLook ? ToUE(0.55, 0.55, 1.15) : bClose ? ToUE(0.08, 0.22, 0.2) : bPlant ? ToUE(0.1, 0.42, 0.46) : ToUE(0.12, 0.04, 0.25);
+	FVector Target = bCharLook ? ToUE(0, 0.37, 0) : bPlant ? ToUE(0, 0.18, 0) : ToUE(0, 0, 0.02);
+	if (bBindingScene)
+	{
+		// liaison quelconque : sphère englobante du maillage vue de trois quarts (repère du bake : +y en haut, +z devant),
+		// entière dans le champ vertical de 35°
+		const FBoxSphereBounds Bounds = bSkeletal ? Cast<USkeletalMesh>(MeshObject)->GetBounds() : Cast<UStaticMesh>(MeshObject)->GetBounds();
+		Target = Bounds.Origin;
+		Eye = Target + ToUE(0.45, 0.35, 1.0).GetSafeNormal() * (Bounds.SphereRadius * 1.1 / FMath::Tan(FMath::DegreesToRadians(17.5)));
+	}
+	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharLook || bBindingScene ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
 	CameraActor = CamC->GetOwner();
 	SweepTarget = Target;

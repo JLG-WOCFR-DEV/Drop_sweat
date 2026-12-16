@@ -26,7 +26,8 @@
     "plant": "node --experimental-strip-types --no-warnings tools/plant/make.ts",
     "uv:eval": "node --experimental-strip-types --no-warnings tools/uv/eval.ts",
     "bake-cli": "node --experimental-strip-types --no-warnings tools/bake-cli/src/main.ts",
-    "bake-cli:rescale": "node --experimental-strip-types --no-warnings tools/bake-cli/src/rescale.ts"
+    "bake-cli:rescale": "node --experimental-strip-types --no-warnings tools/bake-cli/src/rescale.ts",
+    "bake-cli:variant": "node --experimental-strip-types --no-warnings tools/bake-cli/src/variant.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

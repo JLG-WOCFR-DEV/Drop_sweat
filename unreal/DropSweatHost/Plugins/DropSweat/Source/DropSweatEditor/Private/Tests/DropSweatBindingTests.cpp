@@ -1,6 +1,14 @@
 // Jalon 3.4 : recherche de conversion de repère (PLAN §8.7) et orientation des maillages de gouttes générés.
+#include "ContentBrowserMenuContexts.h"
+#include "DropSweatAsset.h"
+#include "DropSweatBinding.h"
 #include "DropSweatBindingBuilder.h"
+#include "DropSweatEditorMenu.h"
 #include "DropSweatFile.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "ToolMenus.h"
+#include "UObject/Package.h"
 #include "DropSweatMeshes.h"
 #include "DropSweatTestUtil.h"
 #include "MeshDescription.h"
@@ -75,6 +83,70 @@ bool FDropSweatFindSpaceTest::RunTest(const FString& Parameters)
 		TestFalse(Name + TEXT(" : maillage décalé refusé"), DropSweatBindingBuilder::FindSpace(File.Positions, UVs,
 			Transformed(File, UVs, K, FVector3f(0.2f * float(K.Scale / 100.0), 0, 0)), Tol, Bad));
 	}
+	return true;
+}
+
+// Lot 6.3b : une liaison refusée dit quel maillage corriger et pourquoi (maillage étranger, canal d'UV absent).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatBindingErrorsTest, "DropSweat.Binding.Errors", TestFlags)
+bool FDropSweatBindingErrorsTest::RunTest(const FString& Parameters)
+{
+	UDropSweatAsset* Ledge = LoadObject<UDropSweatAsset>(nullptr, TEXT("/Game/DropSweatDemo/DS_LedgeStorm.DS_LedgeStorm"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UStaticMesh* Plant = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/DropSweatDemo/Plant/plant/StaticMeshes/SM_Plant.SM_Plant"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	UDropSweatAsset* UVAsset = LoadObject<UDropSweatAsset>(nullptr, TEXT("/Game/DropSweatDemo/Character/DS_CharacterSweatUV.DS_CharacterSweatUV"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	USkeletalMesh* Plain = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/DropSweatDemo/Character/SK_Character.SK_Character"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!TestTrue(TEXT("contenu de démonstration présent (unreal/build.ps1 -Content)"), Ledge && Plant && UVAsset && Plain)) return false;
+
+	// boucle du rebord sur la plante : aucun repère ne fait coïncider les deux
+	FString Error;
+	UDropSweatBinding* Foreign = NewObject<UDropSweatBinding>(GetTransientPackage());
+	TestFalse(TEXT("maillage étranger refusé"), DropSweatBindingBuilder::Build(Ledge, Plant, Foreign, Error));
+	AddInfo(FString::Printf(TEXT("maillage étranger : %s"), *Error));
+	TestTrue(TEXT("message : nom du maillage"), Error.Contains(TEXT("SM_Plant")));
+	TestTrue(TEXT("message : nom de la boucle"), Error.Contains(TEXT("DS_LedgeStorm")));
+	TestTrue(TEXT("message : cause (résidu)"), Error.Contains(TEXT("résidu")));
+
+	// carte dans UV1, maillage sans second canal
+	Error.Reset();
+	UDropSweatBinding* NoUV = NewObject<UDropSweatBinding>(GetTransientPackage());
+	TestFalse(TEXT("canal d'UV absent refusé"), DropSweatBindingBuilder::Build(UVAsset, Plain, NoUV, Error));
+	AddInfo(FString::Printf(TEXT("canal absent : %s"), *Error));
+	TestTrue(TEXT("message : nom du maillage"), Error.Contains(TEXT("SK_Character")));
+	TestTrue(TEXT("message : canal en cause"), Error.Contains(TEXT("canal d'UV 1")));
+	return true;
+}
+
+// Lot 6.3b : l'action « Lier à un maillage… » est déclarée sur le menu contextuel des assets DropSweat, et n'apparaît
+// qu'avec un seul asset sélectionné. Le vrai menu n'est pas généré : d'autres extensions (PluginBrowser) y attendent un
+// Content Browser ouvert. La section est jouée dans un menu propre au test ; la fenêtre de choix du maillage n'est pas
+// ouverte (éditeur sans fenêtre).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatBindMenuTest, "DropSweat.Binding.Menu", TestFlags)
+bool FDropSweatBindMenuTest::RunTest(const FString& Parameters)
+{
+	UToolMenus* Menus = UToolMenus::TryGet();
+	UDropSweatAsset* Ledge = LoadObject<UDropSweatAsset>(nullptr, TEXT("/Game/DropSweatDemo/DS_LedgeStorm.DS_LedgeStorm"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!TestNotNull(TEXT("UToolMenus"), Menus) || !TestNotNull(TEXT("DS_LedgeStorm (unreal/build.ps1 -Content)"), Ledge)) return false;
+	// extension enregistrée par le module sur ContentBrowser.AssetContextMenu.DropSweatAsset
+	UToolMenu* Extension = Menus->ExtendMenu(*(FString(TEXT("ContentBrowser.AssetContextMenu.")) + UDropSweatAsset::StaticClass()->GetName()));
+	FToolMenuSection* Actions = Extension ? Extension->FindSection(TEXT("GetAssetActions")) : nullptr;
+	TestTrue(TEXT("section GetAssetActions étendue par le module"), Actions && Actions->Blocks.Num() > 0);
+
+	const FName TestMenu(TEXT("DropSweat.Tests.BindMenu"));
+	if (!Menus->IsMenuRegistered(TestMenu))
+	{
+		UToolMenu* M = Menus->RegisterMenu(TestMenu);
+		M->AddSection(TEXT("GetAssetActions")).AddDynamicEntry(NAME_None, FNewToolMenuSectionDelegate::CreateStatic(&DropSweatEditorMenu::AddBindEntry));
+	}
+	auto HasEntry = [&](TArray<FAssetData> Selection)
+	{
+		UContentBrowserAssetContextMenuContext* Context = NewObject<UContentBrowserAssetContextMenuContext>();
+		Context->SelectedAssets = MoveTemp(Selection);
+		UToolMenu* M = Menus->GenerateMenu(TestMenu, FToolMenuContext(Context));
+		FToolMenuSection* Section = M ? M->FindSection(TEXT("GetAssetActions")) : nullptr;
+		return Section && Section->FindEntry(DropSweatEditorMenu::BindEntryName) != nullptr;
+	};
+	TestTrue(TEXT("entrée « Lier à un maillage… » avec un asset sélectionné"), HasEntry({ FAssetData(Ledge) }));
+	TestFalse(TEXT("pas d'entrée avec deux assets"), HasEntry({ FAssetData(Ledge), FAssetData(Ledge) }));
+	Menus->RemoveMenu(TestMenu);
 	return true;
 }
 

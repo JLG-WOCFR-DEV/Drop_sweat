@@ -1,11 +1,9 @@
 #include "DropSweatBuildCommandlet.h"
 
-#include "AssetImportTask.h"
 #include "AssetRegistry/AssetRegistryModule.h"
-#include "AssetToolsModule.h"
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
-#include "DropSweatBindingBuilder.h"
+#include "DropSweatBindTools.h"
 #include "DropSweatContentBuilder.h"
 #include "DropSweatNiagaraBuilder.h"
 #include "Animation/AnimSequence.h"
@@ -25,12 +23,6 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "FileHelpers.h"
-#include "IAssetTools.h"
-#include "InterchangeGenericAnimationPipeline.h"
-#include "InterchangeGenericAssetsPipeline.h"
-#include "InterchangeGenericAssetsPipelineSharedSettings.h"
-#include "InterchangeGenericMeshPipeline.h"
-#include "InterchangeManager.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInterface.h"
@@ -51,42 +43,12 @@ namespace
 		return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("../.."), Relative));
 	}
 
-	enum class EMeshImport { Default, Skeletal, Static };
+	using DropSweatBind::EMeshImport;
+	using DropSweatBind::SaveAsset;
 
-	/** Importe un fichier par les fabriques de l'éditeur (glTF par Interchange, .dsweat par UDropSweatAssetFactory). */
 	TArray<UObject*> Import(const FString& File, const FString& Dest, const FString& Name, EMeshImport As = EMeshImport::Default)
 	{
-		UAssetImportTask* Task = NewObject<UAssetImportTask>();
-		if (As != EMeshImport::Default)
-		{
-			// Type de maillage imposé : selon le contenu, le pipeline par défaut fait d'un glTF skinné un maillage statique
-			// ou squelettique. En squelettique, la création du physics asset passe par un rendu de maillage squelettique
-			// absent en commandlet (assertion SkeletalRenderGPUSkin) : coupée.
-			const bool bSkeletal = As == EMeshImport::Skeletal;
-			UInterchangeGenericAssetsPipeline* Pipeline = NewObject<UInterchangeGenericAssetsPipeline>(Task);
-			Pipeline->CommonMeshesProperties->ForceAllMeshAsType = bSkeletal ? EInterchangeForceMeshType::IFMT_SkeletalMesh : EInterchangeForceMeshType::IFMT_StaticMesh;
-			Pipeline->CommonMeshesProperties->bRecomputeNormals = false;
-			Pipeline->MeshPipeline->bCreatePhysicsAsset = false;
-			Pipeline->AnimationPipeline->bImportAnimations = bSkeletal;
-			UInterchangePipelineStackOverride* Override = NewObject<UInterchangePipelineStackOverride>(Task);
-			Override->AddPipeline(Pipeline);
-			Task->Options = Override;
-		}
-		Task->Filename = File;
-		Task->DestinationPath = Dest;
-		Task->DestinationName = Name;
-		Task->bReplaceExisting = true;
-		Task->bReplaceExistingSettings = true;
-		Task->bAutomated = true;
-		Task->bSave = true;
-		Task->bAsync = false;
-		FAssetToolsModule::GetModule().Get().ImportAssetTasks({ Task });
-		TArray<UObject*> Out = Task->GetObjects();
-		for (const FString& Path : Task->ImportedObjectPaths)
-		{
-			if (UObject* O = LoadObject<UObject>(nullptr, *Path)) Out.AddUnique(O);
-		}
-		return Out;
+		return DropSweatBind::ImportFile(File, Dest, Name, As);
 	}
 
 	template <typename T>
@@ -96,65 +58,25 @@ namespace
 		return nullptr;
 	}
 
-	bool SaveAsset(UObject* Asset)
-	{
-		UPackage* Package = Asset->GetOutermost();
-		const FString File = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
-		ResetLoadersForSave(Package, *File); // un paquet relu depuis le disque garde son fichier ouvert (verrou sous Windows)
-		FSavePackageArgs Args;
-		Args.TopLevelFlags = RF_Public | RF_Standalone;
-		const bool bSaved = UPackage::SavePackage(Package, Asset, *File, Args);
-		if (!bSaved) UE_LOG(LogDropSweatBuild, Error, TEXT("enregistrement de %s dans %s : échec"), *Asset->GetPathName(), *File);
-		return bSaved;
-	}
-
 	/** Liaison (créée ou reprise) d'un asset .dsweat à un maillage, enregistrée avec l'asset. Renvoie le nombre d'erreurs. */
 	int32 BindAndSave(UDropSweatAsset* Asset, UObject* Mesh, const FString& BindingPackage)
 	{
-		const FString Name = FPackageName::GetShortName(BindingPackage);
-		UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, *(BindingPackage + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
-		if (!Binding)
+		DropSweatBind::FBindResult R;
+		if (!DropSweatBind::BindAndSave(Asset, Mesh, BindingPackage, R))
 		{
-			Binding = NewObject<UDropSweatBinding>(CreatePackage(*BindingPackage), *Name, RF_Public | RF_Standalone);
-			FAssetRegistryModule::AssetCreated(Binding);
-		}
-		FString Error;
-		FDropSweatSpaceMatch Match;
-		if (!DropSweatBindingBuilder::Build(Asset, Mesh, Binding, Error, &Match))
-		{
-			UE_LOG(LogDropSweatBuild, Error, TEXT("liaison %s : %s"), *Name, *Error);
+			UE_LOG(LogDropSweatBuild, Error, TEXT("liaison %s : %s"), *FPackageName::GetShortName(BindingPackage), *R.Error);
 			return 1;
 		}
-		UE_LOG(LogDropSweatBuild, Display, TEXT("liaison %s : axes (%d, %d, %d), signes (%g, %g, %g), échelle %g ; résidu max %.4f cm, moyen %.4f cm ; écart d'UV %.3g ; %d candidats ex aequo ; %d os (poids du rendu sur %d sommets, de la description sur %d)"),
-			*Name, Binding->AxisMap.X, Binding->AxisMap.Y, Binding->AxisMap.Z, Binding->SignMap.X, Binding->SignMap.Y, Binding->SignMap.Z, Binding->Scale,
-			Binding->MaxResidualCm, Binding->MeanResidualCm, Match.UVMismatch, Match.Ties, Binding->SkinBoneCount, Match.RenderWeights, Match.DescriptionWeights);
-		return (SaveAsset(Binding) ? 0 : 1) + (SaveAsset(Asset) ? 0 : 1);
+		UE_LOG(LogDropSweatBuild, Display, TEXT("%s"), *R.Summary);
+		return 0;
 	}
 
-	/**
-	 * Interchange active Nanite sur un maillage importé, mais ses matériaux glTF (/InterchangeAssets/gltf) n'ont pas
-	 * l'usage Nanite : matériau par défaut en jeu. Contenu de plugin, jamais modifié : Nanite est coupé sur le maillage
-	 * de démonstration. Renvoie le nombre d'erreurs.
-	 */
 	int32 DisableNaniteWithoutUsage(UStaticMesh* Mesh)
 	{
-		if (!Mesh->IsNaniteEnabled()) return 0;
-		for (const FStaticMaterial& Slot : Mesh->GetStaticMaterials())
-		{
-			const UMaterial* Base = Slot.MaterialInterface ? Slot.MaterialInterface->GetMaterial() : nullptr;
-			if (Base && !Base->GetUsageByFlag(MATUSAGE_Nanite))
-			{
-				UE_LOG(LogDropSweatBuild, Display, TEXT("%s, %s : matériau de base %s sans usage Nanite, Nanite coupé sur le maillage"), *Mesh->GetName(),
-					*Slot.MaterialSlotName.ToString(), *Base->GetPathName());
-				FMeshNaniteSettings Settings = Mesh->GetNaniteSettings();
-				Settings.bEnabled = false;
-				Mesh->SetNaniteSettings(Settings);
-				Mesh->Build(true);
-				Mesh->PostEditChange();
-				return SaveAsset(Mesh) ? 0 : 1;
-			}
-		}
-		return 0;
+		FString Note;
+		const int32 Errors = DropSweatBind::DisableNaniteWithoutUsage(Mesh, Note) ? 0 : 1;
+		if (!Note.IsEmpty()) UE_LOG(LogDropSweatBuild, Display, TEXT("%s"), *Note);
+		return Errors;
 	}
 
 	/** Instance du matériau hôte d'exemple à la couleur de peau du personnage (tools/character : 0xc08a6c en sRGB). */

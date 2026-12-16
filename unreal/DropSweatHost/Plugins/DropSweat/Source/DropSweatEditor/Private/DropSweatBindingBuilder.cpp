@@ -288,11 +288,15 @@ bool DropSweatBindingBuilder::Build(UDropSweatAsset* Asset, UObject* Mesh, UDrop
 	FDropSweatMeshSample Sample;
 	// UV du canal de la carte (étape 4.3) : départagent les symétries ; le maillage doit porter l'atlas du bake
 	const int32 Channel = File.Meta.UVChannel;
-	if (!SampleMesh(Mesh, Channel, Sample, OutError)) return false;
+	if (!SampleMesh(Mesh, Channel, Sample, OutError))
+	{
+		OutError = FString::Printf(TEXT("%s : %s"), *GetNameSafe(Mesh), *OutError);
+		return false;
+	}
 	if (Channel > 0 && Sample.UVChannels <= Channel)
 	{
-		OutError = FString::Printf(TEXT("la carte d'humidité est bakée dans le canal d'UV %d, absent du maillage (%d canal(aux)) : importer le glb exporté avec l'atlas du bake"),
-			Channel, Sample.UVChannels);
+		OutError = FString::Printf(TEXT("%s : la carte d'humidité de %s est bakée dans le canal d'UV %d, absent du maillage (%d canal(aux)) : importer le glb exporté avec l'atlas du bake (Studio : « Exporter le glb », bake-cli : --glb-out)"),
+			*GetNameSafe(Mesh), *Asset->GetName(), Channel, Sample.UVChannels);
 		return false;
 	}
 	TArray<TArray<FVector2f, TInlineAllocator<2>>> ProxyUVs;
@@ -302,8 +306,9 @@ bool DropSweatBindingBuilder::Build(UDropSweatAsset* Asset, UObject* Mesh, UDrop
 	FDropSweatSpaceMatch Match;
 	if (!FindSpace(File.Positions, ProxyUVs, Sample, TolCm, Match))
 	{
-		OutError = FString::Printf(TEXT("aucune conversion de repère ne fait coïncider le proxy et le maillage (meilleur résidu %.3f cm > %.2f cm) : maillage différent de celui du bake ?"),
-			Match.MaxResidual, TolCm);
+		// résidu borné par la recherche du plus proche voisin (deux anneaux de cellules) : c'est un minimum
+		OutError = FString::Printf(TEXT("%s : aucune conversion de repère ne le fait coïncider avec le proxy de %s (meilleur résidu d'au moins %.1f mm, tolérance %.1f mm) : ce n'est pas le maillage du bake, ou il a été modifié depuis (décimé, déplacé, remis à l'échelle)"),
+			*GetNameSafe(Mesh), *Asset->GetName(), Match.MaxResidual * 10.0, TolCm * 10.0);
 		if (OutMatch) *OutMatch = Match;
 		return false;
 	}
