@@ -26,7 +26,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `111057a`, 104 après 6.3d) |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `111057a`, 104 après 6.3d, 106 après 6.3e) |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -40,6 +40,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre` ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
 | Découper un glb exporté d'Unreal | `pnpm bake-cli:cut <in.glb> <out.glb> [--prim 1] [--box-ue x0,y0,z0,x1,y1,z1]` |
 | Banc de charge UE (6.3d) | `unreal/build.ps1 -Load plant\|character\|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights]` ; CSV et rapport dans `tools/bench/out/load-ue-*` ; matériaux secs par `-Content` |
+| Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build]` ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
 | Rapport de charge (UE et Web) | `node tools/bench/load-report.mjs <a.csv> [b.csv …] --out <base> [--seuil plant=1,character=1.5]` |
 
 **Contrôles communs avant commit**
@@ -89,6 +90,11 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | `FindOrCreate` du constructeur de contenu | Refuse tout chemin hors de `/DropSweat` : pour `/Game`, créer l'objet dans le commandlet et appeler la fonction `Fill…` |
 | Variables PowerShell | Insensibles à la casse : un `$trace` local écrase le commutateur `-Trace` (d'où `-Insights` pour `-Load`) |
 | `WasRecentlyRendered` en pas fixe | La date de rendu arrive une à deux images plus tard : tolérance de 0,1 s, pas 0,02 |
+| `renderer.info` de Three hors de `setAnimationLoop` | Remis à zéro seulement par la boucle d'animation : compteurs cumulés d'une image à l'autre. `info.autoReset = false` puis `info.reset()` avant chaque rendu |
+| Temps GPU WebGPU de Three 0.187 avec des gouttes | La réfraction (`viewportSharedTexture`) coupe la passe pour copier l'image ; la reprise réécrit les mêmes requêtes et seul le dernier morceau est compté. Le banc (`load.ts`) fait écrire à la reprise la seule fin. WebGL2 n'est pas touché |
+| Champ de gouttes vide | Il déclenchait quand même la copie de l'image entière : `DropField.commit` règle maintenant `visible` |
+| Vite 8 | `build.rollupOptions` est déprécié : `build.rolldownOptions` |
+| Consommateur isolé après un changement du paquet | Même version, donc même nom d'archive : `pnpm install --force`, sinon l'ancienne archive reste installée |
 | Mesures GPU partagées avec une autre séance | Un processus lancé **pendant** un passage double le GPU par blocs. Le rapport liste les passages perturbés ; prévenir l'autre séance et relancer |
 
 ## 5. Avancement
@@ -101,7 +107,7 @@ Cocher ici, détailler dans le journal.
 | 6.3b Lier n'importe quel maillage, parcours complet | fait (16 décembre) |
 | 6.3c Essai dans Raider | fait (16 décembre) |
 | 6.3d Charge Unreal | fait (16 décembre) |
-| 6.3e Charge Web | à faire |
+| 6.3e Charge Web | fait (16 décembre) |
 | 6.3f Cycles et contrôles fonctionnels | à faire |
 | 6.3g Décision A | à faire |
 | 6.4a Lumière sur la goutte | à faire |
@@ -166,6 +172,8 @@ Relevé le 16 décembre 2026, en lecture seule.
 **Mesuré en 6.3c** (hors écran : TSR à 66,7 %, DLSS non actif) : à 3,5 m, 0,46 px/mm sur le visage, niveau 2, aucune goutte (calcul confirmé) ; à 1,1 m, 2,3 px/mm relevés par le composant (distance prise à la sphère englobante, plus proche que la caméra), niveau 1, 2 300 gouttes environ ; à 0,6 m, taches médianes de 2,3 px sur l'appui (`storm`) et 1,1 px sur la vitre (`lightRain`) : les gouttes réelles sont plus petites que celle de 3 mm du tableau. Le px/mm du composant devient faux (1 397) quand la caméra est dans la sphère englobante.
 
 **Mesuré en 6.3d** (banc de charge, scène de démonstration, 2560 × 1440, pas fixe, trois paires full / nodrops / bare) : surcoût du fil de jeu au p95, 0,2 ms pour 1 plante, 0,4 ms pour 10, 2,1 ms pour 50 (échoué, seuil 1 ms) ; 0,7 ms pour 1 personnage, 1,4 ms pour 2 (indéterminé), 3,8 ms pour 10 (échoué, seuil 1,5 ms) ; 1,0 ms pour la scène `mixed` de Raider (réussi). Le shader d'humidité coûte 0,19 à 0,22 ms de GPU sur les paliers propres. Au-delà des chronomètres du composant, la mise à jour des ISM en fin d'image (`SendAllEndOfFrameUpdates`) ajoute environ 0,5 ms au fil de jeu à 50 plantes. Détail et passages perturbés : journal du 16 décembre.
+
+**Mesuré en 6.3e** (banc Web, Chrome sans fenêtre, 2560 × 1440, mêmes scènes et états que 6.3d) : le lecteur Web tient le budget CPU du §11 à 1 plante (0,37 ms) ; il échoue dès 10 plantes (2,2 ms WebGPU) et dès 2 personnages (3,2 ms) ; 1 personnage est indéterminé, autour de 2 ms. Presque tout est de l'évaluation sur le fil principal, sans pause hors champ. GPU des gouttes sur WebGPU : 0,2 ms à 1 plante, 1 ms à 10, 5,5 ms à 50, 0,8 ms pour `mixed`. Humidité : 0,13 à 0,82 ms. La mesure GPU de WebGL2 (ANGLE / D3D11) n'est pas cohérente et ne sert pas de verdict. Détail, corrections du banc et seuils 6.5 dépassés : journal du 16 décembre, lot 6.3e.
 
 Les gouttes de moins de 1,5 px s'effacent (`DropMinPixels`). Sous 0,5 px/mm, le composant passe au niveau 2 : plus aucune goutte, humidité uniforme. Il mesure la distance jusqu'à la sphère englobante du support, donc un personnage à 3,5 m se trouve tout près de ce seuil. À la distance normale, le joueur ne verra donc que **le mouillé et les traînées**. Les gouttes comptent en vue première personne, près d'une pierre ou d'une vitre. C'est ce qui fixe l'ordre des lots 6.4.
 

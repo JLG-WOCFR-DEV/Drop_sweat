@@ -207,6 +207,17 @@ describe('DropSweatPlayer', () => {
     expect(at(1.2)).toBe(1);
     expect(p.wet!.uniforms.wetOverride.value).toBe(-1);
     expect(n1).toBeGreaterThan(0);
+    // niveau imposé (banc de charge, lot 6.3d) : prime sur la caméra, puis rend la main
+    p.forceLod = 2;
+    expect(at(0.5)).toBe(2);
+    expect(p.stats.instances).toBe(0);
+    expect(p.wet!.uniforms.wetOverride.value).toBe(asset.meta.wetMean);
+    // champ vide masqué : sinon la copie de l'image pour la réfraction des gouttes se paie quand même (lot 6.3e)
+    expect(p.field.visible).toBe(false);
+    p.forceLod = undefined;
+    expect(at(0.5)).toBe(0);
+    expect(p.stats.instances).toBeGreaterThan(0);
+    expect(p.field.visible).toBe(true);
   });
 
   it('intensité et sécheresse : part des gouttes et force de l\'humidité', () => {

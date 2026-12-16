@@ -12,6 +12,7 @@ function line(v: Record<string, string | number>): string {
 
 /** Passage fabriqué : `frames` images par état et par paire, fil de jeu = base + écart de l'état et de la paire. */
 function fabricate(opts: {
+  engine?: string;
   scene: string;
   count: number;
   frames: number;
@@ -25,7 +26,7 @@ function fabricate(opts: {
         const comp = state === 'bare' ? {} : { eval_ms: 0.1, update_ms: 0.05, material_ms: 0.01, async_ms: 0, drops: state === 'full' ? 100 : 0 };
         rows.push(
           line({
-            engine: 'ue',
+            engine: opts.engine ?? 'ue',
             scene: opts.scene,
             count: opts.count,
             pair,
@@ -149,5 +150,35 @@ describe('disturbedPasses', () => {
     expect(disturbedPasses(rows)).toEqual([{ pair: 2, state: 'full', median: 5, share: 0.2 }]);
     expect(buildReport([rows]).groups[0].disturbed).toHaveLength(1);
     expect(toMarkdown(buildReport([rows]))).toContain('paire 2 full (20 %)');
+  });
+});
+
+describe('Web (lot 6.3e)', () => {
+  it('colonne upload_bytes facultative, vide pour Unreal', () => {
+    const web = [[...COLUMNS, 'upload_bytes'].join(','), [line({ engine: 'webgpu', scene: 'plant', count: 1, pair: 1, state: 'full', frame: 60, game_ms: 1 }), '6400'].join(',')].join('\n');
+    const rows = parseCsv(web);
+    expect(rows[0].upload_bytes).toBe(6400);
+    expect(summarize(rows, 'upload_bytes')?.mean).toBe(6400);
+    const ueRows = parseCsv([HEADER, line({ engine: 'ue', scene: 'plant', count: 1, pair: 1, state: 'full', frame: 60 })].join('\n'));
+    expect(ueRows[0].upload_bytes).toBeNull();
+  });
+
+  it('budgets du §11 : lecteur au p95 de chaque paire, gouttes au GPU', () => {
+    const gpu = { bare: 5, nodrops: 5.2, full: 5.6 } as Record<string, number>;
+    const mk = (engine: string, scene: string) => buildReport([parseCsv(fabricate({ engine, scene, count: 1, frames: 50, game: () => 2,
+      gpu: (s, p) => gpu[s] + p * 0.01 }))]).groups[0];
+    // composant fabriqué : 0,16 ms par image
+    const ueStatic = mk('ue', 'plant');
+    expect(ueStatic.budgets.cpu.threshold).toBe(0.3);
+    expect(ueStatic.budgets.cpu.verdict).toBe('réussi');
+    expect(mk('ue', 'character').budgets.cpu.threshold).toBe(0.8);
+    const webAnim = mk('webgpu', 'character');
+    expect(webAnim.budgets.cpu.threshold).toBe(2);
+    expect(mk('webgl2', 'plant').budgets.cpu.threshold).toBe(0.5);
+    // gouttes : 0,4 ms de GPU sous le budget de 0,5 ms
+    expect(webAnim.budgets.gpu.threshold).toBe(0.5);
+    expect(webAnim.budgets.gpu.mean).toBeCloseTo(0.4, 9);
+    expect(webAnim.budgets.gpu.verdict).toBe('réussi');
+    expect(toMarkdown(buildReport([parseCsv(fabricate({ engine: 'webgpu', scene: 'plant', count: 1, frames: 20, game: () => 2 }))]))).toContain('Budgets du §11');
   });
 });

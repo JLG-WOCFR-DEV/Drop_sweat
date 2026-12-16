@@ -17,27 +17,40 @@ export const COLUMNS = [
   'material_ms', 'async_ms', 'push_ms', 'drops', 'written', 'runs', 'visible', 'paused', 'lod0', 'lod1', 'lod2',
   'draw_calls', 'triangles', 'mem_mb',
 ];
+/** colonne ajoutée par le banc Web (lot 6.3e) : octets envoyés par DropField.commit ; vide dans les CSV d'Unreal */
+export const OPTIONAL_COLUMNS = ['upload_bytes'];
 const TEXT_COLUMNS = new Set(['engine', 'scene', 'state']);
 export const STATES = ['full', 'nodrops', 'bare'];
 /** Colonnes résumées par état ; component_ms est dérivée (évaluation + instances + matériaux + poussée Niagara). */
 export const METRICS = ['dt_ms', 'game_ms', 'render_ms', 'gpu_ms', 'component_ms', 'async_ms', 'drops', 'written', 'visible', 'paused',
-  'lod0', 'lod1', 'lod2', 'draw_calls', 'triangles', 'mem_mb'];
+  'lod0', 'lod1', 'lod2', 'draw_calls', 'triangles', 'mem_mb', 'upload_bytes'];
 /** Seuils provisoires du fil de jeu (ms, p95, écart full − bare) : fiche 6.3d. mixed contient un personnage. */
 export const DEFAULT_THRESHOLDS = { plant: 1, character: 1.5, mixed: 1.5 };
+/**
+ * Budgets du PLAN §11 (ms) : coût du lecteur ou du composant par image (p95 de chaque paire, état full), support
+ * statique (plantes) ou animé (personnages, mixed) ; rendu des gouttes en 1440p (écart GPU full − nodrops).
+ */
+export const BUDGETS = {
+  web: { static: 0.5, animated: 2, gpu: 0.5 },
+  ue: { static: 0.3, animated: 0.8, gpu: 0.5 },
+};
 
 /** CSV du banc → lignes ; nombres, ou null pour une cellule vide. */
 export function parseCsv(text) {
   const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '');
   if (!lines.length) return [];
   const header = lines[0].split(',').map((h) => h.trim());
-  if (header.join(',') !== COLUMNS.join(',')) {
-    throw new Error(`en-tête inattendu : ${header.join(',')} (attendu : ${COLUMNS.join(',')})`);
+  const base = header.slice(0, COLUMNS.length).join(',');
+  const extra = header.slice(COLUMNS.length);
+  if (base !== COLUMNS.join(',') || extra.some((c, i) => c !== OPTIONAL_COLUMNS[i])) {
+    throw new Error(`en-tête inattendu : ${header.join(',')} (attendu : ${COLUMNS.join(',')}[,${OPTIONAL_COLUMNS.join(',')}])`);
   }
   return lines.slice(1).map((l, k) => {
     const cells = l.split(',');
-    if (cells.length !== COLUMNS.length) throw new Error(`ligne ${k + 2} : ${cells.length} cellules, ${COLUMNS.length} attendues`);
+    if (cells.length !== header.length) throw new Error(`ligne ${k + 2} : ${cells.length} cellules, ${header.length} attendues`);
     const row = {};
-    COLUMNS.forEach((c, i) => {
+    for (const c of OPTIONAL_COLUMNS) row[c] = null;
+    header.forEach((c, i) => {
       const v = cells[i].trim();
       if (TEXT_COLUMNS.has(c)) row[c] = v;
       else if (v === '') row[c] = null;
@@ -156,7 +169,12 @@ export function buildReport(tables, thresholds = DEFAULT_THRESHOLDS) {
         dt_mean: judge(diff(a, b, 'dt_ms', 'mean')),
       };
     }
-    groups.push({ engine, scene, count, pairIds, states, pairs, disturbed: disturbedPasses(rows) });
+    const b = engine.startsWith('web') ? BUDGETS.web : BUDGETS.ue;
+    const budgets = {
+      cpu: judge(pairIds.map((p) => stat('full', p, 'component_ms', 'p95')), scene === 'plant' ? b.static : b.animated),
+      gpu: judge(diff('full', 'nodrops', 'gpu_ms', 'mean'), b.gpu),
+    };
+    groups.push({ engine, scene, count, pairIds, states, pairs, budgets, disturbed: disturbedPasses(rows) });
   }
   const order = { plant: 0, character: 1, mixed: 2 };
   groups.sort((a, b) => a.engine.localeCompare(b.engine) || (order[a.scene] ?? 9) - (order[b.scene] ?? 9) || a.count - b.count);
@@ -178,6 +196,15 @@ export function toMarkdown(report) {
   }
   out.push('');
   out.push('Écarts : moyenne des paires [min ; max], en ms. Verdict : règle de la fiche 6.3d (signes, étendue, seuil).');
+  out.push('');
+  out.push('Budgets du §11 : lecteur ou composant au p95 de chaque paire (état full), rendu des gouttes en écart GPU full − nodrops.');
+  out.push('');
+  out.push('| Moteur | Scène | Effectif | Gouttes (full) | Lecteur p95 | Budget CPU | Verdict CPU | GPU des gouttes | Budget GPU | Verdict GPU |');
+  out.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+  for (const g of report.groups) {
+    const c = g.budgets.cpu, q = g.budgets.gpu;
+    out.push(`| ${g.engine} | ${g.scene} | ${g.count} | ${f(g.states.full.drops?.mean, 0)} | ${fd(c, 3)} | ${f(c.threshold, 1)} | ${c.verdict} | ${fd(q, 3)} | ${f(q.threshold, 1)} | ${q.verdict} |`);
+  }
   for (const g of report.groups) {
     out.push('');
     out.push(`### ${g.engine} ${g.scene} ${g.count}`);

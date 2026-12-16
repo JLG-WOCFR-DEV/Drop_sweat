@@ -260,6 +260,11 @@ export class DropSweatPlayer {
   timeScale = 1;
   /** 0..1 : séchage forcé (abri) ; réduit l'humidité et la part des gouttes visibles */
   dryness = 0;
+  /**
+   * Niveau de détail imposé (0, 1 ou 2), comme `ForcedLod` du composant Unreal ; `undefined` : `lod.force` du
+   * constructeur, sinon choisi par la caméra. Au niveau 2, aucune goutte, humidité moyenne du fichier.
+   */
+  forceLod: 0 | 1 | 2 | undefined = undefined;
   /** instant dans la boucle (s), dans [0, loopSeconds) */
   time = 0;
   /** impacts de la dernière mise à jour (arcs atterris), repère local de l'hôte */
@@ -441,7 +446,8 @@ export class DropSweatPlayer {
   /** Niveau de détail pour la caméra (pixels par millimètre au point de l'hôte le plus proche). */
   private computeLod(camera?: Camera): number {
     const o = this.lodOpts;
-    if (o.force !== undefined) return o.force;
+    const force = this.forceLod ?? o.force;
+    if (force !== undefined) return force;
     if (!camera) return 0;
     const pxPerMm = hostPxPerMm(this.host, camera, this.renderer);
     this.stats.pxPerMm = pxPerMm;

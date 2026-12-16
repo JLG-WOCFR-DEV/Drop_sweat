@@ -3065,3 +3065,87 @@ Reste ouvert :
 - Le banc `-Bench` (jalon 3.8) ouvre encore une fenêtre (`-windowed`) : à passer hors écran comme `-Load`.
 - La mise à jour des ISM en fin d'image n'est comptée par aucun chronomètre du composant : `GetStat…` sous-estime le coût réel de 0,5 ms environ à 50 plantes.
 - `-Content` réenregistre les assets suivis du plugin à l'identique (octets différents) : ils ont été rendus avant commit.
+
+## 2026-12-16 — Lot 6.3e : banc de charge Web avec temps GPU
+
+Fait : page de banc `load.html` / `src/load.ts` dans le consommateur isolé, pilotée par `tools/dist-check/run-load.mjs`. Elle reprend la scène, la disposition, la caméra fonction du numéro d'image et les trois états de 6.3d : `full`, `nodrops` (nouveau champ public `DropSweatPlayer.forceLod = 2`, comme `ForcedLod` d'Unreal) et `bare` (champ retiré, matériau sec). Le pilote sert `dist` sous `/sub/drop-sweat/` et lance Chrome sans fenêtre en 2560 × 1440. Il passe WebGPU puis WebGL2. Chaque palier fait deux passages, avec chauffe de 300 images puis 3 paires × 3 états × (60 ignorées + 2 000 relevées) :
+
+- `cpu` : aucune requête de temps, aucune attente du GPU ;
+- `gpu` : `trackTimestamp`, puis `resolveTimestampsAsync('render')` après chaque image.
+
+Le CSV suit le format de 6.3d, avec la colonne `upload_bytes` en plus. `load-report.mjs` accepte cette colonne facultative et ajoute un tableau « Budgets du §11 » (Web : 0,5 ms statique, 2 ms animé, 0,5 ms GPU). Tests : `load-report.test.ts` (12 cas, dont 2 nouveaux) et `player.test.ts` (niveau imposé, champ vide masqué).
+
+Constaté :
+
+- **Compteurs de `renderer.info` faux hors de la boucle d'animation.** Three ne les remet à zéro que dans `setAnimationLoop`. Un banc qui enchaîne ses images lui-même voyait des appels de dessin cumulés (1 400 et plus) ou nuls. Correction : `info.autoReset = false` puis `info.reset()` avant chaque rendu.
+- **Temps GPU WebGPU faux avec des gouttes (Three 0.187).** La réfraction des gouttes lit l'image déjà rendue (`viewportSharedTexture`). Pour copier l'image, `copyFramebufferToTexture` termine la passe puis la rouvre avec le même descripteur, donc les mêmes indices de requête. La reprise réécrit le début et la fin, et seul le dernier morceau (les gouttes) était compté. Premier pilote : `full` 0,08 ms, moins que `bare` (0,30 ms). Une sonde a isolé la cause : à matériau égal, la seule présence du champ divisait le temps par huit. Correction dans le banc seulement, sans toucher à Three : à la reprise, la passe n'écrit que la fin. La durée va donc du début de la première passe à la fin de la dernière, copie comprise. Après correction, l'ordre est cohérent : `full` > `nodrops` > `bare`. WebGL2 n'est pas touché : une seule requête `TIME_ELAPSED` encadre le rendu. Défaut à signaler en amont, non fait (aucun envoi extérieur).
+- **Champ de gouttes vide (paquet).** Un `DropField` à 0 instance déclenchait encore la copie de l'image entière à chaque rendu : sonde 0,20 → 0,34 ms avec le seul champ vide. `DropField.commit` règle maintenant `visible = n > 0`. Ce n'est pas un changement de rendu : Unreal ne dessine rien non plus à 0 instance. Effet : la copie passe du coût de l'humidité à celui des gouttes, et un champ au niveau 2 ne coûte plus rien au GPU.
+- **Pas de pause hors champ sur le Web.** Les 15 plantes hors champ sur 50 sont évaluées et dessinées (niveaux 0 et 1, `frustumCulled = false`). Sur Unreal, elles sont en pause. D'où 28 348 gouttes à 50 plantes contre 13 040 sur Unreal, et 5 669 contre 2 593 à 10.
+- **Évaluation.** L'évaluation fait presque tout le coût du lecteur. Le reste de `update` vaut 0,01 à 0,16 ms. Ordre de grandeur sur WebGPU : 0,25 µs par goutte de plante, 0,48 µs par goutte de personnage, sur le fil principal (pas de tâche de fond Web).
+- **Envoi.** 109 Mo/s à 50 plantes et 60 images/s (16 · 4 n octets par champ et par image).
+- **GPU de WebGL2 inutilisable.** Médianes incohérentes : `bare` dépasse `full` à 1 plante (3,39 contre 2,64 ms) et à 2 personnages. Les écarts sont surtout « indéterminé ». Sous ANGLE / D3D11, `TIME_ELAPSED` ne mesure pas le seul travail de l'image. Les chiffres GPU de WebGL2 sont donnés pour mémoire, sans conclusion.
+- **Passages perturbés.** Les états légers (`nodrops`, `bare`, moins de 1 ms de GPU) en ont presque partout, sans autre processus sur le GPU : le RTX 4080 change de fréquence à faible charge. Les écarts restent « mesuré » sur WebGPU dès 10 supports.
+- **Gels.** Un gel de 50 à 140 ms par palier sur WebGPU en passage `cpu`. Sur WebGL2, 1 à 71 gels au-dessus de 50 ms : sans attente du GPU, la file de commandes de WebGL2 se remplit. Les p95 n'en dépendent pas.
+- **GPU partagé, relances.** Relevé `nvidia-smi pmon` pendant toute la série. Deux processus ont faussé des passages GPU :
+  - `v7_hero.exe` (banc d'une autre séance, jusqu'à 91 %) entre 13 h 47 et 13 h 49 ;
+  - `vodka.exe` (application de l'utilisateur, jusqu'à 70 %) entre 14 h 12 et 14 h 24.
+
+  Paliers relancés après coup : WebGPU 1 plante ; WebGL2 10 et 50 plantes, 1 personnage. Les trois autres séances avaient suspendu leurs rendus GPU. Pendant les relances, seules restaient l'interface T3 Code (moins de 10 %) et un `before.exe` d'environ 3 % pendant une minute.
+
+Charge WebGPU (Chrome sans fenêtre, RTX 4080 / D3D12, 2560 × 1440, pas fixe 1/60 s, trois paires ; écarts en ms : moyenne des paires [min ; max]) :
+
+| Scène | Effectif | Gouttes (full) | Lecteur p95 | Budget CPU | Verdict CPU | GPU des gouttes (full − nodrops) | Verdict GPU (0,5) | GPU humidité (nodrops − bare) | Médiane GPU full / nodrops / bare | Rendu CPU full / bare |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| plant | 1 | 564 | +0,367 [0,300 ; 0,400] | 0,5 | réussi | +0,203 [0,110 ; 0,292] | réussi | +0,127 mesuré | 0,34 / 0,20 / 0,11 | 0,30 / 0,32 |
+| plant | 10 | 5 669 | +2,200 [2,100 ; 2,300] | 0,5 | **échoué** | +0,981 [0,916 ; 1,065] | **échoué** | +0,305 mesuré | 1,87 / 0,84 / 0,50 | 0,44 / 0,25 |
+| plant | 50 | 28 348 | +11,735 [11,305 ; 12,200] | 0,5 | **échoué** | +5,501 [5,485 ; 5,529] | **échoué** | +0,822 mesuré | 7,04 / 1,55 / 0,79 | 1,91 / 0,55 |
+| character | 1 | 2 985 | +2,033 [1,700 ; 2,300] | 2 | indéterminé | +0,434 [0,343 ; 0,528] | indéterminé | +0,450 mesuré | 1,58 / 1,05 / 0,57 | 0,24 / 0,23 |
+| character | 2 | 5 981 | +3,200 [3,200 ; 3,200] | 2 | **échoué** | +1,087 [1,028 ; 1,160] | **échoué** | +0,478 mesuré | 2,26 / 1,01 / 0,56 | 0,31 / 0,22 |
+| character | 10 | 17 931 | +9,567 [9,500 ; 9,700] | 2 | **échoué** | +4,790 [4,590 ; 5,050] | **échoué** | +0,705 mesuré | 6,09 / 1,30 / 0,64 | 0,75 / 0,32 |
+| mixed (Raider) | 3 | 4 663 | +3,233 [3,000 ; 3,400] | 2 | **échoué** | +0,803 [0,716 ; 0,916] | **échoué** | +0,473 mesuré | 1,91 / 1,06 / 0,64 | 0,40 / 0,25 |
+
+Charge WebGL2 (même poste, ANGLE / D3D11) :
+
+| Scène | Effectif | Gouttes (full) | Lecteur p95 | Budget CPU | Verdict CPU | GPU des gouttes (full − nodrops) | Verdict GPU (0,5) | Rendu CPU full / bare |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| plant | 1 | 564 | +0,233 [0,200 ; 0,300] | 0,5 | réussi | +0,070 [−1,100 ; 1,412] | indéterminé | 0,31 / 0,18 |
+| plant | 10 | 5 669 | +2,700 [2,600 ; 2,800] | 0,5 | **échoué** | +0,499 [0,070 ; 0,845] | indéterminé | 0,73 / 0,45 |
+| plant | 50 | 28 348 | +9,100 [7,000 ; 12,900] | 0,5 | **échoué** | +3,035 [2,666 ; 3,539] | **échoué** | 1,51 / 0,41 |
+| character | 1 | 2 985 | +2,167 [1,900 ; 2,700] | 2 | indéterminé | +0,352 [−0,459 ; 0,851] | indéterminé | 0,36 / 0,12 |
+| character | 2 | 5 981 | +5,835 [5,700 ; 6,100] | 2 | **échoué** | +0,583 [−1,732 ; 1,786] | indéterminé | 0,46 / 0,24 |
+| character | 10 | 17 931 | +11,933 [9,300 ; 17,000] | 2 | **échoué** | +0,640 [0,347 ; 0,950] | indéterminé | 0,58 / 0,52 |
+| mixed (Raider) | 3 | 4 663 | +3,600 [3,500 ; 3,700] | 2 | **échoué** | +0,282 [0,186 ; 0,362] | réussi, peu fiable | 0,59 / 0,50 |
+
+« Lecteur p95 » : p95 de `eval_ms + update_ms` (tous les lecteurs de l'image) dans l'état `full`, par paire. L'écart full − bare du fil principal au p95 donne les mêmes valeurs à 0,1 ms près ; les mélangeurs d'animation pèsent peu. Budgets du §11 : 0,5 ms pour les plantes, 2 ms pour les personnages et `mixed` (animés). Rapports : `tools/bench/out/load-webgpu-final-20261216.md` et `load-webgl2-final-20261216.md`, établis à partir des CSV propres de chaque palier (la relance remplace le passage faussé).
+
+Mémoire (`info.memory.total`) : 79 Mo à 1 plante, 281 Mo à 50, 85 Mo pour `mixed`.
+
+Seuils d'ouverture des lots 6.5, côté Web :
+
+- **6.5a, supports hors champ : dépassé, estimé.** Environ 30 % de l'évaluation à 50 plantes (15 supports hors champ sur 50, aux niveaux 0 et 1). Pas de chronomètre par support : chiffre estimé, non mesuré.
+- **6.5b, envoi des instances : dépassé.** 109 Mo/s à 50 plantes. `update_ms` reste sous 2 % du lecteur.
+- **6.5e, humidité : dépassé.** De 0,45 à 0,82 ms sur WebGPU pour les personnages, `mixed` et 50 plantes, contre 0,19 à 0,22 ms sur Unreal. Les supports ne sont pas en plein écran.
+- **6.5f, gouttes : dépassé** dès 10 plantes, 2 personnages et `mixed`.
+- **6.5g, mémoire : non atteint.** `mixed` reste à 85 Mo.
+
+Ce qui limite : sur le Web, le lecteur seul dépasse le budget CPU dès 10 plantes ou 2 personnages. Seuls 1 plante et 1 personnage tiennent (ce dernier en « indéterminé », autour de 2 ms). En Unreal, 10 plantes et 1 personnage passaient, car l'évaluation des plantes y tourne en tâche de fond et les supports hors champ y sont en pause. Pistes, à ouvrir selon 6.5 et pas dans ce lot :
+
+- pause hors champ (6.5a) ;
+- évaluation hors du fil principal ou en Rust/WASM (déjà identique au bit près) ;
+- coût GPU des gouttes au-delà de 5 000 (6.5f).
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `pnpm typecheck`, `pnpm test` | réussi | 106/106 |
+| Typage et construction du consommateur isolé (dans `run-load.mjs`) | réussi | paquet réempaqueté, `pnpm install --force` |
+| Tableau WebGPU, 7 paliers, verdicts du §11 | réussi | `load-webgpu-final-20261216.md` |
+| Tableau WebGL2, 7 paliers, verdicts du §11 | réussi pour le CPU ; GPU peu fiable | `load-webgl2-final-20261216.md` |
+| La scène dessine (passe vide = 0 ns) | réussi | captures des trois états à 1 plante ; contrôle `drawnFrames` et `gpuFrames` dans le pilote |
+| `node tools/dist-check/run-web.mjs` | non relancé | `forceLod` et `visible` du champ ne changent rien au témoin ; à rejouer en 6.3g |
+| Unreal | non relancé | aucun fichier Unreal modifié |
+
+Reste ouvert :
+
+- Signaler en amont à three.js le défaut des requêtes de temps lors d'une copie en cours de passe, si l'utilisateur le souhaite.
+- La mesure GPU de WebGL2 n'est pas exploitable telle quelle : soit l'accepter pour mémoire, soit mesurer WebGL2 par un autre moyen (PIX, ou trace GPU de Chrome).
+- Les seuils 6.5 sont dépassés en nombre : les ordonner en 6.3g, d'après ces deux tableaux et celui de 6.3d.

@@ -15,6 +15,10 @@ export interface DropFieldOptions extends DropMaterialOptions {
  *
  * Remplir `posRadius`, `normalStretch`, `dirPend`, `misc` (4 floats par goutte),
  * puis appeler `commit(n)`.
+ *
+ * `commit` règle aussi `visible` : un champ vide n'est pas dessiné. Les gouttes lisent l'image déjà rendue
+ * (`viewportSharedTexture`), et sans cela le moteur copierait l'image entière à chaque rendu, même sans goutte.
+ * Pour masquer les gouttes, retirer le champ du maillage ou baisser `intensity` du lecteur.
  */
 export class DropField extends Mesh {
   readonly maxInstances: number;
@@ -48,6 +52,7 @@ export class DropField extends Mesh {
     const g = this.geometry as any;
     n = Math.min(n, this.maxInstances);
     g.instanceCount = n;
+    this.visible = n > 0;
     for (const name of INSTANCE_ATTRS) {
       const a = g.getAttribute(name) as InstancedBufferAttribute;
       a.clearUpdateRanges();
