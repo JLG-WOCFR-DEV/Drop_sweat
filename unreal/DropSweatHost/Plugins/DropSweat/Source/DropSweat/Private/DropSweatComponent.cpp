@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
+#include "Misc/ScopeExit.h"
 #include <limits>
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -181,7 +182,7 @@ bool UDropSweatComponent::PauseIfNotRendered(float Dt)
 	AdvanceTime(Dt);
 	bHasPrev = false;
 	bPaused = true;
-	StatEvalMs = StatUpdateMs = StatAsyncMs = 0;
+	StatEvalMs = StatUpdateMs = StatAsyncMs = StatMaterialMs = 0;
 	return true;
 }
 
@@ -489,6 +490,9 @@ UDropSweatComponent::FMaterialCache& UDropSweatComponent::CacheFor(UMaterialInst
 void UDropSweatComponent::UpdateMaterials()
 {
 	SCOPE_CYCLE_COUNTER(STAT_DropSweatMaterials);
+	// temps du fil de jeu, toutes sorties comprises (lot 6.3a)
+	const double MaterialT0 = FPlatformTime::Seconds();
+	ON_SCOPE_EXIT { StatMaterialMs = (FPlatformTime::Seconds() - MaterialT0) * 1e3; };
 	// paramètres réécrits seulement quand leur valeur change (une écriture coûte une recherche de nom et une commande au
 	// fil de rendu) ; noms construits une fois
 	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,

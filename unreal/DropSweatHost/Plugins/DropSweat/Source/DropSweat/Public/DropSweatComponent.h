@@ -269,12 +269,14 @@ public:
 	/**
 	 * Dernière mesure : instances, puis temps du fil de jeu passé à évaluer et à mettre à jour les instances (ms). En
 	 * tâche de fond, l'évaluation compte le lancement et l'attente, et la tâche elle-même est GetStatAsyncMs (hors fil
-	 * de jeu, 0 sans tâche).
+	 * de jeu, 0 sans tâche). Les matériaux du support (paramètres DropSweat_*) sont comptés à part : GetStatMaterialMs,
+	 * mesuré à chaque appel de UpdateMaterials (lot 6.3a ; ils étaient jusque-là hors de toute mesure).
 	 */
 	int32 GetStatInstances() const { return StatDrops; }
 	double GetStatEvalMs() const { return StatEvalMs; }
 	double GetStatUpdateMs() const { return StatUpdateMs; }
 	double GetStatAsyncMs() const { return StatAsyncMs; }
+	double GetStatMaterialMs() const { return StatMaterialMs; }
 	/** instances réécrites dans l'ISM à la dernière mise à jour, et appels de l'API ISM (mise à jour sélective) */
 	int32 GetStatWritten() const { return StatWritten; }
 	int32 GetStatRuns() const { return StatRuns; }
@@ -470,6 +472,7 @@ private:
 	double StatEvalMs = 0;
 	double StatUpdateMs = 0;
 	double StatAsyncMs = 0;
+	double StatMaterialMs = 0;
 	int32 StatDrops = 0;
 	int32 StatWritten = 0;
 	int32 StatRuns = 0;

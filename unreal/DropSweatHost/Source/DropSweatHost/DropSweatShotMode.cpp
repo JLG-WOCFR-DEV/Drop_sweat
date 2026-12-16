@@ -793,10 +793,12 @@ void ADropSweatShotMode::TickBench()
 #if WITH_DROPSWEAT_NIAGARA
 		if (UDropSweatNiagaraBridge* BridgeComp = Cast<UDropSweatNiagaraBridge>(Bridge)) PushMs = BridgeComp->GetStatPushMs();
 #endif
-		const double Component = Drops->GetStatEvalMs() + Drops->GetStatUpdateMs() + PushMs;
+		// matériaux du support comptés depuis le lot 6.3a (auparavant hors de toute mesure)
+		const double Component = Drops->GetStatEvalMs() + Drops->GetStatUpdateMs() + Drops->GetStatMaterialMs() + PushMs;
 		Bench.Component.Add(float(Component));
 		Bench.Eval += Drops->GetStatEvalMs();
 		Bench.Update += Drops->GetStatUpdateMs();
+		Bench.Material += Drops->GetStatMaterialMs();
 		Bench.Push += PushMs;
 		Bench.Drops += Drops->GetStatInstances();
 		Bench.Written += Drops->GetStatWritten();
@@ -821,8 +823,8 @@ void ADropSweatShotMode::TickBench()
 		FVector2D Size(0, 0);
 		if (UGameViewportClient* V = GetWorld()->GetGameViewport()) V->GetViewportSize(Size);
 		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : vue %.0f × %.0f"), Names[BenchPhase], Size.X, Size.Y);
-		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : %d images, %.0f gouttes en moyenne ; composant %.3f ms en moyenne (évaluation %.3f, instances %.3f, poussée Niagara %.3f), médiane %.3f, 95e centile %.3f, max %.3f ; fil de jeu %.2f ms, fil de rendu %.2f ms, GPU %.3f ms en moyenne (médiane %.3f)"),
-			Names[BenchPhase], N, double(Bench.Drops) / N, (Bench.Eval + Bench.Update + Bench.Push) / N, Bench.Eval / N, Bench.Update / N, Bench.Push / N,
+		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : %d images, %.0f gouttes en moyenne ; composant %.3f ms en moyenne (évaluation %.3f, instances %.3f, matériaux %.3f, poussée Niagara %.3f), médiane %.3f, 95e centile %.3f, max %.3f ; fil de jeu %.2f ms, fil de rendu %.2f ms, GPU %.3f ms en moyenne (médiane %.3f)"),
+			Names[BenchPhase], N, double(Bench.Drops) / N, (Bench.Eval + Bench.Update + Bench.Material + Bench.Push) / N, Bench.Eval / N, Bench.Update / N, Bench.Material / N, Bench.Push / N,
 			Percentile(Bench.Component, 0.5), Percentile(Bench.Component, 0.95), Percentile(Bench.Component, 1.0), Bench.Game / N, Bench.Render / N, GpuMean,
 			Percentile(Bench.Gpu, 0.5));
 		UE_LOG(LogDropSweatShot, Display, TEXT("banc %s : %.0f instances réécrites par image en moyenne, %.1f appels ISM ; tâche de fond %.3f ms (hors fil de jeu)"), Names[BenchPhase],

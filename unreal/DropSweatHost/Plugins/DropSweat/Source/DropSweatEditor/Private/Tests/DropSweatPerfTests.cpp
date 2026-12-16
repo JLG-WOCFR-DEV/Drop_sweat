@@ -2,10 +2,16 @@
 // pour situer le coût par goutte et par piste. Rien n'est exigé : le test journalise, il ne compare pas à un budget
 // (les budgets du §11 se mesurent en jeu, build.ps1 -Bench).
 #include "DropSweatAsset.h"
+#include "DropSweatBinding.h"
+#include "DropSweatComponent.h"
 #include "DropSweatEvaluator.h"
 #include "DropSweatFile.h"
 #include "DropSweatLog.h"
 #include "Misc/AutomationTest.h"
+#include "Engine/Engine.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/World.h"
+#include "Components/StaticMeshComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -105,6 +111,49 @@ bool FDropSweatPerfEvaluatorTest::RunTest(const FString& Parameters)
 		File.Tracks.Num(), File.Keys.Num(), File.Arcs.Num(), FDropSweatEvaluator(File).GetCopies(), MsFull, MsRest, DropsRest, MsRest * 1e6 / FMath::Max(1, DropsRest),
 		MsFlat, MsHalf, DropsHalf, MsPar);
 	AddInfo(FString::Printf(TEXT("%.3f ms pour %d gouttes"), MsRest, DropsRest));
+	return true;
+}
+
+// Lot 6.3a : le temps de mise à jour des matériaux du support est mesuré (il ne l'était pas : UpdateMaterials restait
+// hors de GetStatEvalMs et de GetStatUpdateMs, donc hors du banc).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatPerfMaterialTimerTest, "DropSweat.Perf.MaterialTimer", TestFlags)
+bool FDropSweatPerfMaterialTimerTest::RunTest(const FString& Parameters)
+{
+	UDropSweatAsset* Asset = LoadObject<UDropSweatAsset>(nullptr, TEXT("/Game/DropSweatDemo/DS_LedgeStorm.DS_LedgeStorm"));
+	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
+	UStaticMesh* Ledge = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/DropSweatDemo/ledge/StaticMeshes/SM_Ledge.SM_Ledge"));
+	UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
+	if (!Asset || !Binding || !Ledge || !Host)
+	{
+		AddError(TEXT("contenu de démonstration absent (build.ps1 -Content)"));
+		return false;
+	}
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+	Context.SetCurrentWorld(World);
+	AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+	Actor->SetMobility(EComponentMobility::Movable);
+	Actor->GetStaticMeshComponent()->SetStaticMesh(Ledge);
+	Actor->GetStaticMeshComponent()->SetMaterial(0, Host);
+	UDropSweatComponent* Drops = NewObject<UDropSweatComponent>(Actor, NAME_None);
+	Drops->Asset = Asset;
+	Drops->Binding = Binding;
+	Drops->SetupAttachment(Actor->GetStaticMeshComponent());
+	Drops->RegisterComponent();
+
+	Drops->Refresh();
+	const double First = Drops->GetStatMaterialMs();
+	TestTrue(FString::Printf(TEXT("matériaux mesurés au premier passage (%.4f ms)"), First), First > 0.0 && FMath::IsFinite(First));
+	// niveau 2, rien ne change d'un passage à l'autre : mesure finie, positive ou nulle
+	Drops->ForcedLod = 2;
+	Drops->Refresh();
+	Drops->Refresh();
+	const double Lod2 = Drops->GetStatMaterialMs();
+	TestTrue(FString::Printf(TEXT("niveau 2 : mesure finie (%.4f ms)"), Lod2), Lod2 >= 0.0 && FMath::IsFinite(Lod2));
+
+	Drops->DestroyComponent();
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
 	return true;
 }
 

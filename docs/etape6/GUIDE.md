@@ -76,7 +76,7 @@ Cocher ici, détailler dans le journal.
 
 | Lot | État |
 |---|---|
-| 6.3a Ressources à jour, chronomètre complet | à faire |
+| 6.3a Ressources à jour, chronomètre complet | fait (16 décembre) |
 | 6.3b Lier n'importe quel maillage, parcours complet | à faire |
 | 6.3c Essai dans Raider | à faire |
 | 6.3d Charge Unreal | à faire |

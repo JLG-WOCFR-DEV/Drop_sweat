@@ -2840,3 +2840,52 @@ Point ouvert : ces gouttes se détachent presque dès leur arrivée à la pointe
 | Noms de code cités dans les fiches | réussi | 38 noms cherchés dans le dépôt ; seul `bWetMapAtLod2` est absent, c'est une propriété à créer |
 | Formules de 6.4 (caustique, bord, absorption, col, buée) | non mesuré | points de départ, jamais rendus |
 | Exportation GLB depuis Raider, copie du projet | non mesuré | API `UGLTFExporter` lue dans les sources, rien exécuté |
+
+## 2026-12-16 — Lot 6.3a : ressources à jour et chronomètre complet
+
+Fait : ressources régénérées après 6.2 (rebord, personnage et ses variantes masque, animation et UV), ancien état archivé dans `tools/archive/8286cc1/` (14 fichiers et `MANIFEST.json` avec SHA-256). Le composant Unreal mesure maintenant `UpdateMaterials()` à chaque appel (`StatMaterialMs`, `GetStatMaterialMs()`), et le banc l'ajoute au total « composant ». Contenu Unreal réimporté, banc refait, tableau du README du plugin complété.
+
+Constaté :
+
+- **Rebord.** 3 065 → 2 545 pistes (−17 %), 20 996 → 16 594 clés, 125 → 104 arcs (14 → 12 posés), 5 197 104 → 5 112 764 octets. La somme des r³ des premières clés baisse de 21,4 % (13 893,7 → 10 924 mm³), pour −19,8 % attendus par le retrait du biais de +24,66 % sur le débit. `maxConcurrent` 861 → 873. SHA-256 `187ca83b8153…`.
+- **Personnage.** Mêmes 32 372 pistes et mêmes identifiants, mêmes 1 081 arcs, aucun posé. Clés 1 383 842 → 1 388 015 (+4 173) : 1 609 pistes finissent plus tard, 1 673 ont plus de clés, aucune n'en a moins. `maxConcurrent` 3 066 → 3 071. La cause n'est pas 6.2 (ni pluie, ni pose, et avec `detachFraction` 0,8 le reliquat ne passe jamais sous 2·volMin) : c'est la transition d'absorption des fusions (`ac0b671`, 10 décembre), qui ajoute deux clés et repousse `t1` sur les pistes absorbées. L'ancien fichier datait du 9 décembre. Les variantes suivent le même schéma (masque 887 660 → 890 035 clés, animation 1 365 354 → 1 369 649). SHA-256 : base `d727336eef17…`, masque `5c0b9d7bbef4…`, animation `6ac0e9605091…`, UV `77c279444994…`. Les GLB sont identiques à l'archive.
+- **Régénération en parallèle.** Le premier lancement groupé a perdu `pnpm character` (course sur le dossier temporaire). Relancé seul. Effet de bord : le rapport d'alignement de `--anim` a été calculé contre l'ancien `character-sweat.dsweat` ; le fichier animé lui-même ne dépend pas de la base.
+- **Test d'abord.** `DropSweat.Perf.MaterialTimer` n'a pas été exécuté seul avant l'implémentation : sans `GetStatMaterialMs()`, il ne compilait pas.
+- **Banc.** Le premier passage a été perturbé (fil de rendu de 20 à 40 ms, maxima de 3 à 6 ms, GPU moyen jusqu'à 10 ms) : seul le second sert de référence. Le rebord (0,088 ms) et la surface statique à 0,3 (0,103 ms) sont plus lents qu'au 11 décembre (0,024 et 0,069 à 0,080 ms) d'un écart bien plus grand que les matériaux (9 à 11 µs). Cause non établie ; le p95 du rebord (0,316 ms) indique des pointes.
+- Les matériaux tournent aussi gouttes cachées (niveau 2) : composant à 7–30 µs en phase « off ».
+
+Banc, `-NoTrace`, 2 000 images par phase, ms. Composant = évaluation + instances + matériaux + poussée Niagara.
+
+| Scène | Passage | Gouttes | Composant (moyenne) | Médiane | p95 | Matériaux | Fil de jeu on / off | GPU médian on / off |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rebord | 1 (perturbé) | 829 | 0,177 | 0,082 | 0,611 | 0,017 | 2,73 / 2,37 | 3,081 / 2,938 |
+| rebord | 2 | 827 | 0,088 | 0,045 | 0,316 | 0,011 | 1,99 / 1,38 | 2,932 / 2,773 |
+| statique 0,3 | 1 (perturbé) | 1 507 | 0,282 | 0,157 | 0,935 | 0,014 | 2,66 / 1,40 | 2,892 / 5,352 |
+| statique 0,3 | 2 | 1 521 | 0,103 | 0,083 | 0,203 | 0,009 | 1,56 / 1,37 | 2,603 / 2,427 |
+| statique 1 | 1 (perturbé) | 2 989 | 0,266 | 0,244 | 0,497 | 0,010 | 1,94 / 1,65 | 5,475 / 5,232 |
+| statique 1 | 2 | 2 999 | 0,207 | 0,188 | 0,433 | 0,009 | 1,65 / 1,28 | 2,651 / 2,415 |
+| statique 0,3 Niagara | 1 | 1 465 | 0,207 | 0,174 | 0,394 | 0,008 (poussée 0,175) | 1,88 / 1,73 | 2,529 / 2,418 |
+| statique 0,3 Niagara | 2 | 1 528 | 0,190 | 0,165 | 0,308 | 0,007 (poussée 0,161) | 1,80 / 1,49 | 2,523 / 2,302 |
+| personnage | 1 (perturbé) | 2 994 | 0,975 | 0,680 | 2,448 | 0,013 | 2,99 / 2,78 | 2,609 / 2,399 |
+| personnage | 2 | 2 999 | 0,569 | 0,554 | 0,726 | 0,009 | 2,00 / 1,32 | 2,557 / 2,334 |
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `pnpm typecheck` | réussi | — |
+| `pnpm test` | réussi | 94/94 |
+| `unreal/build.ps1 -Build -Content -Test` | réussi | 19/19 tests UE, dont `DropSweat.Perf.MaterialTimer` (18 avant) |
+| Captures `ledge` | réussi, regardées | `tools/shots/out/ue35/ue-a.png`, `ue-b.png`, `ue-anim.png` : 845 / 820 / 838 gouttes |
+| Captures `character` | réussi, regardées | `ue36/ue-char-a.png`, `ue-char-b.png`, `ue-char-anim.png` : 3 046 / 2 998 gouttes, retard du squelette 0 cm |
+| Captures `plant` | réussi, regardées | `ue56/ue-plant-a.png`, `ue-plant-b.png`, `ue-plant-anim.png` : 561 / 591 / 562 gouttes ; gouttes pendantes sombres sur fond noir, comme avant |
+| Captures `map` | réussi, regardée | `ue36/ue-map-anim.png` : 1 238 gouttes |
+| Budget statique 0,3 ms, 1 500 gouttes | réussi | 0,103 ms (passage 2) ; passage 1 perturbé à 0,282 |
+| Budget squelettique 0,8 ms | réussi | 0,569 ms (passage 2) ; passage 1 perturbé à 0,975, non retenu |
+| GPU des gouttes ≤ 0,5 ms en 1440p | réussi | 0,159 à 0,236 ms (médianes on − off, passage 2) |
+| Coût des matériaux | mesuré | 0,007 à 0,017 ms par image |
+
+Reste ouvert :
+
+- `unreal/Packaged` n'a pas été reconstruit : la fiche ne le demande pas, 6.3g le rejoue.
+- Le JSON témoin du banc n'a pas de champ `materialMs` (le total du composant l'inclut déjà).
+- Le coût GPU du shader d'humidité au niveau 2 n'est toujours pas isolé.
+- L'écart du rebord et de la surface statique avec le 11 décembre est à revoir en 6.3d, sur un poste calme.

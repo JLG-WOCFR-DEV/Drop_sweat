@@ -311,6 +311,26 @@ du fil de jeu.
 - Le GPU était partagé pendant ces mesures : les coûts GPU des gouttes vont de 0,10 à 0,81 ms selon le passage et ne
   sont pas exploitables. Les mesures précédentes, plus calmes, donnaient 0,20 à 0,25 ms.
 
+Matériaux comptés (16 décembre 2026, lot 6.3a). Jusqu'ici, `UpdateMaterials()` tournait hors des compteurs du
+composant : **les tableaux précédents n'incluent pas les matériaux**. Le composant compte maintenant évaluation,
+instances, matériaux et poussée Niagara. Ressources régénérées après 6.2 (le rebord a perdu sa pluie en trop).
+ISM sauf mention, `-NoTrace`, 2 000 images par phase, second passage (le premier était perturbé : fil de rendu de
+20 à 40 ms, voir `docs/JOURNAL.md`).
+
+| Scène | Gouttes | Composant (moyenne) | Médiane | p95 | dont matériaux | Fil de jeu (on / off) | GPU des gouttes | Budget |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| rebord | 827 | 0,088 | 0,045 | 0,316 | 0,011 | 1,99 / 1,38 | 0,159 | 0,3 |
+| statique, intensité 0,3 | 1 521 | **0,103** | 0,083 | 0,203 | 0,009 | 1,56 / 1,37 | 0,177 | 0,3 |
+| statique | 2 999 | 0,207 | 0,188 | 0,433 | 0,009 | 1,65 / 1,28 | 0,236 | — |
+| statique, intensité 0,3, Niagara | 1 528 | 0,190 | 0,165 | 0,308 | 0,007 | 1,80 / 1,49 | 0,221 | 0,3 |
+| personnage (synchrone) | 2 999 | **0,569** | 0,554 | 0,726 | 0,009 | 2,00 / 1,32 | 0,223 | 0,8 |
+
+- Les matériaux coûtent 7 à 17 µs par image. Ils tournent aussi gouttes cachées (niveau 2) : le composant y coûte
+  encore 7 à 30 µs.
+- Les budgets du §11 sont tenus : 0,103 ms pour 0,3 en statique, 0,569 ms pour 0,8 sur le personnage. Au premier
+  passage, perturbé, le personnage montait à 0,975 ms en moyenne : résultat non retenu.
+- Le GPU des gouttes reste sous 0,5 ms partout (0,16 à 0,24 ms).
+
 ## Insérer `MF_DropSweat_Wetness` dans un matériau existant
 
 1. Ouvrir le matériau du support et poser un nœud *Material Function Call* sur `MF_DropSweat_Wetness`.
