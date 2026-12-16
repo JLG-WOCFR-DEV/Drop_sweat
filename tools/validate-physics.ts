@@ -498,7 +498,7 @@ function run62c(engine: EngineKind, results: CheckResult[]): void {
       (sim) => ({ ok: sim.stats.detached >= 1, note: `detached=${sim.stats.detached}` }),
     );
   }
-  // Cas direct b70811f (spawn r = 3.5 mm) en plus sur TS
+  // Cas direct 0befc0b (spawn r = 3.5 mm) en plus sur TS
   if (engine === 'ts') {
     checkTickByTick(
       'détachement spawn direct (detachFraction=0.999999)',

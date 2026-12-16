@@ -784,7 +784,7 @@ Même contrat `docs/SHAPE.md` en HLSL (nœud Custom `DropShape`), encodage des g
 
 ## 14. Étape 6 — Du prototype au jeu
 
-**Point de départ** — `111057a`. Les jalons 6.0, 6.1 et 6.2 sont terminés. Il reste 6.3 à 6.7, révisés le 16 décembre 2026 d'après les mesures et l'examen du projet cible.
+**Point de départ** — `f71168b`. Les jalons 6.0, 6.1 et 6.2 sont terminés. Il reste 6.3 à 6.7, révisés le 16 décembre 2026 d'après les mesures et l'examen du projet cible.
 
 **Comment s'en servir.** Cette section dit **quoi** livrer et à quelles conditions. Le **comment** est dans des fiches de lots, une séance par lot :
 
@@ -796,9 +796,9 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 
 | Jalon | Résultat attendu | État ou dépendance | Fiches |
 |---|---|---|---|
-| 6.0 Distribution | Une scène jouable dans un consommateur Web isolé et un exécutable Unreal | terminé, `e9c6ec7` | — |
-| 6.1 Studio et gel | Le fichier téléchargé correspond aux réglages. Le gel suit la surface. | terminé, `54c3900` | — |
-| 6.2 Eau et impacts | Débit, dispersion et bilan de volume contrôlés | terminé, `111057a` | — |
+| 6.0 Distribution | Une scène jouable dans un consommateur Web isolé et un exécutable Unreal | terminé, `0f7c3aa` | — |
+| 6.1 Studio et gel | Le fichier téléchargé correspond aux réglages. Le gel suit la surface. | terminé, `f247484` | — |
+| 6.2 Eau et impacts | Débit, dispersion et bilan de volume contrôlés | terminé, `f71168b` | — |
 | 6.3 Validation en jeu | Liaison d'un modèle quelconque, essai dans Raider, charge mesurée, décision A | **à faire en premier** | [6.3](docs/etape6/6.3-livraison-A.md) |
 | 6.4 Image | Lumière et mouillé corrigés, puis un ou deux effets choisis | après 6.3c | [6.4](docs/etape6/6.4-image.md) |
 | 6.5 Performance | Réduire le coût dominant sans régression visuelle | seulement si un seuil de 6.3 est dépassé ; passe alors avant 6.4 | [6.5](docs/etape6/6.5-performance.md) |
@@ -829,7 +829,7 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 ### 14.1 Règles communes
 
 - **Compatibilité.** Garder le format [`.dsweat` v1](docs/FORMAT.md), les unités et l'ordre du tick. TypeScript est la référence physique, Rust/WASM doit produire les mêmes résultats. Le mode live Web peut simuler. Les lecteurs Web et Unreal rejouent les pistes. Une déformation visuelle ne change ni les trajectoires ni les événements.
-- **Référence immuable.** Les fichiers d'avant les corrections sont dans `tools/archive/b70811f`, avec SHA-256. Archiver de même avant toute régénération. Comparer séparément l'ancien fichier relu et la même scène recalculée.
+- **Référence immuable.** Les fichiers d'avant les corrections sont dans `tools/archive/0befc0b`, avec SHA-256. Archiver de même avant toute régénération. Comparer séparément l'ancien fichier relu et la même scène recalculée.
 - **Trois preuves distinctes.** Comparer les états TS/WASM au bit près, les trames TS/C++ dans les tolérances des tests de lecture, puis les images et le mouvement à caméra, pose, éclairage, graine et temps identiques. Documenter les écarts de rendu propres aux moteurs. Inclure le raccord de boucle et le passage proche/lointain.
 - **Traçabilité.** Chaque lot livre un test qui échoue avant correction, ou une mesure initiale pour une optimisation, puis le résultat après modification. Consigner commit, machine, versions, commandes, données brutes, captures et limites dans [JOURNAL.md](docs/JOURNAL.md). Marquer chaque contrôle « réussi », « échoué », « indéterminé » ou « non mesuré ».
 - **Retour arrière.** Séparer correction, changement d'aspect et optimisation. Tout nouveau paramètre de rendu redonne l'image actuelle à sa valeur par défaut. Une option coûteuse reste désactivée jusqu'à validation. Ne modifier aucun projet voisin (§12).

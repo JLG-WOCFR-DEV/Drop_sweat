@@ -2603,13 +2603,13 @@ Demande : suite des deux points restants après le jalon 5.6 (nervures des feuil
 
 ## 2026-12-13 — Jalon 6.0 : tester la distribution avant les retouches
 
-Demande : exécuter le jalon 6.0 (`PLAN.md` §14.1 et §14.2) à partir de la base `b70811f` : archiver les références immuables, vérifier la distribution isolée Web (`@drop-sweat/three` en WebGPU et WebGL2 forcé) et la distribution empaquetée Unreal Win64 (`Development`, `Shipping`, Niagara `drops`/`splash`, copie isolée sans Niagara) sur une scène témoin commune (plante + rebord + personnage animé), et ouvrir explicitement tous les défauts réels avant les retouches 6.1–6.3.
+Demande : exécuter le jalon 6.0 (`PLAN.md` §14.1 et §14.2) à partir de la base `0befc0b` : archiver les références immuables, vérifier la distribution isolée Web (`@drop-sweat/three` en WebGPU et WebGL2 forcé) et la distribution empaquetée Unreal Win64 (`Development`, `Shipping`, Niagara `drops`/`splash`, copie isolée sans Niagara) sur une scène témoin commune (plante + rebord + personnage animé), et ouvrir explicitement tous les défauts réels avant les retouches 6.1–6.3.
 
 ### Environnement et archive de référence (§14.1)
 
-- **Commit de base :** `b70811f` (physique du solveur et `tools/golden/` non modifiés).
+- **Commit de base :** `0befc0b` (physique du solveur et `tools/golden/` non modifiés).
 - **Outils :** Windows 11, Node `v22.23.4`, pnpm `11.20.0`, Cargo `1.98.0`, Three.js `0.187.0`, Unreal Engine `5.9` (`H:\Unreal_Engine_5.8\UE_5.9`), RTX 4080.
-- **Archive locale immuable :** générée par `node tools/dist-check/archive.mjs` dans `tools/archive/b70811f/` (ignorée par Git) avec manifeste `tools/archive/b70811f/MANIFEST.json` : **14 fichiers** archivés avec empreintes SHA-256, tailles et commandes de régénération (`tools/golden/*`, `ledge.*`, `plant.*`, `character*.*`).
+- **Archive locale immuable :** générée par `node tools/dist-check/archive.mjs` dans `tools/archive/0befc0b/` (ignorée par Git) avec manifeste `tools/archive/0befc0b/MANIFEST.json` : **14 fichiers** archivés avec empreintes SHA-256, tailles et commandes de régénération (`tools/golden/*`, `ledge.*`, `plant.*`, `character*.*`).
 - **Durées de boucle vérifiées :** `plant-leafrain.dsweat` = 20 s, `ledge-storm.dsweat` = 20 s, `character-sweat.dsweat` = 60 s (`sphere-sweat*.dsweat` = 5 s).
 
 ### Scène témoin commune et commandes reproductibles (§14.2.1–§14.2.4)
@@ -2659,7 +2659,7 @@ Trois blocages de compilation (sans toucher au solveur ni au comportement foncti
 
 | Cible / vérification | Statut | Détail |
 | --- | --- | --- |
-| Archive de référence `b70811f` (14 fichiers + SHA-256) | **réussi** | `tools/archive/b70811f/MANIFEST.json` |
+| Archive de référence `0befc0b` (14 fichiers + SHA-256) | **réussi** | `tools/archive/0befc0b/MANIFEST.json` |
 | Web tarball + types `.d.ts` + bundle + sous-chemin `/sub/drop-sweat/` | **réussi** | 0 erreur `tsc` / Vite / console / réseau |
 | Web Chrome **WebGPU** (9 phases, 3 supports) | **échoué (défaut visuel)** | Rendu fonctionnel sans erreur, mais gouttes gelées détachées du `SkinnedMesh` animé (`WEB-D1`) + pic premier gel `291,3 ms` (`WEB-D2`) |
 | Web Chrome **WebGL2 forcé** (9 phases, 3 supports) | **échoué (défaut visuel)** | Parité d'instances exacte avec WebGPU, mais mêmes défauts `WEB-D1` et `WEB-D2` (`294,5 ms`) |
@@ -2750,7 +2750,7 @@ Demande : exécuter le jalon 6.2 (`PLAN.md` §14.4, lots 6.2a, 6.2b, 6.2c, 6.2d)
 
 Un banc local autonome exécute les cas 6.2a, 6.2b et 6.2c sur `DropSim` (TS) et `WasmDropSim` (Rust/WASM) et vérifie la parité exacte TS/WASM :
 
-| Cas | Avant 6.2 (sur `54c3900`) | Après 6.2 (TS & WASM identiques) | Statut |
+| Cas | Avant 6.2 (sur `f247484`) | Après 6.2 (TS & WASM identiques) | Statut |
 | --- | --- | --- | --- |
 | **6.2a** `lightRain` (10 mm/h, 64 graines × 120 ticks) | `12,008 mm/h` (`+20,08 %`) | **`9,938 mm/h` (`-0,62 %`)** | **réussi** (`≤ ±3 %`) |
 | **6.2a** `storm` (60 mm/h, 64 graines × 120 ticks) | `74,795 mm/h` (`+24,66 %`) | **`59,904 mm/h` (`-0,16 %`)** | **réussi** (`≤ ±3 %`) |
@@ -2784,7 +2784,7 @@ Un banc local autonome exécute les cas 6.2a, 6.2b et 6.2c sur `DropSim` (TS) et
 3. **Régénération groupée, reproductibilité et plante :**
    - `pnpm golden` : `sphere-sweat.dsweat` (`1 817 044` octets, `6 958` pistes, `91 521` clés, `129` arcs, SHA-256 `f9f938550450e1fe…`), `sphere-sweat.eval.json` (`a303425ea6e53cae…`), `sphere-sweat-mask.dsweat` (`1 488 328` octets, masque 64², `f1042687e0315f0a…`). Différence expliquée par 6.2b (impacts de la sphère sur le sol). Reproductibilité isolée vérifiée **octet pour octet** (3/3 `true`).
    - `pnpm plant` : `tools/plant/out/plant-leafrain.dsweat` (`5 963 856` octets, `4 151` pistes, `63 147` clés, `78` arcs, boucle approx 20,0 s ; évolution expliquée par 6.2a `leafRain` et 6.2b sur feuilles).
-   - **Compatibilité v1 archivée (`tools/archive/b70811f/`) :** les 5 fichiers v1 archivés (`sphere-sweat`, `sphere-sweat-mask`, `plant-leafrain`, `ledge-storm`, `character-sweat`) ainsi que les 3 nouveaux fichiers se décodent et s'évaluent tous proprement (`version = 1`, instances vivantes non nulles à mi-boucle).
+   - **Compatibilité v1 archivée (`tools/archive/0befc0b/`) :** les 5 fichiers v1 archivés (`sphere-sweat`, `sphere-sweat-mask`, `plant-leafrain`, `ledge-storm`, `character-sweat`) ainsi que les 3 nouveaux fichiers se décodent et s'évaluent tous proprement (`version = 1`, instances vivantes non nulles à mi-boucle).
 
 ### Matrice d'état par vérification (Jalon 6.2)
 
@@ -2794,7 +2794,7 @@ Un banc local autonome exécute les cas 6.2a, 6.2b et 6.2c sur `DropSim` (TS) et
 | `pnpm typecheck` | **réussi** | 0 erreur sur l'ensemble du workspace |
 | `pnpm test` (Vitest) | **réussi** | **94/94 tests verts** (19 fichiers, incluant 6.2a/6.2b/6.2c dans `sim.test.ts` et `plante (leafRain)` dans `parity.test.ts`) |
 | `pnpm validate:physics` | **réussi** | **41/41 contrôles verts**, parité TS/WASM **EXACTE (0 écart)** |
-| Reproductibilité isolée `pnpm golden` + lecture archives v1 `b70811f` | **réussi** | 3/3 fichiers golden identiques à l'octet ; 5/5 archives v1 + 3/3 nouveaux fichiers décodés et évalués |
+| Reproductibilité isolée `pnpm golden` + lecture archives v1 `0befc0b` | **réussi** | 3/3 fichiers golden identiques à l'octet ; 5/5 archives v1 + 3/3 nouveaux fichiers décodés et évalués |
 | `unreal/build.ps1 -Build -Content -Test` | **réussi** | **18/18 tests UE verts** sur les nouvelles références (`DropSweat.Format.ReadGolden`, `DropSweat.Evaluator.Parity`, `DropSweat.Import.Mask`, `DropSweat.Frost.*`, `DropSweat.Skinning.*`, `DropSweat.Niagara.*`, `DropSweat.Lod`) |
 
 ## 2026-12-16 — Feuille de route 6.3 à 6.7 révisée en lots guidés
@@ -2843,12 +2843,12 @@ Point ouvert : ces gouttes se détachent presque dès leur arrivée à la pointe
 
 ## 2026-12-16 — Lot 6.3a : ressources à jour et chronomètre complet
 
-Fait : ressources régénérées après 6.2 (rebord, personnage et ses variantes masque, animation et UV), ancien état archivé dans `tools/archive/8286cc1/` (14 fichiers et `MANIFEST.json` avec SHA-256). Le composant Unreal mesure maintenant `UpdateMaterials()` à chaque appel (`StatMaterialMs`, `GetStatMaterialMs()`), et le banc l'ajoute au total « composant ». Contenu Unreal réimporté, banc refait, tableau du README du plugin complété.
+Fait : ressources régénérées après 6.2 (rebord, personnage et ses variantes masque, animation et UV), ancien état archivé dans `tools/archive/8c83e02/` (14 fichiers et `MANIFEST.json` avec SHA-256). Le composant Unreal mesure maintenant `UpdateMaterials()` à chaque appel (`StatMaterialMs`, `GetStatMaterialMs()`), et le banc l'ajoute au total « composant ». Contenu Unreal réimporté, banc refait, tableau du README du plugin complété.
 
 Constaté :
 
 - **Rebord.** 3 065 → 2 545 pistes (−17 %), 20 996 → 16 594 clés, 125 → 104 arcs (14 → 12 posés), 5 197 104 → 5 112 764 octets. La somme des r³ des premières clés baisse de 21,4 % (13 893,7 → 10 924 mm³), pour −19,8 % attendus par le retrait du biais de +24,66 % sur le débit. `maxConcurrent` 861 → 873. SHA-256 `187ca83b8153…`.
-- **Personnage.** Mêmes 32 372 pistes et mêmes identifiants, mêmes 1 081 arcs, aucun posé. Clés 1 383 842 → 1 388 015 (+4 173) : 1 609 pistes finissent plus tard, 1 673 ont plus de clés, aucune n'en a moins. `maxConcurrent` 3 066 → 3 071. La cause n'est pas 6.2 (ni pluie, ni pose, et avec `detachFraction` 0,8 le reliquat ne passe jamais sous 2·volMin) : c'est la transition d'absorption des fusions (`ac0b671`, 10 décembre), qui ajoute deux clés et repousse `t1` sur les pistes absorbées. L'ancien fichier datait du 9 décembre. Les variantes suivent le même schéma (masque 887 660 → 890 035 clés, animation 1 365 354 → 1 369 649). SHA-256 : base `d727336eef17…`, masque `5c0b9d7bbef4…`, animation `6ac0e9605091…`, UV `77c279444994…`. Les GLB sont identiques à l'archive.
+- **Personnage.** Mêmes 32 372 pistes et mêmes identifiants, mêmes 1 081 arcs, aucun posé. Clés 1 383 842 → 1 388 015 (+4 173) : 1 609 pistes finissent plus tard, 1 673 ont plus de clés, aucune n'en a moins. `maxConcurrent` 3 066 → 3 071. La cause n'est pas 6.2 (ni pluie, ni pose, et avec `detachFraction` 0,8 le reliquat ne passe jamais sous 2·volMin) : c'est la transition d'absorption des fusions (`baba60e`, 10 décembre), qui ajoute deux clés et repousse `t1` sur les pistes absorbées. L'ancien fichier datait du 9 décembre. Les variantes suivent le même schéma (masque 887 660 → 890 035 clés, animation 1 365 354 → 1 369 649). SHA-256 : base `d727336eef17…`, masque `5c0b9d7bbef4…`, animation `6ac0e9605091…`, UV `77c279444994…`. Les GLB sont identiques à l'archive.
 - **Régénération en parallèle.** Le premier lancement groupé a perdu `pnpm character` (course sur le dossier temporaire). Relancé seul. Effet de bord : le rapport d'alignement de `--anim` a été calculé contre l'ancien `character-sweat.dsweat` ; le fichier animé lui-même ne dépend pas de la base.
 - **Test d'abord.** `DropSweat.Perf.MaterialTimer` n'a pas été exécuté seul avant l'implémentation : sans `GetStatMaterialMs()`, il ne compilait pas.
 - **Banc.** Le premier passage a été perturbé (fil de rendu de 20 à 40 ms, maxima de 3 à 6 ms, GPU moyen jusqu'à 10 ms) : seul le second sert de référence. Le rebord (0,088 ms) et la surface statique à 0,3 (0,103 ms) sont plus lents qu'au 11 décembre (0,024 et 0,069 à 0,080 ms) d'un écart bien plus grand que les matériaux (9 à 11 µs). Cause non établie ; le p95 du rebord (0,316 ms) indique des pointes.
@@ -2900,7 +2900,7 @@ Constaté :
 - **Menu.** Générer le vrai menu `ContentBrowser.AssetContextMenu.DropSweatAsset` dans un test plante dans PluginBrowser, qui attend un Content Browser ouvert. Le test `DropSweat.Binding.Menu` vérifie donc que la section est étendue, puis joue la même fonction (`DropSweatEditorMenu::AddBindEntry`) dans un menu propre au test : entrée présente avec un asset sélectionné, absente avec deux. **Non vérifié** : le clic réel et la fenêtre de choix du maillage, faute d'éditeur avec fenêtre.
 - **Interchange** range un glb statique importé par l'éditeur dans `<dossier>/<fichier>/StaticMeshes/`. Le commandlet prend le maillage dans le résultat de l'import. Le type (statique ou squelettique) se déduit des `skins` du glb, ou s'impose par `-MeshType`.
 - **Capture d'une liaison quelconque.** Nouvelle option `-Shots -Binding /Game/…/DSB_X` : cadrage sur la sphère englobante, instants à 45 et 85 % de la boucle, clip `<maillage>_Anim` joué s'il existe. Les scènes existantes ne changent pas : rebord 845 / 820 / 838 gouttes, personnage 2 965 / 3 046 / 2 995, comme les passages précédents.
-- **`-Content` rejoué** avec le commandlet réécrit : les sept liaisons de démonstration retrouvent les mêmes axes, signes, échelles et résidus nuls. Les ressources régénérées du plugin, produites par un code inchangé, ont été remises à leur état de `2620ea8` pour ne pas alourdir le commit.
+- **`-Content` rejoué** avec le commandlet réécrit : les sept liaisons de démonstration retrouvent les mêmes axes, signes, échelles et résidus nuls. Les ressources régénérées du plugin, produites par un code inchangé, ont été remises à leur état de `d5d68f6` pour ne pas alourdir le commit.
 - **Consommateur Web** : nouveau point d'entrée `entry.ts`, avec `?pair=<glb>,<dsweat>` pour relire un couple quelconque. La scène témoin des jalons 6.0 et 6.1 (`run-web.mjs`) passe toujours, sans erreur, avec les mêmes nombres de gouttes.
 - **Modèle décimé** fabriqué par `pnpm bake-cli:variant` (nouvel outil) : regroupement des sommets par cellules de 6 mm, 11 675 → 4 726 sommets. Le même outil retire `TEXCOORD_1` pour le cas « canal absent ».
 
