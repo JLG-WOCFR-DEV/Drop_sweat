@@ -3003,3 +3003,65 @@ Reste ouvert :
 - Les paires ont été prises sans puis avec, dans une seule séance et sans alternance. L'ordre peut biaiser l'écart de quelques centièmes de ms (bruit observé sur la vue de l'audit : 0,05 ms de GPU).
 - `GetStatPxPerMm` est faux quand la caméra est dans la sphère englobante. À corriger avec 6.4 ou 6.3d.
 - Le matériau de film et le raccord ne vivent que dans la copie et dans `docs/integration/raider/`. Rien n'est livré au jeu.
+
+## 2026-12-16 — Lot 6.3d : banc de charge Unreal et rapport commun
+
+Fait : nouveau mode de jeu `ADropSweatLoadMode` (`DropSweatLoadMode.{h,cpp}`), lancé par `unreal/build.ps1 -Load plant|character|mixed -Count …`. Il pose n plantes, n personnages ou la scène `mixed` de Raider, puis alterne trois états dans le même processus : `full`, `nodrops` (`ForcedLod = 2`) et `bare` (composants retirés, matériau sec). Chaque palier fait 300 images de chauffe, puis trois paires de 2 000 images relevées par état, plus 60 images ignorées à chaque bascule. La caméra suit un travelling fonction du numéro d'image, au pas fixe de 1/60 s, hors écran en 2560 × 1440. Le CSV est écrit à la fin. Rapport commun Unreal / Web : `tools/bench/load-report.mjs`, testé d'abord (`load-report.test.ts`, 10 cas). Matériaux secs du banc générés par `-Content` dans `/Game/DropSweatDemo/Bench` : hôte, peau et feuille identiques à la démonstration, sans `MF_DropSweat_Wetness`.
+
+Constaté :
+
+- **Écart à la fiche, matériaux secs.** La démonstration n'avait aucun matériau sans `MF_DropSweat_Wetness`. Le commandlet de contenu en crée trois (`M_Bench_HostDry`, `MI_Bench_SkinDry`, `M_Bench_LeafDry`). `FillDemoHostMaterial` et `FillLeafMaterial` prennent un drapeau `bDry`. Le rendu du plugin ne change pas : rien à porter en TSL.
+- **Effectifs.** Plantes : 30 % proches (niveau 0), 40 % moyennes, 30 % hors champ, soit 15 / 20 / 15 à 50. Personnages : 20 % proches, 40 % intermédiaires, 40 % éloignés, soit 2 / 4 / 4 à 10. `mixed` : deux rebords proches au niveau 0 et un personnage à 1,1 m (niveau 1), comme la vitre, l'appui et le visage de 6.3c. Boucles décalées par `Seek(i × T / n)`, animations décalées de même.
+- **Supports hors champ.** Un support jamais dessiné n'est jamais suspendu (6.3c). Chaque passage commence donc par 10 images caméra retournée, dans les images ignorées. À 50 plantes, les 15 plantes hors champ sont bien en pause pendant toute la mesure.
+- **Écart du fil de jeu.** À 50 plantes, le fil de jeu prend +1,76 ms en moyenne (full − bare), alors que le composant n'annonce que 0,55 ms. Relevé Insights d'un passage (`load-plant-50-DropSweatLoad_*.csv`, statistiques par région, toutes files confondues) :
+  - `SendAllEndOfFrameUpdates` passe de 0,02 à 0,54 ms par image, dont `FISMCInstanceDataSceneProxy_Update` 0,37 ms : c'est la mise à jour des ISM en fin d'image, sur le fil de jeu, hors des chronomètres du composant ;
+  - `WaitForTasks` +0,8 ms ;
+  - côté rendu, `GPUScene Upload Instances Task` +1,6 ms et `SceneCulling_Post_UpdateInstances` +0,56 ms ;
+  - la tâche de fond (`DropSweat_EvalTracks`) occupe 5,8 ms de fils de travail par image pour 50 plantes.
+
+  Les temps de files simultanées ne sont pas additionnés.
+- **Personnages.** Pas de tâche de fond sur un support squelettique : tout le coût reste sur le fil de jeu. À 10 personnages, le composant prend 3,0 ms en moyenne (3,6 ms au p95), presque entièrement sur les 6 personnages aux niveaux 0 et 1. Les 4 éloignés, au niveau 2, coûtent moins de 0,01 ms à eux quatre.
+- **GPU partagé.** Premiers passages des plantes pollués : l'autre séance lançait des `UnrealEditor-Cmd` pendant mes passages. Elle a libéré une fenêtre, puis la série complète a été relancée. Malgré cela, 4 paliers sur 7 gardent des passages perturbés : des blocs de 1 à 8 s où le temps GPU et celui de l'image doublent ensemble. Un relevé `nvidia-smi pmon` a montré ensuite l'économiseur d'écran 3D de Windows (`ssText3d.scr`) en train de dessiner, et un `v7_hero.exe` passager. Le lien n'est pas prouvé pour chaque bloc. `-Load` maintient désormais l'affichage pendant la série (`SetThreadExecutionState`) et prévient si un économiseur tourne. Le rapport liste les passages perturbés : plus de 5 % des images au-dessus de 1,5 fois la médiane GPU du passage.
+- **Fil de rendu.** `GRenderThreadTime` suit la durée de l'image à 0,01 ms près : il compte l'attente. Il n'est pas interprété.
+- **Pics.** Le maximum du fil de jeu vaut 19 à 24 ms dans **tous** les états, `bare` compris, et ne dépasse jamais 33 ms. Ce pic ne vient pas de l'effet ; sa cause n'est pas cherchée. Aucun palier n'a planté.
+
+Charge Unreal (2560 × 1440, TSR, pas fixe 1/60 s, `r.VSync=0`, `t.MaxFPS=0`, trois paires ; écarts en ms : moyenne des paires [min ; max]) :
+
+| Scène | Effectif | Gouttes (full) | Composant p95 | Δ fil de jeu p95, full − bare | Seuil | Verdict | Δ GPU gouttes (full − nodrops) | Δ GPU humidité (nodrops − bare) | Passages perturbés |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| plant | 1 | 564 | 0,076 | +0,210 [0,175 ; 0,235] | 1 | réussi | +0,241 [0,054 ; 0,502] indéterminé | +0,186 [0,164 ; 0,231] mesuré | 3 / 9 |
+| plant | 10 | 2 593 | 0,201 | +0,410 [0,375 ; 0,444] | 1 | réussi | +0,151 [0,137 ; 0,163] mesuré | +0,185 [0,182 ; 0,186] mesuré | 0 / 9 |
+| plant | 50 | 13 040 | 0,866 | +2,105 [1,752 ; 2,680] | 1 | **échoué** | indéterminé (médiane +1,3) | indéterminé | 4 / 9 |
+| character | 1 | 2 985 | 0,729 | +0,724 [0,470 ; 0,909] | 1,5 | réussi | indéterminé | +0,239 [0,168 ; 0,381] mesuré | 4 / 9 |
+| character | 2 | 4 488 | 1,559 | +1,447 [1,007 ; 2,160] | 1,5 | indéterminé | indéterminé | indéterminé | 4 / 9 |
+| character | 10 | 11 965 | 3,622 | +3,832 [3,422 ; 4,302] | 1,5 | **échoué** | +0,530 [0,461 ; 0,623] mesuré | +0,215 [0,198 ; 0,226] mesuré | 0 / 9 |
+| mixed (Raider) | 3 | 3 576 | 0,833 | +0,998 [0,789 ; 1,211] | 1,5 | réussi | +0,208 [0,202 ; 0,213] mesuré | +0,198 [0,195 ; 0,202] mesuré | 0 / 9 |
+
+Seuils provisoires de la fiche : 1 ms pour les plantes, 1,5 ms pour les personnages. Appliqués à tous les paliers de la scène ; `mixed` prend celui des personnages, puisqu'il en contient un : choix de ce lot.
+
+Image moyenne full / bare : 3,66 / 3,44 ms à 10 plantes, 5,20 / 3,87 ms à 10 personnages, 4,27 / 3,70 ms pour `mixed`.
+
+Limites, d'après ces chiffres :
+
+- **Plantes.** Environ 20 plantes (15 proches) tiennent sous 1 ms de fil de jeu, par interpolation entre 10 et 50, non mesurée.
+- **Personnages.** 2 personnages proches ou intermédiaires atteignent déjà le seuil.
+- **Ce qui limite.** Pour les personnages, l'évaluation squelettique sur le fil de jeu. Pour les plantes, la mise à jour des ISM en fin d'image, puis le GPU des gouttes. Pas d'optimisation dans ce lot (fiche).
+- **Shader d'humidité.** 0,19 à 0,22 ms de GPU sur les paliers propres : plantes 10, personnages 10, `mixed`. Les supports y couvrent une grande part de l'image.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `load-report.test.ts` (centiles exacts, colonne vide, « indéterminé », passage perturbé) | réussi | 10/10 |
+| `pnpm typecheck`, `pnpm test` | réussi | 104/104 |
+| `unreal/build.ps1 -Build -Content -Test` | réussi | 21/21 ; matériaux secs, 0 erreur |
+| Tableau 1, 10, 50 plantes ; 1, 2, 10 personnages ; `mixed` | réussi | `tools/bench/out/load-ue-6.3d.md` et `.json` |
+| Coût GPU du shader d'humidité | réussi | 0,19 à 0,22 ms (paliers sans passage perturbé) |
+| Relevé Insights d'un passage | réussi | 50 plantes, une paire ; `tools/bench/out/load-plant-50-*.csv` |
+| GPU de 50 plantes, 1 et 2 personnages | non mesuré proprement | passages perturbés ; relance à faire, affichage maintenu et sans autre charge GPU |
+| Charge Web (6.3e) | non mesuré | lot suivant ; le rapport lit déjà ses CSV |
+
+Reste ouvert :
+
+- Relancer `plant 50`, `character 1` et `character 2` quand le poste est calme : `unreal/build.ps1 -Load plant -Count 50`, puis `-Load character -Count 1,2`.
+- Le banc `-Bench` (jalon 3.8) ouvre encore une fenêtre (`-windowed`) : à passer hors écran comme `-Load`.
+- La mise à jour des ISM en fin d'image n'est comptée par aucun chronomètre du composant : `GetStat…` sous-estime le coût réel de 0,5 ms environ à 50 plantes.
+- `-Content` réenregistre les assets suivis du plugin à l'identique (octets différents) : ils ont été rendus avant commit.

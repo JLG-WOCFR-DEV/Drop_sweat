@@ -80,9 +80,9 @@ namespace
 	}
 
 	/** Instance du matériau hôte d'exemple à la couleur de peau du personnage (tools/character : 0xc08a6c en sRGB). */
-	UMaterialInstanceConstant* BuildSkinMaterial(const FString& PackagePath, FColor Color = FColor(0xc0, 0x8a, 0x6c), float Roughness = -1.f)
+	UMaterialInstanceConstant* BuildSkinMaterial(const FString& PackagePath, FColor Color = FColor(0xc0, 0x8a, 0x6c), float Roughness = -1.f, UMaterialInterface* Parent = nullptr)
 	{
-		UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
+		UMaterialInterface* Host = Parent ? Parent : LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
 		if (!Host) return nullptr;
 		const FString Name = FPackageName::GetShortName(PackagePath);
 		UMaterialInstanceConstant* MI = LoadObject<UMaterialInstanceConstant>(nullptr, *(PackagePath + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
@@ -99,10 +99,10 @@ namespace
 	}
 
 	/** Matériau de la plante de démonstration (nervures, dessous, tige, grain + MF_DropSweat_Wetness). */
-	UMaterial* BuildLeafMaterial(const FString& PackagePath, bool bCompile)
+	UMaterial* BuildLeafMaterial(const FString& PackagePath, bool bCompile, bool bDry = false)
 	{
 		UMaterialFunction* Wetness = LoadObject<UMaterialFunction>(nullptr, TEXT("/DropSweat/Materials/MF_DropSweat_Wetness.MF_DropSweat_Wetness"));
-		if (!Wetness) return nullptr;
+		if (!Wetness && !bDry) return nullptr;
 		const FString Name = FPackageName::GetShortName(PackagePath);
 		UMaterial* M = LoadObject<UMaterial>(nullptr, *(PackagePath + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
 		if (!M)
@@ -111,10 +111,34 @@ namespace
 			FAssetRegistryModule::AssetCreated(M);
 		}
 		DropSweatContent::FReport Report;
-		const bool bOk = DropSweatContent::FillLeafMaterial(M, Wetness, bCompile, Report);
+		const bool bOk = DropSweatContent::FillLeafMaterial(M, Wetness, bCompile, Report, bDry);
 		for (const FString& N : Report.Notes) UE_LOG(LogDropSweatBuild, Display, TEXT("%s"), *N);
 		for (const FString& E : Report.Errors) UE_LOG(LogDropSweatBuild, Error, TEXT("%s"), *E);
 		return (bOk && SaveAsset(M)) ? M : nullptr;
+	}
+
+	/**
+	 * Matériaux secs du banc de charge (lot 6.3d, état « bare ») : hôte d'exemple, peau et feuille identiques à ceux de la
+	 * démonstration, sans MF_DropSweat_Wetness. Renvoie le nombre d'erreurs.
+	 */
+	int32 BuildBenchMaterials(const FString& BenchDest, bool bCompile)
+	{
+		DropSweatContent::FReport Report;
+		const FString HostPath = BenchDest / TEXT("M_Bench_HostDry");
+		UMaterial* HostDry = LoadObject<UMaterial>(nullptr, *(HostPath + TEXT(".M_Bench_HostDry")), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (!HostDry)
+		{
+			HostDry = NewObject<UMaterial>(CreatePackage(*HostPath), TEXT("M_Bench_HostDry"), RF_Public | RF_Standalone | RF_Transactional);
+			FAssetRegistryModule::AssetCreated(HostDry);
+		}
+		if (!DropSweatContent::FillDemoHostMaterial(HostDry, nullptr, bCompile, Report, true)) HostDry = nullptr;
+		int32 Errors = Report.Errors.Num() + (HostDry ? 0 : 1);
+		for (const FString& E : Report.Errors) UE_LOG(LogDropSweatBuild, Error, TEXT("%s"), *E);
+		if (HostDry && !SaveAsset(HostDry)) ++Errors;
+		if (HostDry && !BuildSkinMaterial(BenchDest / TEXT("MI_Bench_SkinDry"), FColor(0xc0, 0x8a, 0x6c), -1.f, HostDry)) ++Errors;
+		if (!BuildLeafMaterial(BenchDest / TEXT("M_Bench_LeafDry"), bCompile, true)) ++Errors;
+		UE_LOG(LogDropSweatBuild, Display, TEXT("banc de charge : matériaux secs dans %s, %d erreurs"), *BenchDest, Errors);
+		return Errors;
 	}
 
 	UDropSweatComponent* AddDrops(AActor* Actor, UDropSweatBinding* Binding, const FVector& LightDir)
@@ -482,6 +506,9 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 			if (!Leaf) ++Errors;
 		}
 	}
+
+	// ---------------------------------------------------------------- banc de charge (lot 6.3d)
+	Errors += BuildBenchMaterials(Dest / TEXT("Bench"), bCompile);
 
 	// ---------------------------------------------------------------- carte de démonstration
 	Errors += BuildDemoMap(Dest / TEXT("L_DropSweat_Demo"), LoadObject<UDropSweatBinding>(nullptr, *(Dest / TEXT("DSB_LedgeStorm.DSB_LedgeStorm"))),

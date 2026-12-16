@@ -567,6 +567,15 @@ UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMateria
 {
 	UMaterial* M = FindOrCreate<UMaterial>(Path, Report);
 	if (!M || !Wetness) return nullptr;
+	if (!FillDemoHostMaterial(M, Wetness, bCompile, Report)) return nullptr;
+	Report.Assets.Add(M);
+	return M;
+}
+
+bool DropSweatContent::FillDemoHostMaterial(UMaterial* M, UMaterialFunction* Wetness, bool bCompile, FReport& Report, bool bDry)
+{
+	if (!M || (!Wetness && !bDry)) return false;
+	const FString Path = M->GetPathName();
 	UMaterialEditingLibrary::DeleteAllMaterialExpressions(M);
 	M->PreEditChange(nullptr);
 	M->MaterialDomain = MD_Surface;
@@ -585,29 +594,42 @@ UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMateria
 	auto* Normal = Node<UMaterialExpressionConstant3Vector>(M, -1000, -100);
 	Normal->Constant = FLinearColor(0, 0, 1, 0);
 
-	auto* Call = Node<UMaterialExpressionMaterialFunctionCall>(M, -600, -200);
-	Call->SetMaterialFunction(Wetness);
 	bool bOk = true;
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Color, FString(), Call, TEXT("BaseColor"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Rough, FString(), Call, TEXT("Roughness"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Normal, FString(), Call, TEXT("Normal"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("BaseColor"), MP_BaseColor);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Roughness"), MP_Roughness);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Normal"), MP_Normal);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoat"), MP_CustomData0);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoatRoughness"), MP_CustomData1);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Emissive"), MP_EmissiveColor);
-	if (!bOk) Report.Errors.Add(Path + TEXT(" : connexion de la fonction d'humidité impossible"));
+	if (bDry)
+	{
+		// sans fonction d'humidité : couleur, rugosité et normale branchées directement, vernis nul (support sec)
+		auto* NoCoat = Node<UMaterialExpressionConstant>(M, -1000, 0);
+		NoCoat->R = 0.f;
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Color, FString(), MP_BaseColor);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Rough, FString(), MP_Roughness);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Normal, FString(), MP_Normal);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(NoCoat, FString(), MP_CustomData0);
+		if (!bOk) Report.Errors.Add(Path + TEXT(" : connexion du matériau sec impossible"));
+	}
+	else
+	{
+		auto* Call = Node<UMaterialExpressionMaterialFunctionCall>(M, -600, -200);
+		Call->SetMaterialFunction(Wetness);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Color, FString(), Call, TEXT("BaseColor"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Rough, FString(), Call, TEXT("Roughness"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Normal, FString(), Call, TEXT("Normal"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("BaseColor"), MP_BaseColor);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Roughness"), MP_Roughness);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Normal"), MP_Normal);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoat"), MP_CustomData0);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoatRoughness"), MP_CustomData1);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Emissive"), MP_EmissiveColor);
+		if (!bOk) Report.Errors.Add(Path + TEXT(" : connexion de la fonction d'humidité impossible"));
+	}
 	UMaterialEditingLibrary::LayoutMaterialExpressions(M);
 	M->PostEditChange();
-	Report.Assets.Add(M);
-	if (bCompile && !Compile(M, Report)) return nullptr;
-	return M;
+	if (bCompile && !Compile(M, Report)) return false;
+	return bOk;
 }
 
-bool DropSweatContent::FillLeafMaterial(UMaterial* M, UMaterialFunction* Wetness, bool bCompile, FReport& Report)
+bool DropSweatContent::FillLeafMaterial(UMaterial* M, UMaterialFunction* Wetness, bool bCompile, FReport& Report, bool bDry)
 {
-	if (!M || !Wetness) return false;
+	if (!M || (!Wetness && !bDry)) return false;
 	UMaterialEditingLibrary::DeleteAllMaterialExpressions(M);
 	M->PreEditChange(nullptr);
 	M->MaterialDomain = MD_Surface;
@@ -640,21 +662,34 @@ bool DropSweatContent::FillLeafMaterial(UMaterial* M, UMaterialFunction* Wetness
 	auto* Normal = Node<UMaterialExpressionConstant3Vector>(M, -950, 80);
 	Normal->Constant = FLinearColor(0, 0, 1, 0);
 
-	auto* Call = Node<UMaterialExpressionMaterialFunctionCall>(M, -600, -200);
-	Call->SetMaterialFunction(Wetness);
 	bool bOk = true;
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Color, FString(), Call, TEXT("BaseColor"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Rough, FString(), Call, TEXT("Roughness"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Normal, FString(), Call, TEXT("Normal"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Coat, FString(), Call, TEXT("ClearCoat"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(CoatRough, FString(), Call, TEXT("ClearCoatRoughness"));
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("BaseColor"), MP_BaseColor);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Roughness"), MP_Roughness);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Normal"), MP_Normal);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoat"), MP_CustomData0);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoatRoughness"), MP_CustomData1);
-	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Emissive"), MP_EmissiveColor);
-	if (!bOk) Report.Errors.Add(M->GetPathName() + TEXT(" : connexion de la fonction d'humidité impossible"));
+	if (bDry)
+	{
+		// sans fonction d'humidité : la feuille sèche, vernis cireux d'origine
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Color, FString(), MP_BaseColor);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Rough, FString(), MP_Roughness);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Normal, FString(), MP_Normal);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Coat, FString(), MP_CustomData0);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(CoatRough, FString(), MP_CustomData1);
+		if (!bOk) Report.Errors.Add(M->GetPathName() + TEXT(" : connexion du matériau sec impossible"));
+	}
+	else
+	{
+		auto* Call = Node<UMaterialExpressionMaterialFunctionCall>(M, -600, -200);
+		Call->SetMaterialFunction(Wetness);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Color, FString(), Call, TEXT("BaseColor"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Rough, FString(), Call, TEXT("Roughness"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Normal, FString(), Call, TEXT("Normal"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Coat, FString(), Call, TEXT("ClearCoat"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(CoatRough, FString(), Call, TEXT("ClearCoatRoughness"));
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("BaseColor"), MP_BaseColor);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Roughness"), MP_Roughness);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Normal"), MP_Normal);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoat"), MP_CustomData0);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("ClearCoatRoughness"), MP_CustomData1);
+		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Emissive"), MP_EmissiveColor);
+		if (!bOk) Report.Errors.Add(M->GetPathName() + TEXT(" : connexion de la fonction d'humidité impossible"));
+	}
 	UMaterialEditingLibrary::LayoutMaterialExpressions(M);
 	M->PostEditChange();
 	if (bCompile && !Compile(M, Report)) return false;

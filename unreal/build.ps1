@@ -2,6 +2,7 @@
 #   powershell -ExecutionPolicy Bypass -File unreal/build.ps1 [-Build] [-Content] [-Test] [-Filter DropSweat] [-Shots [-Scene character|map|static|plant] [-Niagara drops|splash] [-LodSweep] [-Masked] [-Micro x] [-Posed] [-AnimSeconds x] [-UV]
 #     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b] [-CVars ...]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace] [-CVars 'DropSweat.EvalChunks=1,…']]
+#     [-Load plant|character|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights] [-CVars …]]   (banc de charge, lot 6.3d)
 #     [-Bind -Dsweat <fichier ou /Game/…> -Mesh /Game/… [-Glb <fichier>] [-MeshType static|skeletal] [-Dest /Game/…] [-Binding /Game/…] [-Report <f.json>]]
 #     [-Shots -Binding /Game/…/DSB_X [-Times a,b]]   (capture d'une liaison quelconque, tools/shots/out/bind)
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
@@ -35,6 +36,11 @@ param(
     [switch]$Close,
     [string]$Times = '',
     [switch]$Bench,
+    [ValidateSet('', 'plant', 'character', 'mixed')] [string]$Load = '',
+    [string[]]$Count = @('1'),
+    [int]$Pairs = 3,
+    [int]$LoadFrames = 2000,
+    [switch]$Insights,
     [switch]$NoTrace,
     [int]$BenchFrames = 600,
     [double]$Intensity = -1,
@@ -45,7 +51,7 @@ param(
     [string]$Engine = ''
 )
 $ErrorActionPreference = 'Stop'
-if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench -or $Package -or $Witness -or $Bind)) { $Build = $true }
+if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench -or $Load -or $Package -or $Witness -or $Bind)) { $Build = $true }
 
 if (-not $Engine) {
     $candidates = @('C:\Program Files\Epic Games\UE_5.9\Engine')
@@ -195,6 +201,65 @@ if ($Bench) {
         "-ExecOnAnalysisCompleteCmd=`"@=$cmds`"", "-ABSLOG=`"$insightsLog`"", '-log')
     Get-ChildItem $out -Filter "bench-$tag-*.csv" | ForEach-Object { Write-Host "Insights : $($_.FullName)" }
     if ($q.ExitCode -ne 0) { Write-Host "Insights : code $($q.ExitCode) (voir $insightsLog)" }
+}
+if ($Load) {
+    # banc de charge (lot 6.3d) : un processus par effectif, hors écran, 2560 × 1440, pas fixe de 1/60 s ; états full,
+    # nodrops et bare alternés par paire ; CSV écrit à la fin du passage (tools/bench/out/load-ue-<scène>-<n>-<date>.csv),
+    # puis rapport commun (tools/bench/load-report.mjs). -Insights : trace Insights du passage, statistiques des minuteurs
+    # par état (régions DropSweatLoad_full, _nodrops, _bare). Attend qu'aucun autre Unreal ne tourne sur le poste.
+    $out = Join-Path (Split-Path -Parent $root) 'tools\bench\out'
+    New-Item -ItemType Directory -Force $out | Out-Null
+    $counts = @($Count | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { [int]$_ })
+    if ($Load -eq 'mixed') { $counts = @(3) }
+    $started = Get-Date
+    # l'économiseur d'écran dessine sur le GPU (blocs de 1 à 8 s à temps GPU doublé, 6.3d) : affichage maintenu pendant
+    # la série (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), rendu à la fin ; un économiseur déjà lancé
+    # reste à l'écran jusqu'au retour de l'utilisateur
+    Add-Type -Namespace DropSweat -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+    [DropSweat.Power]::SetThreadExecutionState([uint32]'0x80000003') | Out-Null
+    foreach ($n in $counts) {
+        if (Get-Process | Where-Object { $_.Path -like '*.scr' }) { Write-Host 'Attention : économiseur d''écran actif, mesures GPU perturbées.' }
+        $waited = $false
+        $limit = (Get-Date).AddMinutes(30)
+        while (Get-Process -Name 'UnrealEditor', 'UnrealEditor-Cmd' -ErrorAction SilentlyContinue) {
+            if (-not $waited) { Write-Host 'Un autre Unreal tourne : attente (30 min au plus).'; $waited = $true }
+            if ((Get-Date) -gt $limit) { throw 'banc de charge : un autre Unreal tourne encore après 30 min' }
+            Start-Sleep -Seconds 15
+        }
+        $tag = "$Load-$n"
+        $logName = "DropSweatLoad-$tag.log"
+        $loadArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatLoadMode', '-game', '-RenderOffscreen', '-ForceRes',
+            '-resx=2560', '-resy=1440', '-UseFixedTimeStep', '-FPS=60', "-DropSweatLoad=$Load", "-DropSweatLoadCount=$n", "-DropSweatLoadPairs=$Pairs",
+            "-DropSweatLoadFrames=$LoadFrames", "-DropSweatLoadOut=`"$out`"", '-unattended', '-nosplash', '-nosound', "-log=$logName",
+            "-dpcvars=r.VSync=0,t.MaxFPS=0$(if ($CVars) { ",$CVars" })")
+        $traceFile = Join-Path $out "load-$tag.utrace"
+        if ($Insights) {
+            if (Test-Path $traceFile) { Remove-Item $traceFile }
+            $loadArgs += @('-trace=cpu,gpu,frame,region,bookmark,log,task', "-tracefile=`"$traceFile`"", '-statnamedevents')
+        }
+        Write-Host "banc de charge : $Load × $n"
+        $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $loadArgs -PassThru -Wait
+        Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatLoad' | ForEach-Object { Write-Host $_.Line }
+        if ($p.ExitCode -ne 0) { throw "banc de charge $tag : code $($p.ExitCode)" }
+        if ($Insights) {
+            $cmds = Join-Path $out "load-$tag.cmd.txt"
+            $csv = (Join-Path $out "load-$tag-{region}.csv").Replace('\', '/')
+            Set-Content -Path $cmds -Encoding UTF8 -Value "TimingInsights.ExportTimerStatistics `"$csv`" -region=DropSweatLoad_full,DropSweatLoad_nodrops,DropSweatLoad_bare"
+            $insightsLog = Join-Path $out "load-$tag.insights.log"
+            $q = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealInsights.exe" -PassThru -Wait -ArgumentList @("-OpenTraceFile=`"$traceFile`"", '-NoUI', '-AutoQuit',
+                "-ExecOnAnalysisCompleteCmd=`"@=$cmds`"", "-ABSLOG=`"$insightsLog`"", '-log')
+            Get-ChildItem $out -Filter "load-$tag-DropSweatLoad_*.csv" | ForEach-Object { Write-Host "Insights : $($_.FullName)" }
+            if ($q.ExitCode -ne 0) { Write-Host "Insights : code $($q.ExitCode) (voir $insightsLog)" }
+        }
+    }
+    [DropSweat.Power]::SetThreadExecutionState([uint32]'0x80000000') | Out-Null
+    # rapport commun sur les CSV de cette série
+    $csvs = @(Get-ChildItem $out -Filter "load-ue-$Load-*.csv" | Where-Object { $_.LastWriteTime -ge $started } | ForEach-Object { $_.FullName })
+    if ($csvs.Count) {
+        $base = Join-Path $out ("load-ue-$Load-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        & node (Join-Path (Split-Path -Parent $root) 'tools\bench\load-report.mjs') @csvs --out $base
+        if ($LASTEXITCODE -ne 0) { throw "load-report : code $LASTEXITCODE" }
+    }
 }
 if ($Package) {
     # Compilation, cuisson et empaquetage Win64 autonome (jalon 6.0, PLAN §14.2.3)
