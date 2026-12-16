@@ -1,0 +1,155 @@
+# Étape 6 — guide de l'exécutant
+
+Ce dossier découpe les jalons 6.3 à 6.7 en lots courts. Le contrat reste le [§14 du plan](../../PLAN.md#etape-6) : s'il contredit une fiche, le plan gagne, et l'écart se note dans le journal.
+
+| Fichier | Contenu | Précision |
+|---|---|---|
+| [6.3-livraison-A.md](6.3-livraison-A.md) | ressources, liaison, essai dans Raider, charge, décision A | complète, à suivre telle quelle |
+| [6.4-image.md](6.4-image.md) | lumière, pierre et peau, ombre de contact, pointe de feuille, buée | formules de départ, les captures décident |
+| [6.5-performance.md](6.5-performance.md) | optimisations conditionnelles | un lot ne s'ouvre que si son seuil est dépassé en 6.3 |
+| [6.6-studio.md](6.6-studio.md) | projet enregistré, annulation, comparaison | complète pour les trois premiers lots |
+| [6.7-recette.md](6.7-recette.md) | recette finale et décision B | liste de contrôle |
+
+## 1. Routine d'une séance
+
+1. `git status --short` doit être vide, sinon demander à qui sont les modifications. Lire la dernière entrée de [JOURNAL.md](../JOURNAL.md).
+2. Prendre **un seul lot**, le premier non terminé dans l'ordre du [tableau d'avancement](#5-avancement). Lire sa fiche, puis les fichiers de sa ligne « Lire ».
+3. Écrire d'abord le test ou la mesure initiale. Le voir échouer, ou noter la valeur de départ.
+4. Coder le minimum. Une correction, un changement d'aspect et une optimisation ne vont jamais dans le même commit.
+5. Passer les contrôles du lot, puis les contrôles communs (§2).
+6. Regarder les captures. Un test vert ne prouve pas qu'une goutte ressemble à une goutte.
+7. Écrire l'entrée du journal (modèle au §6), cocher le tableau d'avancement, faire un commit sur `master`, puis s'arrêter ou passer au lot suivant si l'utilisateur l'a demandé.
+
+Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a été essayé, laisser le témoin en place, passer au repli de la fiche.
+
+## 2. Commandes
+
+| But | Commande |
+|---|---|
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `111057a`) |
+| Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
+| Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
+| Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `111057a`) |
+| Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` |
+| Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
+| Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
+
+**Contrôles communs avant commit**
+
+- Code TypeScript modifié : `pnpm typecheck` et `pnpm test`.
+- Solveur modifié (`packages/core`, `crates/`) : en plus `pnpm build:wasm`, `pnpm validate:physics`, et l'explication de toute différence de `pnpm golden`.
+- Plugin modifié : `unreal/build.ps1 -Build -Test`. Ajouter `-Content` si un matériau ou une ressource change.
+- Forme ou matériau modifié : les deux moteurs dans le même lot, avec `docs/SHAPE.md` à jour si la forme change.
+
+## 3. Règles qui ne se discutent pas
+
+- Ne rien modifier hors de `I:\03_Code\07_Clone\Drop_sweat`. Les projets voisins se lisent, ils ne s'ouvrent pas dans l'éditeur : l'éditeur y écrit.
+- Ne jamais modifier le moteur Unreal ni fermer un éditeur ouvert par l'utilisateur. Compiler uniquement par `unreal/build.ps1`.
+- Navigateur toujours sans fenêtre : `headless: true`, `channel: 'chrome'`, `--enable-unsafe-webgpu`, `--ignore-gpu-blocklist`. L'option `--headed` de `shots.mjs` est interdite, sauf demande explicite.
+- Contrôles sur la machine locale uniquement, jamais de GitHub Actions.
+- Format `.dsweat` v1, unités, ordre du tick et déterminisme inchangés. Aucun nouveau bloc sans accord.
+- Vérifier chaque API dans les sources avant de l'écrire : `node_modules/three/src`, et pour Unreal `H:\Unreal_Engine_5.8\UE_5.9\Engine\Source`.
+- Aucune ressource de Raider dans le dépôt Git. Aucune information du projet envoyée à un service extérieur.
+- Code tiers : `webgpu.toys` et `pixel-nets-demos` servent d'inspiration, sans copie. Vérifier la licence de tout le reste.
+
+## 4. Pièges déjà rencontrés
+
+| Piège | Parade |
+|---|---|
+| Fins de ligne mélangées dans le dépôt | Garder celles du fichier. CRLF : `docs/JOURNAL.md`, `README.md`, `DropSweatEvaluator.cpp`. LF : `PLAN.md`, `docs/etape6/`, `build.ps1`, `DropSweatComponent.*`, `DropSweatShotMode.*`. Compter en binaire, pas avec `grep` sous Git Bash |
+| Sentinelle `quiet_NaN()` supprimée par `/fp:fast` | Utiliser un masque de bits de validité |
+| `UMaterialInstanceDynamic` ou texture transitoire à nom fixe | `NAME_None`, sinon collision entre instances |
+| Matériau cuisiné cassé après régénération de `MF_DropSweat_Wetness` | Garder les `PinGuid` déterministes et régénérer tout le contenu ensemble (`-Content`) |
+| Maillage créé à l'exécution | Initialiser `UVChannelData` ; le constructeur à 3 arguments de `FStaticMaterial` n'existe que dans l'éditeur |
+| Macros `SCOPE_CYCLE_COUNTER` sans accolades | Erreur C4390 en Shipping : toujours un bloc |
+| `pow` d'un nombre négatif en HLSL | NaN : `saturate` avant |
+| Passages GPU bruités | Alterner les états dans la même session, comparer des paires, ne jamais comparer deux sessions |
+| Témoin après `Seek(0)` | Appeler `Refresh()` |
+| `-Micro` | Fraction : 0,6 et non 60 |
+| `GetStatEvalMs() + GetStatUpdateMs()` | N'inclut pas les matériaux tant que 6.3a n'est pas fait |
+| `-Bench` « off » | Passe au niveau 2 : le shader d'humidité tourne encore, son coût GPU n'est donc **pas** mesuré |
+
+## 5. Avancement
+
+Cocher ici, détailler dans le journal.
+
+| Lot | État |
+|---|---|
+| 6.3a Ressources à jour, chronomètre complet | à faire |
+| 6.3b Lier n'importe quel maillage, parcours complet | à faire |
+| 6.3c Essai dans Raider | à faire |
+| 6.3d Charge Unreal | à faire |
+| 6.3e Charge Web | à faire |
+| 6.3f Cycles et contrôles fonctionnels | à faire |
+| 6.3g Décision A | à faire |
+| 6.4a Lumière sur la goutte | à faire |
+| 6.4b Pierre, peau et mouillé à distance | à faire |
+| 6.4c à 6.4f | selon la décision prise après 6.4b |
+| 6.5 | selon les seuils mesurés en 6.3 |
+| 6.6a à 6.6c | à faire |
+| 6.7 | à faire |
+
+## 6. Modèle d'entrée de journal
+
+```markdown
+## AAAA-MM-JJ — Lot 6.xy : titre
+
+Fait : deux ou trois phrases.
+Constaté : ce qui a surpris, ce qui a été changé par rapport à la fiche, et pourquoi.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| … | réussi / échoué / non mesuré | … |
+
+Reste ouvert : …
+```
+
+Message de commit : `Lot 6.xy : <ce qui change>`, suivi de la ligne d'attribution demandée par l'outil en cours.
+
+## 7. S'arrêter et demander
+
+S'arrêter avant d'agir dans ces cas :
+
+- le format `.dsweat`, un événement ou l'ordre du tick devrait changer ;
+- une référence `pnpm golden` change sans explication complète ;
+- un budget du §11 est dépassé et le remède change l'image ;
+- le travail demande d'écrire hors du dossier du projet, ou d'ouvrir un projet voisin dans l'éditeur ;
+- un téléchargement, un service payant ou un outil à installer est nécessaire ;
+- deux variantes visuelles se valent : envoyer les deux captures, proposer un choix.
+
+Sans réponse, appliquer la valeur par défaut du [tableau des décisions](../../PLAN.md#etape-6-decisions) et le signaler.
+
+## 8. La cible : ce qui a été constaté
+
+Relevé le 16 décembre 2026, en lecture seule.
+
+| | Version jouée | Copie de travail **retenue par défaut** |
+|---|---|---|
+| Dossier | `H:\Unreal_Engine\Kerguehennec_Raider_Unifiee_V15` | `H:\Unreal_Engine_5.9_workfiles_sync\Poject_Ninjafluid\RaiderIntegration` |
+| Moteur | Unreal **5.8** | Unreal **5.9**, comme le plugin |
+| Carte | `/Game/Kerguehennec_UnifieeV14/L_Unifiee_V14` | la même |
+| Déjà présent | humidité de la robe en 4 zones, flaques, boue | en plus : directeur météo, pluie, abri, 171 emplacements de pierre mouillée |
+| Taille utile | — | environ 13 Go (contenu 11 Go, plugins 1,6 Go) ; 475 Go libres sur I: |
+
+**Conséquence de la caméra.** Réglages lus dans `DemoVisit.cpp` : 3,5 m par défaut, de 1,1 à 6,5 m, avec un champ qui s'élargit en reculant. Le personnage est masqué quand la caméra passe à moins de 1,05 m. En 2560 × 1440, avec un champ de base de 90°, cela donne par calcul (à confirmer en 6.3c) :
+
+| Distance à la surface | Champ | px/mm | Goutte de 3 mm de diamètre |
+|---|---|---|---|
+| 0,6 m (vue première personne, devant une vitre) | 90° | 2,1 | 6,4 px |
+| 1,1 m | 75° | 1,5 | 4,5 px |
+| 2 m | 78° | 0,8 | 2,4 px |
+| 3,5 m (défaut) | 84° | 0,4 | 1,2 px |
+| 6,5 m | 95° | 0,2 | 0,5 px |
+
+Les gouttes de moins de 1,5 px s'effacent (`DropMinPixels`). Sous 0,5 px/mm, le composant passe au niveau 2 : plus aucune goutte, humidité uniforme. Il mesure la distance jusqu'à la sphère englobante du support, donc un personnage à 3,5 m se trouve tout près de ce seuil. À la distance normale, le joueur ne verra donc que **le mouillé et les traînées**. Les gouttes comptent en vue première personne, près d'une pierre ou d'une vitre. C'est ce qui fixe l'ordre des lots 6.4.
+
+**Points d'accroche du code de Raider** (`Project/Source/KergDemo`) :
+
+- Pluie : `AV17Weather::State().Rain` (0 à 1, 0,70 pour le préréglage pluie) ; abri : `AV17Weather::IsSheltered(position)` ; `ADemoVisit::Weather` donne l'acteur.
+- Personnage : `ADemoVisit::Body`, `Outfit`, `Cloth`, plus un composant nommé `Face`. La robe est un `UChaosClothComponent`, simulé : nos gouttes ne peuvent pas la suivre. Supports possibles : visage et mains.
+- `Outfit->SetBoundsScale(5)` : sa sphère englobante est cinq fois trop grande, or `GetViewScale` mesure la distance jusqu'à cette sphère. Un composant posé sur `Outfit` resterait au niveau 0 à toute distance.
+- `SpringWetness::Tick` remplace les matériaux de la tenue au premier passage. Attacher `DropSweat` après, ou relier à nouveau les matériaux.
+- `Visual->SetActorHiddenInGame` cache l'acteur du personnage : créer le composant dans cet acteur, sinon les gouttes restent en l'air.
+- Image : Lumen, DLSS à 66,7 %, sortie HDR possible. Mesures existantes dans `Audit/performance_analysis.md` : 8,94 ms de GPU sous la pluie en 2560 × 1440, 5,17 ms de fil de jeu.
+- Le lanceur `launch_player.py` cherche le moteur dans `C:\Program Files\Epic Games\UE_5.9`, qui n'existe plus sur ce poste. Utiliser `H:\Unreal_Engine_5.8\UE_5.9`.

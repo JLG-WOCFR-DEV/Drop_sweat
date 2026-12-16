@@ -2796,3 +2796,47 @@ Un banc local autonome exécute les cas 6.2a, 6.2b et 6.2c sur `DropSim` (TS) et
 | `pnpm validate:physics` | **réussi** | **41/41 contrôles verts**, parité TS/WASM **EXACTE (0 écart)** |
 | Reproductibilité isolée `pnpm golden` + lecture archives v1 `b70811f` | **réussi** | 3/3 fichiers golden identiques à l'octet ; 5/5 archives v1 + 3/3 nouveaux fichiers décodés et évalués |
 | `unreal/build.ps1 -Build -Content -Test` | **réussi** | **18/18 tests UE verts** sur les nouvelles références (`DropSweat.Format.ReadGolden`, `DropSweat.Evaluator.Parity`, `DropSweat.Import.Mask`, `DropSweat.Frost.*`, `DropSweat.Skinning.*`, `DropSweat.Niagara.*`, `DropSweat.Lod`) |
+
+## 2026-12-16 — Feuille de route 6.3 à 6.7 révisée en lots guidés
+
+Demande : améliorer la feuille de route pour qu'un autre agent puisse coder la suite en étant guidé. Aucun code d'application modifié. `PLAN.md` §14 reste le contrat ; les fiches de lots sont dans `docs/etape6/`, l'entrée pour les agents dans `AGENTS.md`.
+
+### Constats qui ont changé le plan
+
+1. **Cible identifiée (lecture seule).** Raider est Kerguéhennec Raider. Version jouée : `H:\Unreal_Engine\Kerguehennec_Raider_Unifiee_V15`, Unreal 5.8. Copie de travail : `H:\Unreal_Engine_5.9_workfiles_sync\Poject_Ninjafluid\RaiderIntegration`, Unreal 5.9, avec directeur météo, abri, humidité de la robe en 4 zones et 171 emplacements de pierre mouillée.
+2. **Taille des gouttes à la caméra du jeu (calcul, 2560 × 1440, champ de base 90°).** Goutte de 3 mm : 6,4 px à 0,6 m, 4,5 px à 1,1 m, 2,4 px à 2 m, 1,2 px à 3,5 m (distance normale), 0,5 px à 6,5 m. Les gouttes sous 1,5 px s'effacent, et le niveau 2 commence à 0,5 px/mm. À la distance normale, seuls le mouillé et les traînées se voient. À confirmer en jeu (lot 6.3c).
+3. **Ressources périmées.** `ledge-storm.dsweat` (10 décembre) et `tools/character/out/*.dsweat` (9 décembre) datent d'avant 6.2. Le contenu Unreal du 14 décembre et `unreal/Packaged` en découlent.
+4. **Banc Unreal incomplet.** `UpdateMaterials()` est hors de `GetStatEvalMs()` et de `GetStatUpdateMs()`. Les coûts publiés les 11 et 14 décembre ne l'incluent pas. La phase « off » passe au niveau 2 et garde le shader d'humidité : son coût GPU n'a jamais été isolé.
+5. **Temps GPU dans Chrome sans fenêtre (RTX 4080, WebGPU).** Passe d'essai en 2560 × 1440 : 0,086 / 0,330 / 1,309 ms pour 1 / 4 / 16 dessins, stables à environ 0,001 ms. `EXT_disjoint_timer_query_webgl2` est exposé en WebGL2, sans mesure faite.
+6. **Moteur déplacé.** Unreal 5.9 n'existe plus que dans `H:\Unreal_Engine_5.8\UE_5.9`.
+
+### Détachements mesurés dans les boucles
+
+Chaque arc est associé à la piste présente au même tick, à moins de 6 mm. Scripts jetables, non conservés ; l'outil est à écrire en 6.4d.
+
+| Boucle | Arcs | Lancés par-dessus un bord | Pendants avec reliquat | Autres |
+| --- | --- | --- | --- | --- |
+| `plant-leafrain` | 78 | 75 | 0 | 3 |
+| `ledge-storm` (avant 6.2) | 125 | 91 | 6 | 28 |
+| `character-sweat`, 60 s (avant 6.2) | 1 081 | 1 | 1 078 | 2 |
+
+Essais de réglages de `leafRain`, en mémoire, boucle de 20 s :
+
+| Réglage | Arcs | Pendants avec reliquat | Rayon médian |
+| --- | --- | --- | --- |
+| actuel | 78 | 0 | – |
+| `edgeEscapeSpeed` 0,5 | 13 | 0 | – |
+| `edgeEscapeSpeed` 1 | 2 | 2 | 2,6 mm |
+| `edgeEscapeSpeed` 1 et `hangRadius` 1,9 | 17 | 16 | 2,17 mm |
+| `edgeAngle` 120 | 57 | 4 | 2,54 mm |
+
+Point ouvert : ces gouttes se détachent presque dès leur arrivée à la pointe (durée médiane sans glissement nulle).
+
+### Contrôles
+
+| Contrôle | Résultat | Détail |
+| --- | --- | --- |
+| Liens et ancres de `PLAN.md`, `AGENTS.md` et `docs/etape6/` | réussi | 0 lien cassé |
+| Noms de code cités dans les fiches | réussi | 38 noms cherchés dans le dépôt ; seul `bWetMapAtLod2` est absent, c'est une propriété à créer |
+| Formules de 6.4 (caustique, bord, absorption, col, buée) | non mesuré | points de départ, jamais rendus |
+| Exportation GLB depuis Raider, copie du projet | non mesuré | API `UGLTFExporter` lue dans les sources, rien exécuté |
