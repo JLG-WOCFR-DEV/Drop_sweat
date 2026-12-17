@@ -3,6 +3,7 @@
 #     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b] [-CVars ...]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace] [-CVars 'DropSweat.EvalChunks=1,…']]
 #     [-Load plant|character|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights] [-CVars …]]   (banc de charge, lot 6.3d)
+#     [-Cycles [-CVars …]]   (cycles de chargement et contrôles en jeu, lot 6.3f)
 #     [-Bind -Dsweat <fichier ou /Game/…> -Mesh /Game/… [-Glb <fichier>] [-MeshType static|skeletal] [-Dest /Game/…] [-Binding /Game/…] [-Report <f.json>]]
 #     [-Shots -Binding /Game/…/DSB_X [-Times a,b]]   (capture d'une liaison quelconque, tools/shots/out/bind)
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
@@ -41,6 +42,7 @@ param(
     [int]$Pairs = 3,
     [int]$LoadFrames = 2000,
     [switch]$Insights,
+    [switch]$Cycles,
     [switch]$NoTrace,
     [int]$BenchFrames = 600,
     [double]$Intensity = -1,
@@ -51,7 +53,7 @@ param(
     [string]$Engine = ''
 )
 $ErrorActionPreference = 'Stop'
-if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench -or $Load -or $Package -or $Witness -or $Bind)) { $Build = $true }
+if (-not ($Build -or $Content -or $Test -or $Shots -or $Bench -or $Load -or $Cycles -or $Package -or $Witness -or $Bind)) { $Build = $true }
 
 if (-not $Engine) {
     $candidates = @('C:\Program Files\Epic Games\UE_5.9\Engine')
@@ -201,6 +203,23 @@ if ($Bench) {
         "-ExecOnAnalysisCompleteCmd=`"@=$cmds`"", "-ABSLOG=`"$insightsLog`"", '-log')
     Get-ChildItem $out -Filter "bench-$tag-*.csv" | ForEach-Object { Write-Host "Insights : $($_.FullName)" }
     if ($q.ExitCode -ne 0) { Write-Host "Insights : code $($q.ExitCode) (voir $insightsLog)" }
+}
+if ($Cycles) {
+    # cycles et contrôles fonctionnels en jeu (lot 6.3f) : hors écran, 1280 × 720, pas fixe de 1/60 s ; dix chargements,
+    # destruction pendant la tâche, retour après occultation, image du support sec. Résultats dans
+    # tools/bench/out/cycles-ue-<date>.json ; les contrôles sans rendu sont des tests (-Test -Filter DropSweat.Cycles).
+    # Rien n'y est chronométré : un autre processus sur le poste ne fausse pas les verdicts.
+    $out = Join-Path (Split-Path -Parent $root) 'tools\bench\out'
+    New-Item -ItemType Directory -Force $out | Out-Null
+    $logName = 'DropSweatCycles.log'
+    $cycleArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatCycleMode', '-game', '-RenderOffscreen', '-ForceRes',
+        '-resx=1280', '-resy=720', '-UseFixedTimeStep', '-FPS=60', "-DropSweatCyclesOut=`"$out`"", '-unattended', '-nosplash', '-nosound',
+        "-log=$logName", "-dpcvars=r.VSync=0,t.MaxFPS=0$(if ($CVars) { ",$CVars" })")
+    Write-Host 'cycles et contrôles en jeu'
+    $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $cycleArgs -PassThru -Wait
+    Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatCycles|Ensure condition failed|Assertion failed|Fatal error' |
+        ForEach-Object { Write-Host $_.Line }
+    if ($p.ExitCode -ne 0) { throw "cycles : code $($p.ExitCode)" }
 }
 if ($Load) {
     # banc de charge (lot 6.3d) : un processus par effectif, hors écran, 2560 × 1440, pas fixe de 1/60 s ; états full,

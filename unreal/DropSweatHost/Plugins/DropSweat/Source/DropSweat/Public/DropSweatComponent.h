@@ -254,8 +254,14 @@ public:
 	/** angle de contact du fichier (°), 90 sans asset */
 	double GetContactAngle() const;
 
-	/** angle de contact (°) de la calotte dessinée par le rendu ISM (CapMesh, sinon celle construite) */
-	double GetDrawnCapContactAngle() const { return CapMesh ? double(CapMeshContactAngle) : GetContactAngle(); }
+	/**
+	 * angle de contact (°) de la calotte dessinée par le rendu ISM : CapMesh, sinon celle construite, à l'angle du
+	 * fichier lu à sa construction (un autre asset posé ensuite garde cette calotte, ses gouttes sont mises à l'échelle)
+	 */
+	double GetDrawnCapContactAngle() const { return CapMesh ? double(CapMeshContactAngle) : BuiltCapMesh ? BuiltCapContactAngle : GetContactAngle(); }
+
+	/** vrai entre le lancement de l'évaluation en tâche de fond (TG_PrePhysics) et sa reprise (TG_PostUpdateWork) */
+	bool IsAsyncPending() const { return AsyncState == EAsyncState::Launched; }
 
 	/** vrai si la dernière évaluation a suivi la pose d'un maillage squelettique */
 	bool IsFollowingSkeleton() const { return bSkinnedFrame; }
@@ -397,6 +403,7 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMesh> BuiltCapMesh;
+	double BuiltCapContactAngle = 90.0;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMesh> BuiltSphereMesh;

@@ -538,7 +538,16 @@ void UDropSweatComponent::UpdateMaterials()
 		Scalar(C, CapillaryLen, float(CapillaryLength * FileScale));
 		Scalar(C, SagS, Sag);
 	}
-	if (!bDriveHostMaterials || !Asset || !Asset->IsValidFile()) return;
+	if (!bDriveHostMaterials) return;
+	if (!Asset || !Asset->IsValidFile())
+	{
+		// asset retiré en cours de lecture (lot 6.3f) : le support sèche au lieu de garder l'humidité figée de l'ancien
+		for (UMaterialInstanceDynamic* Mid : HostMaterials)
+		{
+			if (Mid) Scalar(CacheFor(Mid), IntensityS, 0.f);
+		}
+		return;
+	}
 	BindHostMaterials();
 	const FDropSweatMeta& Meta = Asset->GetFile().Meta;
 	for (UMaterialInstanceDynamic* Mid : HostMaterials)
@@ -928,6 +937,7 @@ void UDropSweatComponent::EnsureRenderComponents()
 		FMeshDescription MD;
 		DropSweatMeshes::BuildCap(MD, 6, 16, Contact);
 		BuiltCapMesh = DropSweatMeshes::CreateStaticMesh(this, TEXT("DropCap"), RF_Transient, MD, DropMaterial, false);
+		BuiltCapContactAngle = Contact;
 	}
 	if (!SphereMesh && !BuiltSphereMesh)
 	{
@@ -1024,7 +1034,24 @@ bool UDropSweatComponent::PrepareRender()
 		return false;
 	}
 	if (!CapInstances || !SphereInstances) EnsureRenderComponents();
-	return CapInstances && SphereInstances && Evaluator;
+	if (!Evaluator)
+	{
+		// plus de fichier (asset retiré ou invalide, lot 6.3f) : les dernières gouttes ne restent pas figées à l'écran
+		if (!bInstancesEmpty)
+		{
+			for (UInstancedStaticMeshComponent* Ism : { CapInstances.Get(), SphereInstances.Get() })
+			{
+				if (Ism) Ism->ClearInstances();
+			}
+			CapSlots = FSlots();
+			SphereSlots = FSlots();
+			SlotStamp += 2;
+			bInstancesEmpty = true;
+		}
+		StatUpdateMs = 0;
+		return false;
+	}
+	return CapInstances && SphereInstances;
 }
 
 void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)

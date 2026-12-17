@@ -63,7 +63,8 @@ export interface WetnessOptions {
 
 /**
  * Modifie le matériau d'un maillage pour l'assombrir, le lisser et lui donner un relief selon l'humidité.
- * Renvoie les uniformes à piloter (temps, intensité, séchage…).
+ * Renvoie les uniformes à piloter (temps, intensité, séchage…), et `restore()` qui rend au maillage son matériau
+ * d'origine (ou, pour un matériau à nœuds modifié sur place, ses nœuds d'origine).
  */
 export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions = {}) {
   const base = mesh.material as Material;
@@ -80,6 +81,12 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     }
     mesh.material = mat;
   }
+  // nœuds d'origine : un matériau à nœuds modifié sur place les retrouve à `restore()`
+  const created = mat !== base;
+  const savedNodes = {
+    colorNode: mat.colorNode, roughnessNode: mat.roughnessNode, clearcoatNode: mat.clearcoatNode,
+    clearcoatRoughnessNode: mat.clearcoatRoughnessNode, normalNode: mat.normalNode, emissiveNode: mat.emissiveNode,
+  };
 
   const u = {
     time: uniform(0),
@@ -289,6 +296,20 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     /** masque d'émission (texture R, voir `maskTextureFromImage`) ; `null` = partout */
     setMask(t: Texture | null) {
       maskTex.value = t ?? whiteMask();
+    },
+    /**
+     * Retire l'humidité : matériau d'origine remis sur le maillage (la copie est libérée), ou nœuds d'origine remis
+     * sur un matériau à nœuds. Sans cela, un nouveau lecteur sur le même maillage empilerait son humidité sur
+     * l'ancienne, qui lirait encore une texture libérée.
+     */
+    restore() {
+      if (created) {
+        if (mesh.material === mat) mesh.material = base;
+        mat.dispose();
+      } else {
+        Object.assign(mat, savedNodes);
+        mat.needsUpdate = true;
+      }
     },
   };
 }

@@ -3149,3 +3149,70 @@ Reste ouvert :
 - Signaler en amont à three.js le défaut des requêtes de temps lors d'une copie en cours de passe, si l'utilisateur le souhaite.
 - La mesure GPU de WebGL2 n'est pas exploitable telle quelle : soit l'accepter pour mémoire, soit mesurer WebGL2 par un autre moyen (PIX, ou trace GPU de Chrome).
 - Les seuils 6.5 sont dépassés en nombre : les ordonner en 6.3g, d'après ces deux tableaux et celui de 6.3d.
+
+## 2026-12-17 — Lot 6.3f : cycles de chargement et contrôles fonctionnels
+
+Demande : fiche 6.3f (`docs/etape6/6.3-livraison-A.md`) : dix chargements sans reste, aucun événement en trop, chaque contrôle noté « réussi », « échoué » ou « non mesuré » ; corriger au passage la fuite du Studio (`useBaked()` créait un lecteur sans libérer le précédent).
+
+Note de dépôt : l'historique a été réécrit par l'utilisateur avant ce lot (auteur des commits). La branche est maintenant `main` ; 6.3e est `b83eae4`, le jalon 6.8 au plan `9bdee4d`. Ce lot est commité sur `main`, sans envoi.
+
+Fait :
+
+- **Web, contrôles unitaires** : `packages/three/test/cycles.test.ts` (9 cas : 4 de cycles, 5 de contrôles fonctionnels).
+- **Web, navigateur** : page `cycles.html` / `src/cycles.ts` dans le consommateur isolé, pilotée par `tools/dist-check/run-cycles.mjs` (Chrome sans fenêtre, `--expose-gc`, WebGPU puis WebGL2 forcé, 1280 × 720). Scène : rebord, plante et personnage de l'application ; dix cycles créer → jouer 60 images → `dispose()` → ramasse-miettes ; instantané du tas par CDP aux cycles 3 et 10. Rapport `tools/bench/out/cycles-web-*.md` et `.json`.
+- **Unreal, tests** : `DropSweat.Cycles.Intensity`, `.Dryness`, `.Seek`, `.Loop`, `.AssetSwap` (`DropSweatEditor/Private/Tests/DropSweatCycleTests.cpp`, rebord `DS_LedgeStorm`, niveau 0 forcé).
+- **Unreal, en jeu** : mode `ADropSweatCycleMode` (`Source/DropSweatHost`), lancé par `unreal/build.ps1 -Cycles` (hors écran, pas fixe 1/60 s, 1280 × 720, environ 45 s). Phases : dix cycles, vingt destructions pendant la tâche de fond, occultation de 5 s, séchage contre support sec par captures. Rapport `tools/bench/out/cycles-ue-*.json`, verdicts `LogDropSweatCycles`.
+
+Corrigé :
+
+- **`DropSweatPlayer.dispose()` (Web) ne rendait rien au maillage hôte.** Il libérait ses objets mais laissait la copie `MeshPhysicalNodeMaterial` de l'humidité sur le maillage, ou les nœuds modifiés d'un matériau à nœuds, et la géométrie clonée du givre. `applyWetness` renvoie maintenant `restore()` : il remet le matériau d'origine et libère la copie, ou rend les six nœuds sauvegardés. `releaseFrostGeometry` rend la géométrie d'origine quand le lecteur avait cloné celle de l'hôte, puis libère le seul attribut `dsFrost` du clone (les autres tampons sont partagés avec l'original). `dispose()` est idempotent ; `update`, `syncTime`, `frost`, `refreshFrostOrientation` et la fin de `prepareFrost()` ne font plus rien après lui.
+- **Studio** : `useBaked()` et `rebuildScene()` appellent `player?.dispose()` avant de remplacer le lecteur.
+- **Unreal, asset retiré pendant la lecture** : 840 gouttes restaient affichées quand `Asset` passait à `nullptr` (trouvé par `.AssetSwap`, qui échouait d'abord). `PrepareRender` vide maintenant les deux ISM une fois, et `UpdateMaterials` met `DropSweat_Intensity` à 0 sur les matériaux de l'hôte.
+- **Unreal, calotte après changement d'asset** : la calotte construite garde l'angle de contact du premier asset (rebord, 60°), alors que la mise à l'échelle de la hauteur lisait l'angle du nouvel asset (sueur, 65°). `GetDrawnCapContactAngle()` lit maintenant `BuiltCapContactAngle`. Trouvé en lisant le code ; pas de test qui échouait d'abord, le correctif étant déjà en place quand `.AssetSwap` a été étendu (poses comparées à `ComputeDropTransform` à 0,02 cm).
+- **Accesseur** `UDropSweatComponent::IsAsyncPending()` (public, lecture seule), pour viser la fenêtre entre `TG_PrePhysics` et `TG_PostUpdateWork`.
+
+Résultats (« réussi si » de la fiche) :
+
+| Contrôle | Unreal | Web | Valeurs |
+| --- | --- | --- | --- |
+| 10 chargements et déchargements | réussi | réussi | UE : objets 59 590 à chaque cycle, 0 composant, 0 ISM, 0 maillage transitoire, 10 MID (comme au départ) ; mémoire physique +1,41 % du 3ᵉ au 10ᵉ. Web : objets JS du tas +0,25 % (WebGPU) et +0,27 % (WebGL2) du 3ᵉ au 10ᵉ ; `info.memory` identique du 1ᵉʳ au 10ᵉ cycle, 0 reste |
+| Destruction pendant une tâche | réussi | réussi | UE : 20 destructions sur 20 avec la tâche lancée (trois variantes), ni plantage ni `ensure`, objets revenus. Web : `dispose()` pendant `prepareFrost()`, aucune écriture tardive dans `dsFrost`, géométrie et matériau rendus, 0 champ |
+| Changement d'asset en lecture | réussi | réussi | UE : rebord → `DSB_CharacterStatic` → rebord → aucun → rebord, poses égales à `ComputeDropTransform` à chaque étape, 0 instance visible sans asset. Web : nouveau lecteur sur le même personnage, 1 champ, pas l'ancien, matériau neuf, 2 968 puis 2 945 gouttes |
+| Intensité 0, 0,3 et 1 | réussi, avec un constat | réussi, avec un constat | gouttes à 0,3 incluses dans celles à 1 (par identifiant), aucune à 0 ; rampe par pas de 0,01 : fondu des traces au plus 0,200 par pas. Part gardée à 0,3 : 71,6 / 72,1 / 72,4 % (UE), 68,3 / 67,9 / 67,3 % (Web) ; voir constats |
+| Séchage | réussi | réussi | sèche à 1 : 0 goutte. UE : écart à l'image du support sec au plus 11 / 255, moyenne 0,104, égal au bruit de deux images sèches (11, 0,103) ; mouillé contre sec 233. Web : 0,06 / 255 au plus contre le matériau d'origine et contre la copie physique ; mouillé contre sec 2 410 (valeurs HDR) |
+| Saut temporel | réussi | réussi, avec un constat | UE : 7 impacts sur 600 images en lecture, 0 à l'image qui suit chaque saut. Web : seuls les impacts de `(cible, cible + 2 ticks]`, c'est-à-dire de l'intervalle joué après le saut ; voir constats |
+| Tour de boucle | réussi | réussi | 3 tours : UE 12 / 12 / 12 (pas fixe et pas irrégulier) ; Web 129 / 129 / 129 à 60 Hz et à 50 / 70 / 61 / 90 Hz |
+| Retour après occultation | réussi | réussi, avec un constat | UE : 287 images en pause sur 300, 0 impact à la première image de retour (1 au plus en régime), trame égale à un évaluateur neuf, 816 gouttes et 816 dessinées. Web : pas de pause ; 3 impacts au plus par image avant, pendant et au retour, trame égale à un lecteur neuf |
+| Niagara `drops` et `splash` | réussi | — | `drops` : 250 images, jusqu'à 849 gouttes, 0 nombre différent, 0 étiquette fausse, position 5,1e-7 cm, échelle 5,8e-8, rotation 0,034° (3.7 : 5,2e-7, 6e-8, 0,034°). `splash` : 3 impacts, 18 gouttelettes, 6 par impact, 0 image en écart, 2,8e-7 cm, 25° (≤ 50), 44,9 à 108 cm/s (40 à 110) |
+
+Constaté :
+
+- **Restes du premier chargement Web, constants ensuite.** Après le premier cycle, `info.memory` garde 2 textures et 6 attributs de plus qu'avant tout chargement, puis ne bouge plus. Textures : la copie d'image de la réfraction (`FramebufferTexture` 1280 × 720, interne à Three) et le masque blanc 1 × 1 partagé du module. Attributs : `uv` et `dsFrost` sur les trois géométries glTF que l'application garde en cache, soit 25 682 sommets × 12 o = 308 184 o, exactement l'écart mesuré. `uv` appartient à l'application. `dsFrost` reste sur une géométrie non clonée : l'enlever casserait un autre lecteur qui partagerait la même géométrie et la même orientation. Verdict « réussi » au sens d'aucune croissance d'un cycle à l'autre ; la valeur froide n'est pas retrouvée.
+- **Tas JS brut.** `usedJSHeapSize` monte d'environ 3 % du 3ᵉ au 10ᵉ cycle (tas de 16 Mo). L'instantané CDP répartit l'écart : code compilé de V8 +0,53 Mo, natif +0,08 Mo, objets +0,007 Mo, dont les entrées de minutage des ressources du navigateur. Le critère porte donc sur les objets JS de l'instantané.
+- **Mémoire physique Unreal.** 2 975 Mo au départ, 3 088 Mo après dix cycles : +23 Mo par cycle aux trois premiers, puis 3 059 à 3 088 Mo sans tendance nette (3 081, 3 069, 3 078, 3 083, 3 088). Les objets UObject sont identiques au compte près. La croissance du début n'est pas expliquée (caches de rendu ou de l'allocateur, supposé) ; non mesurée par `memreport`.
+- **Intensité non proportionnelle.** À 0,3, 68 à 72 % des gouttes restent, et non 30 %. Cause : à la fusion, la goutte qui reste prend le plus petit rang des deux (`sim.ts:1161`). Une grosse goutte issue de nombreuses fusions a donc un rang bas et reste visible à faible intensité. C'est voulu (pas de disparition d'une goutte qui a avalé ses voisines), mais la quantité ne suit pas l'intensité. Changer la règle touche le solveur et les boucles déjà cuites : non fait, à décider.
+- **Les gouttes en vol n'ont pas de fondu de rang.** Dans les deux moteurs, un arc (goutte qui tombe) apparaît d'un coup quand l'intensité franchit son rang : 9 arcs (UE) et 2 (Web) pendant la rampe. Les traces, elles, apparaissent en 5 pas au moins. À décider avec le point précédent.
+- **Saut temporel, Web et Unreal diffèrent.** Unreal remet `bHasPrev` à faux : l'image qui suit `Seek` n'émet aucun impact. Le Web remet l'évaluateur à zéro, puis l'`update` suivant émet les impacts de `(cible, cible + dt]`, comme une lecture normale de cet intervalle. Ni l'un ni l'autre n'émet d'impact pour le temps sauté, ce que demande la fiche ; l'écart d'une image reste.
+- **Pas de pause hors champ sur le Web, rafale après un grand pas.** Le lecteur Web n'a pas de notion de champ : il continue de jouer caméra détournée, donc il n'y a pas de rafale au retour. Mais si l'application cesse d'appeler `update` (onglet caché, `requestAnimationFrame` suspendu) puis reprend avec `dt` = 4,5 s, une seule image émet 114 impacts. Unreal ne joue pas ce cas : il se met en pause et repart sans impacts. Plafonner ou supprimer les impacts d'un grand pas changerait les événements émis (GUIDE §7) : question posée à l'utilisateur.
+- **`ensure` Niagara du mode capture, antérieur.** `!bEnsureComplete` (`NiagaraSystemInstance.cpp:2557`, `WaitForConcurrentTickDoNotFinalize`) apparaît 248 fois (`drops`) et 636 fois (`splash`) : le mode capture relit les particules juste après le tick, pendant que le tick asynchrone de Niagara tourne. Les journaux du 11 décembre en avaient autant (253 et 607). Il ne vient pas du composant et ne fausse pas la comparaison ; il n'avait pas été noté au 3.7.
+- **Captures Niagara sans fenêtre.** `-Shots` ouvre une fenêtre (`-windowed`). Les deux contrôles ont été lancés avec les mêmes arguments, mais `-RenderOffscreen -ForceRes` (sorties `tools/shots/out/ue37-613f`, journaux `DropSweatShot-ledge-drops-613f.log` et `-splash-613f.log`). Ce mode tourne en temps réel : 3 impacts aujourd'hui, 5 au 3.7, sans que les invariants changent. Poussée du pont au plus 0,97 ms (0,22 ms le 11 décembre), poste occupé.
+- **Relecture d'une image avec gouttes (Web).** La réfraction copie l'image en `rgba16float` : une cible `UnsignedByte` fait échouer `copyFramebufferToTexture` (WebGPU) et `glCopyTexSubImage2D` (WebGL2). La page de séchage rend dans une cible `HalfFloatType`.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `pnpm typecheck`, `pnpm test` | réussi | 115/115 (21 fichiers) |
+| `node tools/dist-check/run-cycles.mjs` | réussi | 4 contrôles × WebGPU et WebGL2, 0 erreur de page ; `cycles-web-20261216-235346.md` |
+| `unreal/build.ps1 -Build -Test` | réussi | 26 tests, dont les 5 `DropSweat.Cycles.*` |
+| `unreal/build.ps1 -Cycles` | réussi | 4 verdicts ; `cycles-ue-20261217-010655.json` |
+| Niagara `drops` et `splash`, mode capture hors écran | réussi | voir tableau ; `ensure` antérieur noté |
+| `pnpm validate:physics`, `pnpm golden` | non relancé | aucun fichier du solveur modifié |
+| `node tools/dist-check/run-web.mjs`, témoin empaqueté UE | non relancé | à rejouer en 6.3g |
+| Fuite du Studio corrigée, vérifiée dans le Studio | non mesuré | correction relue ; le même chemin (`dispose` puis nouveau lecteur) est couvert par les tests et la page de cycles, pas par une mesure dans le Studio |
+
+Reste ouvert :
+
+- Impacts d'un grand pas sur le Web (114 en une image après 4,5 s) : plafonner comme Unreal, ou laisser à l'application ? Décision de l'utilisateur (changement d'événements).
+- Intensité non proportionnelle et arcs sans fondu : garder, ou revoir la règle de rang à la fusion (solveur, boucles à recuire).
+- Écart d'une image entre `seek` Web et `Seek` Unreal.
+- `dsFrost` laissé sur une géométrie non clonée après `dispose()`.
+- Croissance de la mémoire physique Unreal aux trois premiers cycles, non expliquée.

@@ -5,7 +5,7 @@ import {
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromImage, maskTextureFromImage, type WetnessOptions } from './wetness.ts';
-import { FrostHold, ProxyVertexGrid, ensureUniqueFrostGeometry, objectUp, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
+import { FrostHold, ProxyVertexGrid, ensureUniqueFrostGeometry, releaseFrostGeometry, objectUp, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
 import { buildProxy, frostGeometryBase, frostSeedFromBase, type FrostBase, type Proxy } from '@drop-sweat/core';
 
 interface SharedFrostCache {
@@ -337,7 +337,8 @@ export class DropSweatPlayer {
     // - `prepareFrost()` prépare tout hors activation (≤ 2 ms à l'activation).
     this.ownsSeedAttr = !opts.wet && opts.wetness !== false && !!file.wetMap;
     this.initFrost = () => {
-      if (this.frostPrepared) return;
+      // lecteur libéré : le maillage ne lui appartient plus
+      if (this.frostPrepared || this.disposed) return;
       const cache = getSharedFrostCache(file);
       this.frostCache = cache;
       this.frostSeeds = frostSeedFromBase(cache.base, objectUp(host));
@@ -411,6 +412,7 @@ export class DropSweatPlayer {
    * live), sans réinitialiser le givre à chaque image. `dt` est le temps réel écoulé pour le gel/dégel.
    */
   syncTime(t: number, dt: number, camera?: Camera): void {
+    if (this.disposed) return;
     const L = this.loopSeconds;
     const target = ((t % L) + L) % L;
     this.time = target;
@@ -436,7 +438,7 @@ export class DropSweatPlayer {
 
   /** Met à jour la contribution du ciel `up` (ex. si l'hôte a pivoté) sans recalculer la géométrie (< 0,2 ms). */
   refreshFrostOrientation(): void {
-    if (!this.frostPrepared || !this.frostCache || !this.frostSeeds) return;
+    if (this.disposed || !this.frostPrepared || !this.frostCache || !this.frostSeeds) return;
     frostSeedFromBase(this.frostCache.base, objectUp(this.host), this.frostSeeds);
     if (this.ownsSeedAttr && this.frostHostMap) {
       setFrostSeedAttributeFromIndex(this.host.geometry, this.frostHostMap, this.frostSeeds);
@@ -460,6 +462,7 @@ export class DropSweatPlayer {
   /** givre 0..1 (PLAN §13.4) : gèle les gouttes au passage du front et fait pousser le givre */
   get frost(): number { return this.frostHold.frost; }
   set frost(v: number) {
+    if (this.disposed) return;
     if (v > 0) this.initFrost();
     this.frostHold.frost = Math.min(1, Math.max(0, v));
     if (this.wet) this.wet.uniforms.frost.value = this.frostHold.frost;
@@ -476,6 +479,8 @@ export class DropSweatPlayer {
 
   /** À chaque image : avance le temps, choisit le niveau de détail, évalue les pistes et met à jour l'humidité. */
   update(deltaSeconds: number, camera?: Camera): void {
+    // lecteur libéré : plus rien n'est évalué ni écrit (champ et matériau rendus)
+    if (this.disposed) return;
     const L = this.loopSeconds;
     const prev = this.time;
     let adv = deltaSeconds * this.timeScale;
@@ -540,11 +545,18 @@ export class DropSweatPlayer {
     this.stats.evalMs = performance.now() - t0;
   }
 
+  /**
+   * Libère le lecteur (lot 6.3f) : champ de gouttes retiré, matériau et géométrie d'origine rendus au maillage, textures
+   * libérées. Un nouveau lecteur peut ensuite prendre le même maillage sans rien hériter de celui-ci. Une préparation
+   * du givre en cours (`prepareFrost`) s'arrête sans toucher au maillage. Un second appel ne fait rien.
+   */
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
-    if (this.ownsWet) this.disposeWetTexture?.();
+    if (this.ownsWet) { this.wet?.restore(); this.disposeWetTexture?.(); }
     else if (this.disposeMask) this.wet?.setMask(null);
     this.disposeMask?.();
+    releaseFrostGeometry(this.host, this);
   }
 }

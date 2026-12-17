@@ -26,11 +26,11 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e) |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f) |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -42,6 +42,8 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Banc de charge UE (6.3d) | `unreal/build.ps1 -Load plant\|character\|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights]` ; CSV et rapport dans `tools/bench/out/load-ue-*` ; matériaux secs par `-Content` |
 | Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build]` ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
 | Rapport de charge (UE et Web) | `node tools/bench/load-report.mjs <a.csv> [b.csv …] --out <base> [--seuil plant=1,character=1.5]` |
+| Cycles et contrôles Web (6.3f) | `node tools/dist-check/run-cycles.mjs [--cycles 10] [--backends webgpu,webgl2] [--skip-build]` ; rapport `tools/bench/out/cycles-web-*.md` et `.json` ; contrôles unitaires dans `packages/three/test/cycles.test.ts` |
+| Cycles et contrôles UE (6.3f) | `unreal/build.ps1 -Cycles` (hors écran, environ 45 s) ; verdicts `LogDropSweatCycles`, rapport `tools/bench/out/cycles-ue-*.json` ; tests `DropSweat.Cycles.*` dans `-Test` |
 
 **Contrôles communs avant commit**
 
@@ -95,6 +97,11 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Champ de gouttes vide | Il déclenchait quand même la copie de l'image entière : `DropField.commit` règle maintenant `visible` |
 | Vite 8 | `build.rollupOptions` est déprécié : `build.rolldownOptions` |
 | Consommateur isolé après un changement du paquet | Même version, donc même nom d'archive : `pnpm install --force`, sinon l'ancienne archive reste installée |
+| `dispose()` du lecteur Web | Rend depuis 6.3f le matériau, les nœuds et la géométrie d'origine du maillage. Appeler `dispose()` avant de créer un autre lecteur sur le même maillage (le Studio le fait dans `useBaked`) |
+| Relire une image avec gouttes dans une cible de rendu Three | La réfraction copie l'image en rgba16float : cible `HalfFloatType`, sinon la copie échoue (`copyFramebufferToTexture`, formats différents) |
+| `usedJSHeapSize` au fil de cycles | Croît par le code compilé de V8 et les entrées de minutage des ressources : juger sur les objets JS d'un instantané du tas (CDP), comme `run-cycles.mjs` |
+| Asset retiré d'un composant UE | Depuis 6.3f, `PrepareRender` vide les ISM et `UpdateMaterials` met l'intensité de l'hôte à 0 ; avant, les gouttes restaient affichées |
+| `-Shots -Niagara` | Ouvre une fenêtre : lancer `UnrealEditor.exe` avec les mêmes arguments et `-RenderOffscreen -ForceRes` au lieu de `-windowed`. L'`ensure` Niagara `!bEnsureComplete` (particules relues pendant le tick asynchrone) existait déjà au 3.7 ; il ne fausse pas la comparaison |
 | Mesures GPU partagées avec une autre séance | Un processus lancé **pendant** un passage double le GPU par blocs. Le rapport liste les passages perturbés ; prévenir l'autre séance et relancer |
 
 ## 5. Avancement
@@ -108,7 +115,7 @@ Cocher ici, détailler dans le journal.
 | 6.3c Essai dans Raider | fait (16 décembre) |
 | 6.3d Charge Unreal | fait (16 décembre) |
 | 6.3e Charge Web | fait (16 décembre) |
-| 6.3f Cycles et contrôles fonctionnels | à faire |
+| 6.3f Cycles et contrôles fonctionnels | fait (17 décembre) |
 | 6.3g Décision A | à faire |
 | 6.4a Lumière sur la goutte | à faire |
 | 6.4b Pierre, peau et mouillé à distance | à faire |
@@ -174,6 +181,8 @@ Relevé le 16 décembre 2026, en lecture seule.
 **Mesuré en 6.3d** (banc de charge, scène de démonstration, 2560 × 1440, pas fixe, trois paires full / nodrops / bare) : surcoût du fil de jeu au p95, 0,2 ms pour 1 plante, 0,4 ms pour 10, 2,1 ms pour 50 (échoué, seuil 1 ms) ; 0,7 ms pour 1 personnage, 1,4 ms pour 2 (indéterminé), 3,8 ms pour 10 (échoué, seuil 1,5 ms) ; 1,0 ms pour la scène `mixed` de Raider (réussi). Le shader d'humidité coûte 0,19 à 0,22 ms de GPU sur les paliers propres. Au-delà des chronomètres du composant, la mise à jour des ISM en fin d'image (`SendAllEndOfFrameUpdates`) ajoute environ 0,5 ms au fil de jeu à 50 plantes. Détail et passages perturbés : journal du 16 décembre.
 
 **Mesuré en 6.3e** (banc Web, Chrome sans fenêtre, 2560 × 1440, mêmes scènes et états que 6.3d) : le lecteur Web tient le budget CPU du §11 à 1 plante (0,37 ms) ; il échoue dès 10 plantes (2,2 ms WebGPU) et dès 2 personnages (3,2 ms) ; 1 personnage est indéterminé, autour de 2 ms. Presque tout est de l'évaluation sur le fil principal, sans pause hors champ. GPU des gouttes sur WebGPU : 0,2 ms à 1 plante, 1 ms à 10, 5,5 ms à 50, 0,8 ms pour `mixed`. Humidité : 0,13 à 0,82 ms. La mesure GPU de WebGL2 (ANGLE / D3D11) n'est pas cohérente et ne sert pas de verdict. Détail, corrections du banc et seuils 6.5 dépassés : journal du 16 décembre, lot 6.3e.
+
+**Mesuré en 6.3f** (cycles et contrôles fonctionnels) : dix chargements sans reste dans les deux moteurs, destruction pendant la tâche et `dispose()` pendant `prepareFrost()` sans accès tardif, aucun impact après un saut ni au retour d'occultation dans Unreal. Écarts ouverts : le lecteur Web ne s'arrête pas hors champ et émet tous les impacts d'un grand pas (114 en une image après 4,5 s) ; les gouttes en vol apparaissent sans fondu de rang. Détail : journal du 17 décembre, lot 6.3f.
 
 Les gouttes de moins de 1,5 px s'effacent (`DropMinPixels`). Sous 0,5 px/mm, le composant passe au niveau 2 : plus aucune goutte, humidité uniforme. Il mesure la distance jusqu'à la sphère englobante du support, donc un personnage à 3,5 m se trouve tout près de ce seuil. À la distance normale, le joueur ne verra donc que **le mouillé et les traînées**. Les gouttes comptent en vue première personne, près d'une pierre ou d'une vitre. C'est ce qui fixe l'ordre des lots 6.4.
 

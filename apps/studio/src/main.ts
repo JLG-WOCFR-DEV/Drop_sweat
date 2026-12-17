@@ -188,6 +188,7 @@ function objectGravity(): [number, number, number] {
 const maskKey = () => (state.scene === 'glb' && glb ? `glb:${glb.file}` : state.scene);
 async function rebuildScene() {
   cancelBake(false);
+  player?.dispose();
   player = null; baked = null; bakedSnapshot = null;
   if (host) {
     if (field) { host.remove(field); field.dispose(); }
@@ -655,7 +656,9 @@ function startBake(opts?: { forceError?: string }) {
 function useBaked(bytes: Uint8Array, start: number) {
   baked = bytes;
   const f = decodeDsweat(bytes);
-  // lecteur sur le même hôte, le même champ de gouttes et le même matériau : seule la source change
+  // lecteur sur le même hôte, le même champ de gouttes et le même matériau : seule la source change. L'ancien est
+  // libéré d'abord (son masque d'émission, ses tampons), avant que le nouveau ne pose le sien (lot 6.3f)
+  player?.dispose();
   player = new DropSweatPlayer(parseDropSweat(bytes), host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
   bakeStart = start;
   if (f.wetMap) {

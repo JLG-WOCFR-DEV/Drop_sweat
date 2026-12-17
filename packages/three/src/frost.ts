@@ -43,6 +43,8 @@ export class ProxyVertexGrid {
 }
 
 const frostGeometryOwner = new WeakMap<BufferGeometry, object>();
+/** clone → géométrie d'origine (voir `ensureUniqueFrostGeometry`) */
+const frostCloneOrigin = new WeakMap<BufferGeometry, BufferGeometry>();
 
 /**
  * Si plusieurs instances partagent la même `BufferGeometry` avec des orientations différentes (6.1c), clone
@@ -60,10 +62,29 @@ export function ensureUniqueFrostGeometry(host: Mesh, ownerToken: object): Buffe
     if (g.index) cloned.setIndex(g.index);
     host.geometry = cloned;
     frostGeometryOwner.set(cloned, ownerToken);
+    frostCloneOrigin.set(cloned, g);
     return cloned;
   }
   frostGeometryOwner.set(g, ownerToken);
   return g;
+}
+
+/**
+ * Libération d'un lecteur (lot 6.3f) : il n'est plus propriétaire de la géométrie, qu'un lecteur suivant reprend sans
+ * la cloner. Un clone fait pour lui est retiré du maillage, qui retrouve sa géométrie d'origine ; seul l'attribut
+ * propre au clone (`dsFrost`) est libéré, les tampons partagés restent à l'origine.
+ */
+export function releaseFrostGeometry(host: Mesh, ownerToken: object): void {
+  const g = host.geometry;
+  if (frostGeometryOwner.get(g) !== ownerToken) return;
+  frostGeometryOwner.delete(g);
+  const origin = frostCloneOrigin.get(g);
+  if (!origin) return;
+  frostCloneOrigin.delete(g);
+  host.geometry = origin;
+  for (const name of Object.keys(g.attributes)) if (name !== 'dsFrost') g.deleteAttribute(name);
+  g.setIndex(null);
+  g.dispose();
 }
 
 /**
