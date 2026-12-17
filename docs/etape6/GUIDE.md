@@ -117,10 +117,10 @@ Cocher ici, détailler dans le journal.
 | 6.3e Charge Web | fait (16 décembre) |
 | 6.3f Cycles et contrôles fonctionnels | fait (17 décembre) |
 | 6.3g Décision A | fait (17 décembre) : démonstrateurs validés, copie de Raider à corriger (image) |
-| 6.4a Lumière sur la goutte | à faire |
-| 6.4b Pierre, peau et mouillé à distance | à faire |
-| 6.4c à 6.4f | selon la décision prise après 6.4b |
-| 6.5 | selon les seuils mesurés en 6.3 |
+| 6.4a Lumière sur la goutte | à faire (en premier : corrige Raider sans ajouter d'effet) |
+| 6.4b Pierre, peau et mouillé à distance | à faire (après 6.4a, avant 6.5) |
+| 6.5 Performance (lots ouverts : a, b, c, d, e Web, f) | à faire (après 6.4b, avant tout nouvel effet) |
+| 6.4c à 6.4f Effets optionnels | selon décision après 6.5 |
 | 6.6a à 6.6c | à faire |
 | 6.7 | à faire |
 
@@ -182,7 +182,7 @@ Relevé le 16 décembre 2026, en lecture seule.
 
 **Mesuré en 6.3e** (banc Web, Chrome sans fenêtre, 2560 × 1440, mêmes scènes et états que 6.3d) : le lecteur Web tient le budget CPU du §11 à 1 plante (0,37 ms) ; il échoue dès 10 plantes (2,2 ms WebGPU) et dès 2 personnages (3,2 ms) ; 1 personnage est indéterminé, autour de 2 ms. Presque tout est de l'évaluation sur le fil principal, sans pause hors champ. GPU des gouttes sur WebGPU : 0,2 ms à 1 plante, 1 ms à 10, 5,5 ms à 50, 0,8 ms pour `mixed`. Humidité : 0,13 à 0,82 ms. La mesure GPU de WebGL2 (ANGLE / D3D11) n'est pas cohérente et ne sert pas de verdict. Détail, corrections du banc et seuils 6.5 dépassés : journal du 16 décembre, lot 6.3e.
 
-**Mesuré en 6.3f** (cycles et contrôles fonctionnels) : dix chargements sans reste dans les deux moteurs, destruction pendant la tâche et `dispose()` pendant `prepareFrost()` sans accès tardif, aucun impact après un saut ni au retour d'occultation dans Unreal. Écarts ouverts : le lecteur Web ne s'arrête pas hors champ et émet tous les impacts d'un grand pas (114 en une image après 4,5 s) ; les gouttes en vol apparaissent sans fondu de rang. Détail : journal du 17 décembre, lot 6.3f.
+**Mesuré en 6.3f** (cycles et contrôles fonctionnels) : dix chargements sans reste dans les deux moteurs, destruction pendant la tâche et `dispose()` pendant `prepareFrost()` sans accès tardif, aucun impact après un saut ni au retour d'occultation dans Unreal. Côté Web, `maxImpactStepSeconds` (défaut `0,25 s`) coupe les rafales d'impacts au retour d'une pause ou d'un onglet caché ; la mise en pause hors champ relève de `6.5a`. La règle de rang à la fusion (plus petit rang conservé, qui privilégie les coulures principales à faible intensité) est conservée sans modifier le solveur. Détail : journal du 17 décembre, lot 6.3f.
 
 Les gouttes de moins de 1,5 px s'effacent (`DropMinPixels`). Sous 0,5 px/mm, le composant passe au niveau 2 : plus aucune goutte, humidité uniforme. Il mesure la distance jusqu'à la sphère englobante du support, donc un personnage à 3,5 m se trouve tout près de ce seuil. À la distance normale, le joueur ne verra donc que **le mouillé et les traînées**. Les gouttes comptent en vue première personne, près d'une pierre ou d'une vitre. C'est ce qui fixe l'ordre des lots 6.4.
 

@@ -190,6 +190,8 @@ export interface DropSweatPlayerOptions {
   wet?: ReturnType<typeof applyWetness>;
   /** avertissement de rattachement (écart maillage baké / hôte au-delà de 0,5 mm) */
   onWarning?: (msg: string) => void;
+  /** pas de temps maximal (s) au-delà duquel `update()` avance l'horloge sans émettre de rafale d'impacts (défaut 0,25 s ; Infinity pour tout émettre) */
+  maxImpactStepSeconds?: number;
 }
 
 const _v2 = new Vector2(), _c = new Vector3(), _q = new Quaternion(), _s = new Sphere();
@@ -254,12 +256,14 @@ export class DropSweatPlayer {
    */
   followClip: (() => number) | null = null;
 
-  /** 0..1 : part des gouttes visibles (rang) et force de l'humidité */
+  /** 0..1 : part des gouttes visibles (rang ; les gouttes fusionnées gardent le plus petit rang, les coulures principales restent donc prioritaires) et force de l'humidité */
   intensity = 1;
   /** vitesse de lecture */
   timeScale = 1;
   /** 0..1 : séchage forcé (abri) ; réduit l'humidité et la part des gouttes visibles */
   dryness = 0;
+  /** pas maximal (s) qui émet des impacts ; au-delà (retour d'onglet, pause), l'horloge avance sans rafale */
+  maxImpactStepSeconds: number;
   /**
    * Niveau de détail imposé (0, 1 ou 2), comme `ForcedLod` du composant Unreal ; `undefined` : `lod.force` du
    * constructeur, sinon choisi par la caméra. Au niveau 2, aucune goutte, humidité moyenne du fichier.
@@ -298,6 +302,7 @@ export class DropSweatPlayer {
     this.loopSeconds = this.evaluator.loopTicks / this.evaluator.tickRate;
     this.poseClock = poseClockOf(meta);
     this.renderer = opts.renderer;
+    this.maxImpactStepSeconds = opts.maxImpactStepSeconds ?? 0.25;
     this.wetGain = opts.wetGain ?? 1.5;
     this.lodOpts = lodDefaults(opts.lod);
 
@@ -520,7 +525,7 @@ export class DropSweatPlayer {
       for (const b of this.rootBones) b.updateWorldMatrix(true, true);
       this.skinned.beginFrame();
     }
-    const withImpacts = adv > 0 && adv < L;
+    const withImpacts = adv > 0 && adv <= this.maxImpactStepSeconds && adv < L;
     const n = this.evaluator.evaluate(this.time, intensity * (1 - dry), this.sampler, this.buf, withImpacts ? prev : undefined, withImpacts ? this.impacts : undefined);
     if (this.lod === 1) {
       // fondu par taille à l'écran : rayon × smoothstep(min, 2·min, diamètre en pixels)

@@ -232,13 +232,19 @@ describe('contrôles fonctionnels (lot 6.3f)', () => {
     expect(ref.stats.instances).toBe(p.stats.instances);
     const n = p.stats.instances * 4;
     expect(Array.from(p.field.posRadius.subarray(0, n))).toEqual(Array.from(ref.field.posRadius.subarray(0, n)));
-    // une application qui cesse d'appeler update() puis passe tout le temps écoulé d'un coup (ici 4,5 s, moins d'un tour
-    // de 5 s) reçoit les impacts de tout l'intervalle dans la même image
+    // une application qui cesse d'appeler update() puis passe tout le temps écoulé d'un coup (ici 4,5 s, au-delà de
+    // maxImpactStepSeconds = 0,25 s) avance l'horloge sans émettre de rafale d'impacts ; Infinity restaure la collecte complète
     const q = new DropSweatPlayer(asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { wetness: false, lod: { force: 0 } });
     q.update(1 / 60);
     q.update(4.5);
-    if (LOG) console.log(`impacts par image : max ${maxSteady} en régime, ${maxAway} caméra détournée, ${back} au retour ; update(4,5 s) : ${q.impacts.length}`);
+    const burstDefault = q.impacts.length;
+    const qAll = new DropSweatPlayer(asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { wetness: false, lod: { force: 0 }, maxImpactStepSeconds: Infinity });
+    qAll.update(1 / 60);
+    qAll.update(4.5);
+    if (LOG) console.log(`impacts par image : max ${maxSteady} en régime, ${maxAway} caméra détournée, ${back} au retour ; update(4,5 s) : ${burstDefault} (défaut) / ${qAll.impacts.length} (Infinity)`);
     expect(maxAway).toBeLessThanOrEqual(Math.max(maxSteady, 2) * 2);
     expect(back).toBeLessThanOrEqual(Math.max(maxSteady, 2) * 2);
+    expect(burstDefault).toBe(0);
+    expect(qAll.impacts.length).toBeGreaterThan(0);
   });
 });
