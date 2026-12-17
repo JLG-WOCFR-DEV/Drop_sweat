@@ -18,7 +18,7 @@ Ce dossier découpe les jalons 6.3 à 6.7 en lots courts. Le contrat reste le [�
 4. Coder le minimum. Une correction, un changement d'aspect et une optimisation ne vont jamais dans le même commit.
 5. Passer les contrôles du lot, puis les contrôles communs (§2).
 6. Regarder les captures. Un test vert ne prouve pas qu'une goutte ressemble à une goutte.
-7. Écrire l'entrée du journal (modèle au §6), cocher le tableau d'avancement, faire un commit sur `master`, puis s'arrêter ou passer au lot suivant si l'utilisateur l'a demandé.
+7. Écrire l'entrée du journal (modèle au §6), cocher le tableau d'avancement, faire un commit sur `main`, puis s'arrêter ou passer au lot suivant si l'utilisateur l'a demandé.
 
 Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a été essayé, laisser le témoin en place, passer au repli de la fiche.
 
@@ -101,7 +101,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Relire une image avec gouttes dans une cible de rendu Three | La réfraction copie l'image en rgba16float : cible `HalfFloatType`, sinon la copie échoue (`copyFramebufferToTexture`, formats différents) |
 | `usedJSHeapSize` au fil de cycles | Croît par le code compilé de V8 et les entrées de minutage des ressources : juger sur les objets JS d'un instantané du tas (CDP), comme `run-cycles.mjs` |
 | Asset retiré d'un composant UE | Depuis 6.3f, `PrepareRender` vide les ISM et `UpdateMaterials` met l'intensité de l'hôte à 0 ; avant, les gouttes restaient affichées |
-| `-Shots -Niagara` | Ouvre une fenêtre : lancer `UnrealEditor.exe` avec les mêmes arguments et `-RenderOffscreen -ForceRes` au lieu de `-windowed`. L'`ensure` Niagara `!bEnsureComplete` (particules relues pendant le tick asynchrone) existait déjà au 3.7 ; il ne fausse pas la comparaison |
+| `-Shots -Niagara`, `-Witness` | Ouvrent une fenêtre : lancer `UnrealEditor.exe` (ou l'exécutable empaqueté) avec les mêmes arguments et `-RenderOffscreen -ForceRes` au lieu de `-windowed`. L'`ensure` Niagara `!bEnsureComplete` (particules relues pendant le tick asynchrone) existait déjà au 3.7 ; il ne fausse pas la comparaison |
 | Mesures GPU partagées avec une autre séance | Un processus lancé **pendant** un passage double le GPU par blocs. Le rapport liste les passages perturbés ; prévenir l'autre séance et relancer |
 
 ## 5. Avancement
@@ -116,7 +116,7 @@ Cocher ici, détailler dans le journal.
 | 6.3d Charge Unreal | fait (16 décembre) |
 | 6.3e Charge Web | fait (16 décembre) |
 | 6.3f Cycles et contrôles fonctionnels | fait (17 décembre) |
-| 6.3g Décision A | à faire |
+| 6.3g Décision A | fait (17 décembre) : démonstrateurs validés, copie de Raider à corriger (image) |
 | 6.4a Lumière sur la goutte | à faire |
 | 6.4b Pierre, peau et mouillé à distance | à faire |
 | 6.4c à 6.4f | selon la décision prise après 6.4b |

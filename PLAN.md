@@ -799,7 +799,7 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 | 6.0 Distribution | Une scène jouable dans un consommateur Web isolé et un exécutable Unreal | terminé, `0f7c3aa` | — |
 | 6.1 Studio et gel | Le fichier téléchargé correspond aux réglages. Le gel suit la surface. | terminé, `f247484` | — |
 | 6.2 Eau et impacts | Débit, dispersion et bilan de volume contrôlés | terminé, `f71168b` | — |
-| 6.3 Validation en jeu | Liaison d'un modèle quelconque, essai dans Raider, charge mesurée, décision A | **à faire en premier** | [6.3](docs/etape6/6.3-livraison-A.md) |
+| 6.3 Validation en jeu | Liaison d'un modèle quelconque, essai dans Raider, charge mesurée, décision A | terminé le 17 décembre ; démonstrateurs validés, copie de Raider à corriger (image) | [6.3](docs/etape6/6.3-livraison-A.md) |
 | 6.4 Image | Lumière et mouillé corrigés, puis un ou deux effets choisis | après 6.3c | [6.4](docs/etape6/6.4-image.md) |
 | 6.5 Performance | Réduire le coût dominant sans régression visuelle | seulement si un seuil de 6.3 est dépassé ; passe alors avant 6.4 | [6.5](docs/etape6/6.5-performance.md) |
 | 6.6 Studio | Projet enregistré, annulation, comparaison | après 6.3b, indépendant de 6.4 et 6.5 | [6.6](docs/etape6/6.6-studio.md) |

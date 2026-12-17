@@ -3216,3 +3216,67 @@ Reste ouvert :
 - Écart d'une image entre `seek` Web et `Seek` Unreal.
 - `dsFrost` laissé sur une géométrie non clonée après `dispose()`.
 - Croissance de la mémoire physique Unreal aux trois premiers cycles, non expliquée.
+
+## 2026-12-17 — Lot 6.3g : décision de livraison A
+
+Demande : fiche 6.3g, un verdict par cible sans nouveau code. Rejouer la distribution Web isolée et le paquet Unreal (Development et Shipping) sur la version finale (`32ce0f3`), remplir le tableau de décision, conclure sur 6.4 et 6.5.
+
+Fait :
+
+- `node tools/dist-check/run-web.mjs` : paquet reconstruit, consommateur isolé construit et servi sous `/sub/drop-sweat/`, Chrome sans fenêtre, WebGPU puis WebGL2 forcé.
+- `unreal/build.ps1 -Package -Config Development`, puis `-Config Shipping` : cuisson complète (`FULL COOK`, 594 paquets, 0 erreur, 0 avertissement), 159 s et 73 s.
+- Témoin autonome, quatre configurations : Development ISM, Shipping ISM, Shipping Niagara `drops`, Shipping Niagara `splash`. **Écart à la fiche** : `build.ps1 -Witness` ouvre une fenêtre (`-windowed`). Les témoins ont été lancés avec les mêmes arguments, mais `-RenderOffscreen -ForceRes` (script jetable, non versionné). 33 à 38 s chacun, code de sortie 0.
+- `pnpm validate:physics` rejoué pour la colonne « Calculs ».
+- Captures regardées : `tools/dist-check/out/web/webgpu/*.png`, `webgl2/*.png`, `tools/dist-check/out/ue/*/*.png`.
+
+Mesures de ce lot :
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Web WebGPU, scène témoin (9 phases) | réussi | 0 erreur de console, de page ou de réseau ; plante 520 à 581, rebord 806 à 861, personnage 2 907 à 3 032 gouttes ; `firstFrostMs` 4 ms, `prepareFrost` 543 ms |
+| Web WebGL2 forcé | réussi | mêmes nombres de gouttes qu'en WebGPU à chaque phase ; 0 erreur ; `firstFrostMs` 10,5 ms, `prepareFrost` 326 ms |
+| Paquet Development, témoin ISM | réussi | 3 supports, assets et matériaux chargés depuis le paquet ; `firstFrostMs` 0,93 ms ; retard au squelette 0,557 cm au plus (6 091 vérifications, 0 invalide) ; pause hors champ observée sur les 3 supports ; `midIntensity` et `midFrost` suivent le composant ; 0 `ensure` dans `DropSweatHost.log` |
+| Paquet Shipping, témoin ISM | réussi | `firstFrostMs` 0,88 ms ; retard 0,568 cm (9 067 vérifications, 0 invalide) ; pause hors champ sur les 3 supports. Shipping n'écrit pas de journal |
+| Shipping, Niagara `drops` | réussi | 9 158 images, jusqu'à 870 gouttes, 0 nombre différent (1 au jalon 6.0), 0 étiquette fausse, écart de position 0,0000 cm ; poussée 0,47 ms au plus |
+| Shipping, Niagara `splash` | réussi | 8 465 images, 12 impacts, 72 gouttelettes (6 par impact), 0 écart ; poussée 0,24 ms au plus |
+| `pnpm validate:physics` | réussi | 41/41, parité TS/WASM exacte |
+
+Décision A (règle du PLAN §14.5 : refus si un asset se perd, si une configuration exportée est fausse, si la compatibilité casse ou si un calcul échoue ; si seule la charge dépasse, publier le dernier palier tenu) :
+
+| Cible | Distribution | Calculs | Liaison | Charge tenue | Image | Verdict |
+|---|---|---|---|---|---|---|
+| Web, WebGPU | réussi : paquet isolé, sous-chemin, 0 erreur (17 décembre) | réussi : 41/41, parité exacte, 115 tests, cycles 6.3f | réussi : parcours 19/19, écart 0 mm (6.3b) | 1 plante (0,37 ms) ; 1 personnage indéterminé (≈ 2 ms) ; échoue dès 10 plantes, 2 personnages et `mixed` (6.3e) | captures justes ; défauts communs de 6.3c (lumière) | **validé sur démonstrateur**, palier publié : 1 plante ou 1 personnage |
+| Web, WebGL2 | réussi, mêmes nombres de gouttes que WebGPU | idem | réussi (6.3b) | CPU : 1 plante (0,23 ms) ; 1 personnage indéterminé ; GPU non mesurable sous ANGLE (6.3e) | captures justes | **validé sur démonstrateur**, même palier ; coût GPU inconnu |
+| Unreal 5.9, démonstrateur | réussi : Development et Shipping, cuisson sans erreur, 4 témoins | réussi : 26 tests, parité de l'évaluateur, cycles 6.3f | réussi : 3 cas à 0,0000 mm, 3 erreurs refusées (6.3b) | 10 plantes (0,41 ms), 1 personnage (0,72 ms), `mixed` (1,0 ms) ; échoue à 50 plantes et 10 personnages ; 2 personnages indéterminé (6.3d) | captures justes | **validé sur démonstrateur** |
+| Unreal 5.9, copie de Raider | plugin installé, image du lieu inchangée (6.3c) ; plugin antérieur aux corrections de 6.3f, non réinstallé | liaisons à 0,0003 mm au plus ; contrôles de calcul non rejoués dans la copie | réussi : vitre, appui, visage MetaHuman d'origine | en jeu : +0,45 ms de GPU et +0,94 ms de fil de jeu devant la façade, +1,0 ms sur le visage ; `mixed` réussi (6.3d) | **échoué** : gouttes sans reflet (vitre presque invisible), rien sur le personnage à 3,5 m, ni mouillé ni traînée sans porteur visible | **à corriger** (image ; raccord limité à la copie) |
+| Raider V15, Unreal 5.8 | — | — | — | — | — | non testé (Q2, valeur par défaut) |
+
+Pourquoi « à corriger » pour la copie de Raider, alors qu'aucune cause de refus du §14.5 n'est atteinte : techniquement, tout passe. Mais à la caméra du jeu, l'effet ne se voit presque pas, et le film d'eau comme le raccord (`ShelterProbeOffset`, porteur retourné) n'existent que dans la copie. Le valider sur cible reviendrait à livrer un effet invisible. Le démonstrateur, lui, ne valide pas Raider (§14.5).
+
+Constaté :
+
+- **Traînées en escalier.** Sur le mur du rebord (Unreal, `04_close_ledge`) et sur le personnage (Web, `05_close_character`), les traînées de la carte d'humidité montrent des marches de quelques pixels en gros plan : résolution de la carte. À regarder avec 6.4b, qui touche le mouillé.
+- **Sol granuleux** dans les captures Unreal hors écran. C'est le sol de la scène, pas un support ; non comparé à une capture avec fenêtre.
+- **Ordre 6.4 / 6.5.** Le tableau du PLAN §14 dit de 6.5 : « seulement si un seuil de 6.3 est dépassé ; passe alors avant 6.4 ». Le §14.5 dit « le traiter en 6.5 avant d'ajouter un effet », et le GUIDE §5 met 6.4a en premier. Des seuils sont dépassés (ci-dessous) : selon le plan, qui prime sur les fiches, 6.5 passerait avant 6.4. Comme 6.4a et 6.4b corrigent plutôt qu'ils n'ajoutent un effet, la question est posée à l'utilisateur. L'ordre du GUIDE n'est pas changé.
+- **UE-D6** (éditeur dépendant de Niagara) : état actuel conservé, comme le prévoit la fiche ; Raider utilise Niagara, et le module de jeu reste indépendant (contrôle d'isolation de `build.ps1` réussi à chaque compilation).
+
+Conclusion :
+
+1. **Défauts visuels retenus pour 6.4** : les gouttes n'accrochent pas la lumière (6.4a) ; sans porteur visible, et sur le personnage à 3,5 m, il n'y a ni mouillé ni traînée (6.4b).
+2. **Lots de 6.5 dont le seuil est dépassé** : 6.5a (Web hors champ, environ 30 % de l'évaluation à 50 plantes, estimé), 6.5b (envoi Web 109 Mo/s), 6.5c (supports jamais dessinés évalués, 6.3c et 6.3d), 6.5d (10 personnages, 3,6 ms au p95), 6.5e côté Web (humidité 0,45 à 0,82 ms), 6.5f (Unreal 0,53 ms à 10 personnages ; Web dès 10 plantes).
+3. **Lots de 6.5 fermés sans travail** : 6.5e côté Unreal, non nécessaire, mesuré à 0,19–0,22 ms (6.3d) ; 6.5g pour la mémoire, non nécessaire, mesuré à 85 Mo pour `mixed` sur le Web (mémoire Unreal non mesurée). Le point « fichiers trop gros » de 6.5g reste à son étape 1, une mesure de la taille compressée, sans code.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `node tools/dist-check/run-web.mjs` | réussi | `tools/dist-check/out/web/report.json` |
+| `unreal/build.ps1 -Package` Development et Shipping | réussi | `unreal/Packaged/*/package-manifest.json` |
+| Témoins autonomes (4 configurations, hors écran) | réussi | `tools/dist-check/out/ue/*/witness-report.json` |
+| `pnpm validate:physics` | réussi | 41/41 |
+| `pnpm typecheck`, `pnpm test`, `build.ps1 -Build -Test` | non relancé | aucun code modifié depuis `32ce0f3`, où ils passaient (115/115, 26/26) |
+| Copie de Raider avec le plugin de 6.3f | non testé | la fiche ne le demande pas ; à refaire avec 6.4b, qui touche le raccord |
+| Charge `plant 50`, `character 1` et `2` sur poste calme (reste de 6.3d) | non mesuré | toujours ouvert |
+
+Reste ouvert :
+
+- Ordre de la suite : 6.4a et 6.4b, ou 6.5 d'abord (voir plus haut).
+- Questions de 6.3f, toujours en attente : impacts d'un grand pas sur le Web, et rang à la fusion.
