@@ -22,6 +22,14 @@ export interface DropMaterialOptions {
   tintStrength?: number;
   /** force de la fausse caustique (croissant lumineux à l'opposé de la lumière principale) */
   caustic?: number;
+  /** présence de lumière directe non masquée (0..1, défaut 1 ; lot 6.4a) */
+  directLight?: number;
+  /** gain de la caustique liée au fond, calé sur la luminance du témoin sous l'éclairage de référence (lot 6.4a) */
+  causticGain?: number;
+  /** modulation directionnelle et angulaire du bord sombre (0 = anneau uniforme témoin, 1 = formule complète ; lot 6.4a) */
+  rimSide?: number;
+  /** facteur du bord sombre vu de face (N·V = 1 ; 1 = pas d'atténuation de face ; lot 6.4a) */
+  rimView?: number;
   /** longueur capillaire, m (2,7 mm pour l'eau) : au-delà, les gouttes s'aplatissent et s'affaissent (PLAN §13.1) */
   capillaryLength?: number;
   /** force de l'affaissement sur pente (1 = eau, 0 = aucun) */
@@ -43,9 +51,15 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
   const vRim = varyingProperty('float', 'vDropRim');
   const vScale = varyingProperty('float', 'vDropScale');
   const vCaustic = varyingProperty('float', 'vDropCaustic');
+  /** (côté lumière −1..+1, N_support·V 0..1) pour la modulation du bord (lot 6.4a) */
+  const vLight = varyingProperty('vec2', 'vDropLight');
   /** direction vers la lumière principale, dans l'espace local du champ de gouttes (à mettre à jour par l'hôte) */
   const uLightDir = uniform(new Vector3(0.4, 0.8, 0.5));
   const uCaustic = uniform(opts.caustic ?? 0.8);
+  const uDirect = uniform(opts.directLight ?? 1.0);
+  const uCausticGain = uniform(opts.causticGain ?? 2.5);
+  const uRimSide = uniform(opts.rimSide ?? 1.0);
+  const uRimView = uniform(opts.rimView ?? 0.7);
 
   const mat = new MeshPhysicalNodeMaterial();
   mat.roughness = 0.03;
@@ -168,15 +182,21 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     vFrozen.assign(select(isFalling, float(0), clamp(misc.y.negate(), 0, 2)));
     const centerView = modelViewMatrix.mul(vec4(pr.xyz, 1));
     vScale.assign(a.div(centerView.z.negate().max(1e-4)));
-    // fausse caustique : la goutte concentre la lumière sur le support du côté opposé à la lumière ;
-    // on l'approche par un croissant près du bord, du côté opposé à la projection de L dans le plan
+    // fausse caustique et orientation du bord (lot 6.4a) :
+    //   côté      = clamp(dot(side, Lt) / ltLen, −1, 1) × smoothstep(0.02, 0.3, ltLen)  (−1 opposé, +1 côté lumière)
+    //   caustique = fond × uCaustic × uCausticGain × vCaustic × smoothstep(0.45, 0.9, vRim) × uDirect × (1 − gel)
     const L = normalize(uLightDir);
     const Ln = dot(L, N);
     const Lt = L.sub(N.mul(Ln));
     const ltLen = Lt.length().max(1e-6);
+    const ltMask = smoothstep(0.02, 0.3, ltLen);
     const side = T.mul(ca).add(B.mul(sa));
-    const away = clamp(dot(side, Lt).div(ltLen).negate(), 0, 1);
-    vCaustic.assign(select(isFalling, float(0), away.mul(away).mul(clamp(Ln, 0, 1)).mul(smoothstep(0.02, 0.3, ltLen))));
+    const sideProj = clamp(dot(side, Lt).div(ltLen), -1, 1);
+    const away = clamp(sideProj.negate(), 0, 1);
+    vCaustic.assign(select(isFalling, float(0), away.mul(away).mul(clamp(Ln, 0, 1)).mul(ltMask)));
+    const nView = normalize(modelViewMatrix.mul(vec4(N, 0)).xyz);
+    const vView = normalize(centerView.xyz.negate());
+    vLight.assign(vec2(select(isFalling, float(0), sideProj.mul(ltMask)), select(isFalling, float(0), saturate(dot(nView, vView)))));
     normalLocal.assign(normalize(T.mul(nX).add(B.mul(nY)).add(N.mul(nZ))));
     return pr.xyz.add(T.mul(X)).add(B.mul(Y)).add(N.mul(Z));
   })();
@@ -186,6 +206,8 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     mat.thicknessNode = vHeight.mul(1.5);
     mat.attenuationColor = new Color(opts.tint ?? 0xffffff);
     mat.attenuationDistance = opts.tintStrength ? 0.004 / opts.tintStrength : 1e9;
+    // la variante transmission ne lit pas de `bg` : elle conserve la caustique d'origine, coupée sans lumière directe
+    mat.emissiveNode = vec3(1, 0.98, 0.94).mul(uCaustic).mul(vCaustic).mul(smoothstep(0.45, 0.9, vRim)).mul(uDirect).mul(float(1).sub(min(vFrozen, 1)));
   } else {
     // fond réfracté : décalage d'écran proportionnel à la normale vue, plus un Fresnel
     // loupe : on lit le fond plus près du centre de la goutte (grossissement),
@@ -194,7 +216,16 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const P00 = cameraProjectionMatrix.element(0).x, P11 = cameraProjectionMatrix.element(1).y;
     const offset = vec2(nv.x.mul(P00), nv.y.mul(P11).negate()).mul(vScale).mul(0.5).mul(uRefract);
     const bg = viewportSharedTexture(screenUV.sub(offset)).rgb;
-    const rimDark = mix(float(1), float(1).sub(uRimDark), smoothstep(0.55, 1.0, vRim));
+    // 6.4a — Référence commune (portée à l'identique en HLSL dans DropSweatContentBuilder.cpp / DropSweatMaterialCode.h) :
+    //   sideEff   = uRimSide × uDirect
+    //   bordS     = uRimDark × mix(1, mix(0.35, 1, 0.5 + 0.5 × côté), sideEff)
+    //   vueF      = mix(1, mix(1, uRimView, saturate(N·V)), uRimSide)
+    //   bord      = 1 − bordS × smoothstep(0.55, 1, vRim) × vueF
+    //   caustique = bg × uCaustic × uCausticGain × vCaustic × smoothstep(0.45, 0.9, vRim) × uDirect × (1 − gel)
+    const sideEff = uRimSide.mul(uDirect);
+    const bordS = uRimDark.mul(mix(float(1), mix(float(0.35), float(1), vLight.x.mul(0.5).add(0.5)), sideEff));
+    const vueF = mix(float(1), mix(float(1), uRimView, vLight.y), uRimSide);
+    const rimDark = float(1).sub(bordS.mul(smoothstep(0.55, 1.0, vRim)).mul(vueF));
     const tinted = mix(bg, bg.mul(uTint), uTintStrength).mul(rimDark);
     // glace : légèrement laiteuse en gelant, voile de givre ensuite ; la perle reste vitreuse (le support transparaît)
     const fr = min(vFrozen, 1), rime = saturate(vFrozen.sub(1));
@@ -206,11 +237,10 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     mat.backdropNode = iced;
     mat.backdropAlphaNode = float(1);
     mat.transparent = true;
+    mat.emissiveNode = bg.mul(uCaustic).mul(uCausticGain).mul(vCaustic).mul(smoothstep(0.45, 0.9, vRim)).mul(uDirect).mul(float(1).sub(fr));
     void pow;
   }
-  // commun aux deux variantes
-  mat.emissiveNode = vec3(1, 0.98, 0.94).mul(uCaustic).mul(vCaustic).mul(smoothstep(0.45, 0.9, vRim)).mul(float(1).sub(min(vFrozen, 1)));
   mat.roughnessNode = mix(mix(float(0.03), float(0.18), min(vFrozen, 1)), float(0.3), saturate(vFrozen.sub(1)));
   void vec2; void max; void positionLocal;
-  return Object.assign(mat, { dropUniforms: { contactAngle: uContact, tint: uTint, tintStrength: uTintStrength, refract: uRefract, rimDark: uRimDark, lightDir: uLightDir, caustic: uCaustic, gravity: uGravity, capillaryLength: uCapillary, sag: uSag } });
+  return Object.assign(mat, { dropUniforms: { contactAngle: uContact, tint: uTint, tintStrength: uTintStrength, refract: uRefract, rimDark: uRimDark, lightDir: uLightDir, caustic: uCaustic, directLight: uDirect, causticGain: uCausticGain, rimSide: uRimSide, rimView: uRimView, gravity: uGravity, capillaryLength: uCapillary, sag: uSag } });
 }

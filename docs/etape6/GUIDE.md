@@ -26,11 +26,11 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f) |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a) |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -103,6 +103,8 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Asset retiré d'un composant UE | Depuis 6.3f, `PrepareRender` vide les ISM et `UpdateMaterials` met l'intensité de l'hôte à 0 ; avant, les gouttes restaient affichées |
 | `-Shots -Niagara`, `-Witness` | Ouvrent une fenêtre : lancer `UnrealEditor.exe` (ou l'exécutable empaqueté) avec les mêmes arguments et `-RenderOffscreen -ForceRes` au lieu de `-windowed`. L'`ensure` Niagara `!bEnsureComplete` (particules relues pendant le tick asynchrone) existait déjà au 3.7 ; il ne fausse pas la comparaison |
 | Mesures GPU partagées avec une autre séance | Un processus lancé **pendant** un passage double le GPU par blocs. Le rapport liste les passages perturbés ; prévenir l'autre séance et relancer |
+| `UMaterialExpressionComponentMask` créé en C++ | En UE 5.9, `R` et `G` valent `1` par défaut : toujours mettre explicitement les 4 drapeaux `R, G, B, A` (sinon `Frozen->G = true` laisse `R = true` et lit `Rim` sur `.x`) |
+| `SpawnActor<ADirectionalLight>(Zero, Rot)` | Le CDO de `ADirectionalLight` porte `-46°` de tangage, composé par `SpawnActor` : appeler `SetActorRotation` après `SetMobility(Movable)` |
 
 ## 5. Avancement
 
@@ -117,7 +119,7 @@ Cocher ici, détailler dans le journal.
 | 6.3e Charge Web | fait (16 décembre) |
 | 6.3f Cycles et contrôles fonctionnels | fait (17 décembre) |
 | 6.3g Décision A | fait (17 décembre) : démonstrateurs validés, copie de Raider à corriger (image) |
-| 6.4a Lumière sur la goutte | à faire (en premier : corrige Raider sans ajouter d'effet) |
+| 6.4a Lumière sur la goutte | fait (21 décembre) : caustique liée au fond, `directLight` / `bAutoDirectLight`, bord directionnel + vue, correctif `ComponentMask` |
 | 6.4b Pierre, peau et mouillé à distance | à faire (après 6.4a, avant 6.5) |
 | 6.5 Performance (lots ouverts : a, b, c, d, e Web, f) | à faire (après 6.4b, avant tout nouvel effet) |
 | 6.4c à 6.4f Effets optionnels | selon décision après 6.5 |

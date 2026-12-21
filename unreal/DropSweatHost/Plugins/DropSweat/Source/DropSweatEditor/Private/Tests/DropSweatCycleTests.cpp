@@ -9,8 +9,10 @@
 #include "DropSweatEvaluator.h"
 #include "DropSweatFile.h"
 #include "DropSweatLog.h"
+#include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -324,6 +326,55 @@ bool FDropSweatCyclesSwapTest::RunTest(const FString& Parameters)
 	Check(TEXT("corniche remise"));
 	UE_LOG(LogDropSweat, Display, TEXT("Cycles.AssetSwap : corniche %d gouttes (contact %.1f°), sueur %d gouttes (contact %.1f°, calotte dessinée à %.1f°)"),
 		NLedge, LedgeContact, NChar, CharContact, LedgeContact);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatDirectLightTest, "DropSweat.Lighting.DirectLight", TestFlags)
+bool FDropSweatDirectLightTest::RunTest(const FString& Parameters)
+{
+	FLedgeScene S;
+	if (!S.Init(*this)) return false;
+	// 1. sans lumière directionnelle active : bAutoDirectLight donne 0
+	S.Drops->bAutoDirectLight = true;
+	S.Drops->Refresh();
+	TestEqual(TEXT("sans soleil : lumière directe effective = 0"), S.Drops->GetEffectiveDirectLight(), 0.f);
+	// 2. avec soleil actif : LightDirection déduite (-forward) et lumière directe = 1 (avec lissage sur 0,3 s)
+	const FVector ExpectedDir = FVector(0.4, 0.5, 0.8).GetSafeNormal();
+	ADirectionalLight* Sun = S.World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator::ZeroRotator);
+	Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+	Sun->SetActorRotation((-ExpectedDir).Rotation()); // ADirectionalLight a -46° par défaut dans son CDO
+	Sun->GetLightComponent()->SetIntensity(2.2f);
+	// avancer de 1 s (4 traces + lissage exponentiel 0,3 s)
+	for (int32 I = 0; I < 60; ++I) S.Tick(1 / 60.f);
+	TestTrue(TEXT("soleil actif : lumière directe > 0,9"), S.Drops->GetEffectiveDirectLight() > 0.9f);
+	TestTrue(TEXT("soleil actif : LightDirection alignée"), FVector::DotProduct(S.Drops->LightDirection.GetSafeNormal(), ExpectedDir) > 0.999);
+	// 3. soleil éteint : décroissance lissée vers 0
+	Sun->GetLightComponent()->SetIntensity(0.f);
+	S.Tick(0.26f); // déclenche la trace suivante et amorce le lissage
+	const float Mid = S.Drops->GetEffectiveDirectLight();
+	TestTrue(TEXT("lissage 0,3 s : valeur intermédiaire après 0,26 s"), Mid > 0.1f && Mid < 0.9f);
+	for (int32 I = 0; I < 120; ++I) S.Tick(1 / 60.f);
+	TestTrue(TEXT("soleil éteint : lumière directe < 0,05 après 2 s"), S.Drops->GetEffectiveDirectLight() < 0.05f);
+	// 4. pilotage manuel (ex. Raider) : bAutoDirectLight = false respecte DirectLight et pousse DropSweat_DirectLight
+	S.Drops->bAutoDirectLight = false;
+	S.Drops->DirectLight = 0.42f;
+	S.Drops->Refresh();
+	TestEqual(TEXT("mode manuel : GetEffectiveDirectLight = DirectLight"), S.Drops->GetEffectiveDirectLight(), 0.42f);
+	TArray<UActorComponent*> Isms;
+	S.Actor->GetComponents(UInstancedStaticMeshComponent::StaticClass(), Isms);
+	float MatDirect = -1.f;
+	for (UActorComponent* C : Isms)
+	{
+		if (auto* Ism = Cast<UInstancedStaticMeshComponent>(C))
+		{
+			if (auto* MidMat = Cast<UMaterialInstanceDynamic>(Ism->GetMaterial(0)))
+			{
+				MidMat->GetScalarParameterValue(FName(TEXT("DropSweat_DirectLight")), MatDirect);
+				break;
+			}
+		}
+	}
+	TestEqual(TEXT("paramètre matériau DropSweat_DirectLight"), MatDirect, 0.42f);
 	return true;
 }
 

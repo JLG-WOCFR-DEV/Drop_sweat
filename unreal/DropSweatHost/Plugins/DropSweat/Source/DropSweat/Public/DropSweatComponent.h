@@ -149,9 +149,37 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
 	TObjectPtr<UMaterialInterface> DropMaterial;
 
-	/** direction vers la lumière principale (repère monde), pour la fausse caustique du matériau des gouttes */
+	/** direction vers la lumière principale (repère monde), pour la fausse caustique et le bord (déduite du soleil si bAutoDirectLight) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
 	FVector LightDirection = FVector(0.4, 0.5, 0.8);
+
+	/** présence de lumière directe non masquée (0..1 ; utilisée telle quelle si bAutoDirectLight est faux ; lot 6.4a) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0", ClampMax = "1"))
+	float DirectLight = 1.f;
+
+	/**
+	 * Détection automatique de la lumière directe (lot 6.4a) : cherche la première lumière directionnelle active du
+	 * monde, en déduit LightDirection, tire un rayon du centre du support vers elle au plus 4 fois/s (support ignoré)
+	 * et lisse le résultat sur 0,3 s. Désactiver pour piloter DirectLight et LightDirection depuis le jeu (ex. Raider).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
+	bool bAutoDirectLight = true;
+
+	/** gain de la caustique liée au fond (calé sur la luminance du témoin sous l'éclairage de référence ; lot 6.4a) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0"))
+	float CausticGain = 2.5f;
+
+	/** modulation directionnelle et angulaire du bord sombre (0 = anneau uniforme témoin, 1 = formule complète ; lot 6.4a) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0", ClampMax = "1"))
+	float RimSide = 1.f;
+
+	/** facteur du bord sombre vu de face (N·V = 1 ; lot 6.4a) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0", ClampMax = "1"))
+	float RimView = 0.7f;
+
+	/** valeur effective (lissée en mode automatique) de lumière directe envoyée au matériau des gouttes (lot 6.4a) */
+	UFUNCTION(BlueprintPure, Category = "DropSweat|Rendu")
+	float GetEffectiveDirectLight() const { return bAutoDirectLight ? SmoothedDirectLight : FMath::Clamp(DirectLight, 0.f, 1.f); }
 
 	/**
 	 * Givre (PLAN §13.4), piloté par le jeu : un front de gel part des bords et des arêtes vives puis des faces
@@ -423,7 +451,7 @@ private:
 	/** dernières valeurs écrites dans chaque instance de matériau pilotée (paramètres réécrits seulement s'ils changent) */
 	struct FMaterialCache
 	{
-		static constexpr int32 MaxScalars = 20;
+		static constexpr int32 MaxScalars = 24;
 		TWeakObjectPtr<UMaterialInstanceDynamic> Mid;
 		float Scalars[MaxScalars] = {};
 		uint32 ScalarValidMask = 0;
@@ -439,6 +467,11 @@ private:
 	TArray<FMaterialCache> MaterialCaches;
 	FMaterialCache& CacheFor(UMaterialInstanceDynamic* Mid);
 	void UpdateMaterials();
+	void UpdateAutoDirectLight(float DeltaSeconds);
+	float SmoothedDirectLight = 1.f;
+	float AutoDirectTarget = 1.f;
+	float AutoDirectCooldown = 0.f;
+	bool bAutoDirectInitialized = false;
 
 	/** emplacement d'instance de chaque goutte de l'image précédente (vecteurs de mouvement corrects) */
 	struct FSlots

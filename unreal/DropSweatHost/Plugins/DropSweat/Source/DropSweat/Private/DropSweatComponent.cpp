@@ -7,6 +7,7 @@
 #include "Misc/ScopeExit.h"
 #include <limits>
 #include "Camera/PlayerCameraManager.h"
+#include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/MeshComponent.h"
 #include "Animation/AnimSingleNodeInstance.h"
@@ -16,9 +17,11 @@
 #include "DropSweatBinding.h"
 #include "DropSweatLog.h"
 #include "DropSweatMeshes.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/SkinnedAsset.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
@@ -144,6 +147,7 @@ void UDropSweatComponent::Refresh()
 	SettleAsync();
 	Evaluate(0.f, false);
 	UpdateInstances();
+	UpdateAutoDirectLight(0.f);
 	UpdateMaterials();
 }
 
@@ -154,6 +158,7 @@ void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	AsyncState = EAsyncState::Idle;
 	if (State == EAsyncState::Launched)
 	{
+		UpdateAutoDirectLight(DeltaTime);
 		FinishAsync();
 		return;
 	}
@@ -166,6 +171,7 @@ void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	FrostDeltaSeconds = DeltaTime;
 	Evaluate(Dt, true);
 	UpdateInstances();
+	UpdateAutoDirectLight(DeltaTime);
 	UpdateMaterials();
 	StatAsyncMs = 0;
 }
@@ -487,6 +493,61 @@ UDropSweatComponent::FMaterialCache& UDropSweatComponent::CacheFor(UMaterialInst
 	return C;
 }
 
+void UDropSweatComponent::UpdateAutoDirectLight(float DeltaSeconds)
+{
+	if (!bAutoDirectLight)
+	{
+		bAutoDirectInitialized = false;
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World) return;
+	AutoDirectCooldown -= FMath::Max(0.f, DeltaSeconds);
+	// au plus 4 traces par seconde (0,25 s) ; immédiat à la première évaluation ou lors d'un Refresh (DeltaSeconds == 0)
+	if (!bAutoDirectInitialized || AutoDirectCooldown <= 0.f || DeltaSeconds == 0.f)
+	{
+		AutoDirectCooldown = 0.25f;
+		const UDirectionalLightComponent* ActiveSun = nullptr;
+		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+		{
+			const UDirectionalLightComponent* Comp = Cast<UDirectionalLightComponent>(It->GetLightComponent());
+			if (Comp && Comp->IsVisible() && Comp->bAffectsWorld && Comp->Intensity > 0.f)
+			{
+				ActiveSun = Comp;
+				break;
+			}
+		}
+		if (!ActiveSun)
+		{
+			AutoDirectTarget = 0.f;
+		}
+		else
+		{
+			// direction vers le soleil = inverse de ULightComponent::GetDirection()
+			const FVector ToSun = (-ActiveSun->GetDirection()).GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
+			LightDirection = ToSun;
+			const USceneComponent* Target = GetTargetMeshComponent();
+			const FVector Center = Target ? Target->Bounds.Origin : GetComponentLocation();
+			FHitResult Hit;
+			FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(DropSweatDirectLight), false);
+			if (const AActor* Owner = GetOwner()) QueryParams.AddIgnoredActor(Owner);
+			const bool bBlocked = World->LineTraceSingleByChannel(Hit, Center, Center + ToSun * 50000.0, ECC_Visibility, QueryParams);
+			AutoDirectTarget = bBlocked ? 0.f : 1.f;
+		}
+	}
+	if (!bAutoDirectInitialized || DeltaSeconds <= 0.f)
+	{
+		SmoothedDirectLight = AutoDirectTarget;
+		bAutoDirectInitialized = true;
+	}
+	else
+	{
+		// lissage exponentiel sur 0,3 s (lot 6.4a)
+		const float Alpha = 1.f - FMath::Exp(-DeltaSeconds / 0.3f);
+		SmoothedDirectLight = FMath::Lerp(SmoothedDirectLight, AutoDirectTarget, Alpha);
+	}
+}
+
 void UDropSweatComponent::UpdateMaterials()
 {
 	SCOPE_CYCLE_COUNTER(STAT_DropSweatMaterials);
@@ -495,10 +556,12 @@ void UDropSweatComponent::UpdateMaterials()
 	ON_SCOPE_EXIT { StatMaterialMs = (FPlatformTime::Seconds() - MaterialT0) * 1e3; };
 	// paramètres réécrits seulement quand leur valeur change (une écriture coûte une recherche de nom et une commande au
 	// fil de rendu) ; noms construits une fois
-	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,
+	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, DirectLightS, CausticGainS, RimSideS, RimViewS,
+		LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,
 		FrostS, CondensationS, FogAgeS, MicroMask, WetOverride, NumScalars };
 	static const FName Names[NumScalars] = { TEXT("DropSweat_ContactAngle"), TEXT("DropSweat_DrawnContact"), TEXT("DropSweat_CapillaryLength"),
-		TEXT("DropSweat_Sag"), TEXT("DropSweat_LoopTime"), TEXT("DropSweat_LoopSeconds"), TEXT("DropSweat_DryTime"), TEXT("DropSweat_MetersPerUV"),
+		TEXT("DropSweat_Sag"), TEXT("DropSweat_DirectLight"), TEXT("DropSweat_CausticGain"), TEXT("DropSweat_RimSide"), TEXT("DropSweat_RimView"),
+		TEXT("DropSweat_LoopTime"), TEXT("DropSweat_LoopSeconds"), TEXT("DropSweat_DryTime"), TEXT("DropSweat_MetersPerUV"),
 		TEXT("DropSweat_UVChannel"), TEXT("DropSweat_Intensity"), TEXT("DropSweat_Dryness"), TEXT("DropSweat_Frost"), TEXT("DropSweat_Condensation"),
 		TEXT("DropSweat_FogAge"), TEXT("DropSweat_MicroMask"), TEXT("DropSweat_WetOverride") };
 	static_assert(NumScalars <= FMaterialCache::MaxScalars && NumScalars <= 32, "FMaterialCache::Scalars trop court");
@@ -521,6 +584,10 @@ void UDropSweatComponent::UpdateMaterials()
 
 	const FVector L = LightDirection.GetSafeNormal(UE_SMALL_NUMBER, FVector::UpVector);
 	const FLinearColor Light(L.X, L.Y, L.Z, 0.f);
+	const float EffDirect = GetEffectiveDirectLight();
+	const float EffRimSide = FMath::Clamp(RimSide, 0.f, 1.f);
+	const float EffRimView = FMath::Clamp(RimView, 0.f, 1.f);
+	const float EffCausticGain = FMath::Max(0.f, CausticGain);
 	const double FileScale = (Binding ? Binding->GetSpace() : FallbackSpace()).Scale;
 	for (UMaterialInstanceDynamic* Mid : { CapMaterial.Get(), SphereMaterial.Get() })
 	{
@@ -537,6 +604,11 @@ void UDropSweatComponent::UpdateMaterials()
 		Scalar(C, DrawnContact, float(GetDrawnCapContactAngle()));
 		Scalar(C, CapillaryLen, float(CapillaryLength * FileScale));
 		Scalar(C, SagS, Sag);
+		// lumière sur la goutte (lot 6.4a)
+		Scalar(C, DirectLightS, EffDirect);
+		Scalar(C, CausticGainS, EffCausticGain);
+		Scalar(C, RimSideS, EffRimSide);
+		Scalar(C, RimViewS, EffRimView);
 	}
 	if (!bDriveHostMaterials) return;
 	if (!Asset || !Asset->IsValidFile())

@@ -239,4 +239,21 @@ describe('DropSweatPlayer', () => {
     expect(quarter).toBeLessThan(half);
     expect(half).toBeLessThan(all);
   });
+
+  it('lumière sur la goutte (lot 6.4a) : directLight borné et paramètres de bord/caustique', () => {
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    const p = new DropSweatPlayer(asset, host, { wetness: false, lod: { force: 0 } });
+    const du = p.field.material.dropUniforms;
+    expect(p.directLight).toBe(1);
+    expect(du.causticGain.value).toBeGreaterThan(0);
+    expect(du.rimSide.value).toBe(1);
+    expect(du.rimView.value).toBeGreaterThan(0);
+    p.directLight = 0.35;
+    expect(du.directLight.value).toBeCloseTo(0.35, 6);
+    p.directLight = -2;
+    expect(p.directLight).toBe(0);
+    p.directLight = 5;
+    expect(p.directLight).toBe(1);
+    p.dispose();
+  });
 });

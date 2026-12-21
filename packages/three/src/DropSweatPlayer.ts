@@ -398,6 +398,10 @@ export class DropSweatPlayer {
     this.field.material.dropUniforms.lightDir.value.copy(worldDir).normalize().applyQuaternion(_q);
   }
 
+  /** Présence de lumière directe non masquée (0..1, défaut 1 ; lot 6.4a). */
+  get directLight(): number { return this.field.material.dropUniforms.directLight.value; }
+  set directLight(v: number) { this.field.material.dropUniforms.directLight.value = Math.min(1, Math.max(0, v)); }
+
   /**
    * Instant du clip que le bake a joué à l'instant de boucle courant (support animé), pour animer l'hôte depuis les
    * gouttes : `mixer.setTime(player.clipTime)`. Null pour un support immobile.

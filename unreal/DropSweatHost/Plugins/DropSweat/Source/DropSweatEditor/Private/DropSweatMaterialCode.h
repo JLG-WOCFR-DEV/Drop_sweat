@@ -278,10 +278,12 @@ return Pl - LocalPos;
 )HLSL");
 
 	/**
-	 * Goutte : bord (0 à l'apex, 1 au contact ; UV.x = s du dôme généré, bord ≈ s²) et fausse caustique (croissant
-	 * près du bord, du côté opposé à la projection de la lumière dans le plan du support). Axes d'instance en monde :
-	 * AxisX = direction du mouvement T, AxisY = B, AxisZ = normale du support N. Sortie : (bord, caustique, 0, 0) ;
-	 * sortie additionnelle SceneUV : UV de vue où lire le fond (nœud SceneColor), loupe de dropMaterial.ts.
+	 * Goutte : bord (0 à l'apex, 1 au contact ; UV.x = s du dôme généré, bord ≈ s²), fausse caustique (croissant
+	 * près du bord, du côté opposé à la projection de la lumière dans le plan du support), côté lumière (−1 à l'opposé,
+	 * +1 côté lumière) et angle de vue du support N·V (lot 6.4a, référence commune avec dropMaterial.ts).
+	 * Axes d'instance en monde : AxisX = direction du mouvement T, AxisY = B, AxisZ = normale du support N.
+	 * Sortie : (bord, caustique, côté, N·V) ; sortie additionnelle SceneUV : UV de vue où lire le fond (nœud
+	 * SceneColor), loupe de dropMaterial.ts.
 	 * La réfraction d'Unreal (passe de distorsion) n'est pas utilisée : elle relit la couleur de scène après la
 	 * translucidité, goutte comprise, et déplace hors de la silhouette l'éclairage de la goutte elle-même
 	 * (DeferredShadingRenderer.cpp, r.Translucency.StandardSeparated à 0 par défaut).
@@ -297,8 +299,12 @@ float3 L = normalize(LightDir);
 float Ln = dot(L, N);
 float3 Lt = L - N * Ln;
 float LtLen = max(length(Lt), 1e-6);
-float Away = saturate(-dot(Side, Lt) / LtLen);
-float Caustic = Falling > 0.5 ? 0.0 : Away * Away * saturate(Ln) * smoothstep(0.02, 0.3, LtLen);
+float LtMask = smoothstep(0.02, 0.3, LtLen);
+float SideProj = clamp(dot(Side, Lt) / LtLen, -1.0, 1.0);
+float Away = saturate(-SideProj);
+float Caustic = Falling > 0.5 ? 0.0 : Away * Away * saturate(Ln) * LtMask;
+float SideDot = Falling > 0.5 ? 0.0 : SideProj * LtMask;
+float NdotV = Falling > 0.5 ? 0.0 : saturate(dot(N, Parameters.CameraVector));
 // loupe de dropMaterial.ts : fond lu en screenUV - (n.x P00, -n.y P11) × a / profondeur × 0,5 × Refract
 // (repère vue d'Unreal : x à droite, y en haut, comme celui de Three.js ; UV de vue vers le bas dans les deux)
 float A = length(AxisY); // rayon de contact (largeur de l'instance, à la variation de graine près)
@@ -306,7 +312,7 @@ float S = A / max(Depth, 1e-3) * 0.5 * Refract;
 float3 NV = normalize(TransformWorldVectorToView(ShapeNWS));
 float2 P = float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]);
 SceneUV = GetViewportUV(Parameters) - float2(NV.x * P.x, -NV.y * P.y) * S;
-return float4(Rim, Caustic * smoothstep(0.45, 0.9, Rim), 0, 0);
+return float4(Rim, Caustic * smoothstep(0.45, 0.9, Rim), SideDot, NdotV);
 )HLSL");
 
 	/**

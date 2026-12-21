@@ -279,14 +279,18 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	bool bRecompile = false;
 	for (EMaterialUsage Usage : { MATUSAGE_InstancedStaticMeshes, MATUSAGE_NiagaraMeshParticles }) UMaterialEditingLibrary::SetMaterialUsage(M, Usage, bRecompile);
 
-	// paramètres (PLAN §5.2) : rugosité 0,03, F0 0,02 (indice 1,333), bord 0,7, fausse caustique 0,8, loupe 1
+	// paramètres (PLAN §5.2, lot 6.4a) : rugosité 0,03, F0 0,02 (indice 1,333), bord 0,7, fausse caustique 0,8, loupe 1
 	auto* Refract = Scalar(M, TEXT("DropSweat_Refract"), 1.f, -1400, 400);
 	auto* Roughness = Scalar(M, TEXT("DropSweat_Roughness"), 0.03f, -1400, 300);
 	auto* RimDark = Scalar(M, TEXT("DropSweat_RimDark"), 0.7f, -1400, 500);
 	auto* Caustic = Scalar(M, TEXT("DropSweat_Caustic"), 0.8f, -1400, 600);
-	auto* Falling = Scalar(M, TEXT("DropSweat_Falling"), 0.f, -1400, 700);
-	auto* LightDir = Vector(M, TEXT("DropSweat_LightDir"), FLinearColor(0.4f, 0.5f, 0.8f, 0.f), -1400, 800);
-	auto* Tint = Vector(M, TEXT("DropSweat_Tint"), FLinearColor(1.f, 1.f, 1.f, 0.f), -1400, 900);
+	auto* DirectLight = Scalar(M, TEXT("DropSweat_DirectLight"), 1.f, -1400, 640);
+	auto* CausticGain = Scalar(M, TEXT("DropSweat_CausticGain"), 2.5f, -1400, 680);
+	auto* RimSide = Scalar(M, TEXT("DropSweat_RimSide"), 1.f, -1400, 720);
+	auto* RimView = Scalar(M, TEXT("DropSweat_RimView"), 0.7f, -1400, 760);
+	auto* Falling = Scalar(M, TEXT("DropSweat_Falling"), 0.f, -1400, 800);
+	auto* LightDir = Vector(M, TEXT("DropSweat_LightDir"), FLinearColor(0.4f, 0.5f, 0.8f, 0.f), -1400, 860);
+	auto* Tint = Vector(M, TEXT("DropSweat_Tint"), FLinearColor(1.f, 1.f, 1.f, 0.f), -1400, 920);
 	// diagnostic : 1 = bord en rouge et caustique en vert, 2 = UV de lecture du fond, 3 = fond seul à mi-intensité
 	auto* Debug = Scalar(M, TEXT("DropSweat_Debug"), 0.f, -1400, 1000);
 
@@ -347,10 +351,10 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	auto* RimFz = Node<UMaterialExpressionVertexInterpolator>(M, -2300, -400);
 	RimFz->Input.Connect(2, Wpo);
 	auto* Rim = Node<UMaterialExpressionComponentMask>(M, -2000, -400);
-	Rim->R = true;
+	Rim->R = true; Rim->G = false; Rim->B = false; Rim->A = false;
 	Rim->Input.Connect(0, RimFz);
 	auto* Frozen = Node<UMaterialExpressionComponentMask>(M, -2000, -300);
-	Frozen->G = true;
+	Frozen->R = false; Frozen->G = true; Frozen->B = false; Frozen->A = false;
 	Frozen->Input.Connect(0, RimFz);
 
 	auto* Shape = Custom(M, TEXT("DropSweatDropShape"), DropSweatMaterialCode::DropShape, CMOT_Float4,
@@ -363,20 +367,29 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	auto* Scene = Node<UMaterialExpressionSceneColor>(M, -1000, 300);
 	Scene->InputMode = EMaterialSceneAttributeInputMode::Coordinates;
 	Scene->Input.Connect(1, Shape);
-	// bord sombre : smoothstep(0,55 ; 1 ; bord) × RimDark (rimDark de dropMaterial.ts), teinte ; croissant lumineux
-	// (blanc chaud de dropMaterial.ts)
+	// 6.4a — Référence commune (portée à l'identique de packages/three/src/dropMaterial.ts) :
+	//   sideEff   = RimSide × DirectLight
+	//   bordS     = RimDark × lerp(1, lerp(0.35, 1, Shape.z * 0.5 + 0.5), sideEff)
+	//   vueF      = lerp(1, lerp(1, RimView, Shape.w), RimSide)
+	//   bord      = 1 − bordS × smoothstep(0.55, 1, Shape.x) × vueF
+	//   caustique = Scene.rgb × Caustic × CausticGain × Shape.y × DirectLight × (1 − gel)
 	auto* Emissive = Custom(M, TEXT("DropSweatEmissive"),
 		TEXT("if (Debug > 2.5) return Scene.rgb * 0.5;\n")
 		TEXT("if (Debug > 1.5) return float3(frac(SceneUV * 8.0), 0);\n")
 		TEXT("if (Debug > 0.5) return float3(Shape.x, Shape.y, 0) * 4.0;\n")
-		TEXT("float3 Behind = Tint.rgb * (1.0 - smoothstep(0.55, 1.0, Shape.x) * RimDark);\n")
+		TEXT("float SideEff = RimSide * DirectLight;\n")
+		TEXT("float BordS = RimDark * lerp(1.0, lerp(0.35, 1.0, Shape.z * 0.5 + 0.5), SideEff);\n")
+		TEXT("float VueF = lerp(1.0, lerp(1.0, RimView, Shape.w), RimSide);\n")
+		TEXT("float3 Behind = Tint.rgb * (1.0 - BordS * smoothstep(0.55, 1.0, Shape.x) * VueF);\n")
 		// glace (dropMaterial.ts) : légère teinte en gelant, givre vers le bord apparent ensuite ; caustique éteinte
 		TEXT("float Fz = min(Frozen, 1.0), Rime = saturate(Frozen - 1.0);\n")
 		TEXT("float3 IceCol = lerp(float3(0.6, 0.66, 0.72), float3(0.85, 0.89, 0.94), Rime);\n")
 		TEXT("float3 Iced = lerp(Scene.rgb * Behind, IceCol, smoothstep(0.0, 1.0, Fz) * 0.1 + Rime * lerp(0.06, 0.3, smoothstep(0.4, 0.95, Shape.x)));\n")
-		TEXT("return Iced + float3(1.0, 0.98, 0.94) * Caustic * Shape.y * (1.0 - Fz);"), CMOT_Float3,
+		TEXT("return Iced + Scene.rgb * Caustic * CausticGain * Shape.y * DirectLight * (1.0 - Fz);"), CMOT_Float3,
 		{ { TEXT("Shape"), FPin(Shape) }, { TEXT("SceneUV"), FPin(Shape, 1) }, { TEXT("Scene"), FPin(Scene) }, { TEXT("Tint"), FPin(Tint) },
-		  { TEXT("RimDark"), FPin(RimDark) }, { TEXT("Caustic"), FPin(Caustic) }, { TEXT("Debug"), FPin(Debug) }, { TEXT("Frozen"), FPin(Frozen) } }, {}, -700, 150);
+		  { TEXT("RimDark"), FPin(RimDark) }, { TEXT("Caustic"), FPin(Caustic) }, { TEXT("DirectLight"), FPin(DirectLight) },
+		  { TEXT("CausticGain"), FPin(CausticGain) }, { TEXT("RimSide"), FPin(RimSide) }, { TEXT("RimView"), FPin(RimView) },
+		  { TEXT("Debug"), FPin(Debug) }, { TEXT("Frozen"), FPin(Frozen) } }, {}, -700, 150);
 	auto* IceRough = Custom(M, TEXT("DropSweatIceRoughness"),
 		TEXT("return lerp(lerp(Roughness, 0.18, min(Frozen, 1.0)), 0.3, saturate(Frozen - 1.0));"), CMOT_Float1,
 		{ { TEXT("Roughness"), FPin(Roughness) }, { TEXT("Frozen"), FPin(Frozen) } }, {}, -700, 350);
@@ -536,7 +549,7 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	ToTangent->Input.Connect(1, Wet); // sortie additionnelle WetNormal
 
 	auto* WetMask = Node<UMaterialExpressionComponentMask>(F, -800, 200);
-	WetMask->R = true;
+	WetMask->R = true; WetMask->G = false; WetMask->B = false; WetMask->A = false;
 	WetMask->Input.Connect(0, Wet);
 
 	Sort = 0;

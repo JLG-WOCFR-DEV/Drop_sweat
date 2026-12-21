@@ -360,23 +360,65 @@ void ADropSweatShotMode::StartPlay()
 		return;
 #endif
 	}
-	ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, (-ToUE(0.4, 0.8, 0.5)).Rotation());
-	Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
-	// Three.js : luminance = intensité × albédo / π × cos, comme une lumière directionnelle Unreal en lux
-	Sun->GetLightComponent()->SetIntensity(2.2f);
-	Sun->GetLightComponent()->SetCastShadows(false); // l'exemple Three.js ne projette pas d'ombres
+	// -DropSweatLight=ref|env|off|red|shadow (lot 6.4a) et -DropSweatRimSide=0..1
+	FString LightArg = TEXT("ref");
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatLight="), LightArg) && LightArg != TEXT("ref"))
+	{
+		Prefix += TEXT("-light-") + LightArg;
+	}
+	float RimSideArg = -1.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatRimSide="), RimSideArg) && RimSideArg >= 0.f)
+	{
+		Drops->RimSide = FMath::Clamp(RimSideArg, 0.f, 1.f);
+		Prefix += FString::Printf(TEXT("-rim%02d"), FMath::RoundToInt(Drops->RimSide * 100.f));
+	}
+	const FVector SunDirUE = ToUE(0.4, 0.8, 0.5).GetSafeNormal();
+	if (LightArg != TEXT("off") && LightArg != TEXT("env"))
+	{
+		ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, FRotator::ZeroRotator);
+		Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+		Sun->SetActorRotation((-SunDirUE).Rotation()); // ADirectionalLight compose -46° dans SpawnActor sinon
+		// Three.js : luminance = intensité × albédo / π × cos, comme une lumière directionnelle Unreal en lux
+		if (LightArg == TEXT("red")) Sun->GetLightComponent()->SetLightColor(FLinearColor(1.f, 0.03f, 0.03f));
+		Sun->GetLightComponent()->SetIntensity(2.2f);
+		Sun->GetLightComponent()->SetCastShadows(LightArg == TEXT("shadow")); // l'exemple Three.js ne projette pas d'ombres hors mode shadow
+	}
+	if (LightArg == TEXT("shadow"))
+	{
+		// occulteur devant le soleil : bloque l'ombre portée ET le rayon de bAutoDirectLight (ECC_Visibility)
+		if (UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")))
+		{
+			AStaticMeshActor* Blocker = World->SpawnActor<AStaticMeshActor>(SunDirUE * 120.f, (-SunDirUE).Rotation());
+			Blocker->SetMobility(EComponentMobility::Movable);
+			Blocker->GetStaticMeshComponent()->SetStaticMesh(Cube);
+			Blocker->GetStaticMeshComponent()->SetWorldScale3D(FVector(0.2f, 3.f, 3.f));
+			Blocker->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+			Blocker->GetStaticMeshComponent()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		}
+	}
 	ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector::ZeroVector, FRotator::ZeroRotator);
 	USkyLightComponent* SkyC = Sky->GetLightComponent();
 	SkyC->SetMobility(EComponentMobility::Movable);
 	SkyC->SourceType = SLS_SpecifiedCubemap;
 	// environnement de l'exemple : RoomEnvironment de Three.js exporté (tools/envmap), intensité 0,9
-	// (scene.environmentIntensity) ; à défaut, cubemap du moteur
+	// (scene.environmentIntensity) ; à défaut, cubemap du moteur. En modes off/red, on garde un SkyLight noir non nul
+	// (1e-5) : sans SkyLight actif, UE 5.9 replie la réflexion spéculaire translucide sur la cubemap par défaut du moteur.
 	UTextureCube* Room = LoadObject<UTextureCube>(nullptr, TEXT("/Game/DropSweatDemo/T_RoomEnvironment.T_RoomEnvironment"), nullptr, LOAD_NoWarn);
 	SkyC->SetCubemap(Room ? Room : LoadObject<UTextureCube>(nullptr, TEXT("/Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap")));
 	SkyC->bLowerHemisphereIsBlack = false; // la pièce éclaire aussi par le bas
-	SkyC->SetIntensity(Room ? 0.9f : 1.f);
-	UE_LOG(LogDropSweatShot, Display, TEXT("ciel : %s"), *GetPathNameSafe(SkyC->Cubemap));
+	if (LightArg == TEXT("off") || LightArg == TEXT("red"))
+	{
+		SkyC->SetLightColor(FLinearColor::Black);
+		SkyC->SetIntensity(1e-5f);
+	}
+	else
+	{
+		SkyC->SetIntensity(Room ? 0.9f : 1.f);
+	}
+	UE_LOG(LogDropSweatShot, Display, TEXT("ciel : %s ; éclairage : %s"), *GetPathNameSafe(SkyC->Cubemap), *LightArg);
 	SkyC->RecaptureSky();
+	// mettre à jour bAutoDirectLight après création des lumières (lot 6.4a)
+	Drops->Refresh();
 
 	// caméra de l'exemple : (0,12 ; 0,04 ; 0,25) vers (0 ; 0 ; 0,02), champ vertical 35° à 1280 × 800 ; personnage
 	// (capsule de 0,74 m) : vu de trois quarts à 1,3 m

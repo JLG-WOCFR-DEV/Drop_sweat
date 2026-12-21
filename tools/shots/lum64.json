@@ -1,0 +1,12 @@
+[
+  { "name": "64a_sphere_ref", "query": "scene=sphere&mat=stone&preset=sweat&t=40&cam=close&light=ref" },
+  { "name": "64a_sphere_witness", "query": "scene=sphere&mat=stone&preset=sweat&t=40&cam=close&light=ref&rimside=0" },
+  { "name": "64a_sphere_env", "query": "scene=sphere&mat=stone&preset=sweat&t=40&cam=close&light=env" },
+  { "name": "64a_sphere_off", "query": "scene=sphere&mat=stone&preset=sweat&t=40&cam=close&light=off" },
+  { "name": "64a_sphere_red", "query": "scene=sphere&mat=stone&preset=sweat&t=40&cam=close&light=red" },
+  { "name": "64a_sphere_shadow", "query": "scene=sphere&mat=stone&preset=sweat&t=40&cam=close&light=shadow" },
+  { "name": "64a_sphere_side", "query": "scene=sphere&mat=stone&preset=sweat&t=40&cam=side&light=ref" },
+  { "name": "64a_ledge_front", "query": "scene=ledge&preset=storm&t=15&cam=front&light=ref" },
+  { "name": "64a_ledge_side", "query": "scene=ledge&preset=storm&t=15&cam=side&light=ref" },
+  { "name": "64a_plant_close", "query": "scene=plant&preset=leafRain&t=20&cam=close&light=ref" }
+]

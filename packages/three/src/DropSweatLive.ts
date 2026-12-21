@@ -463,6 +463,10 @@ export class DropSweatLive {
     this.field.material.dropUniforms.lightDir.value.copy(worldDir).normalize().applyQuaternion(_q);
   }
 
+  /** Présence de lumière directe non masquée (0..1, défaut 1 ; lot 6.4a). */
+  get directLight(): number { return this.field.material.dropUniforms.directLight.value; }
+  set directLight(v: number) { this.field.material.dropUniforms.directLight.value = Math.min(1, Math.max(0, v)); }
+
   /** Temps simulé (s). */
   get time(): number { return this.sim.tick * DT; }
 

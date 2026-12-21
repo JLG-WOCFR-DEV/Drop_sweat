@@ -29,15 +29,35 @@ await renderer.init();
 const backend = (renderer.backend as any).isWebGPUBackend ? 'webgpu' : 'webgl2';
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x15181c);
+const lightMode = qs('light', 'ref'); // ref | env | off | red | shadow (lot 6.4a)
+scene.background = new THREE.Color(lightMode === 'off' || lightMode === 'red' ? 0x000000 : 0x15181c);
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.02).texture;
-scene.environmentIntensity = 0.9;
+const envTex = lightMode === 'off' || lightMode === 'red' ? null : pmrem.fromScene(new RoomEnvironment(), 0.02).texture;
+scene.environment = envTex;
+scene.environmentIntensity = envTex ? 0.9 : 0;
 // rotation de l'environnement (degrés) : sort le plafonnier de la réflexion directe des caméras de référence
 scene.environmentRotation.set((qn('envx', 60) * Math.PI) / 180, (qn('envy', 45) * Math.PI) / 180, 0);
-const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+const sun = new THREE.DirectionalLight(lightMode === 'red' ? 0xff0808 : 0xffffff, lightMode === 'off' || lightMode === 'env' ? 0 : 2.2);
 sun.position.set(0.4, 0.8, 0.5);
+if (lightMode === 'shadow') {
+  renderer.shadowMap.enabled = true;
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.near = 0.05;
+  sun.shadow.camera.far = 3;
+  sun.shadow.camera.left = -0.35;
+  sun.shadow.camera.right = 0.35;
+  sun.shadow.camera.top = 0.35;
+  sun.shadow.camera.bottom = -0.35;
+  const occluder = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.8), new THREE.MeshBasicMaterial({ color: 0x111111, side: THREE.DoubleSide }));
+  occluder.position.copy(sun.position).normalize().multiplyScalar(0.55);
+  occluder.lookAt(0, 0, 0);
+  occluder.castShadow = true;
+  scene.add(occluder);
+}
 scene.add(sun);
+/** présence de lumière directe non masquée pour le shader des gouttes (lot 6.4a) */
+const defaultDirectLight = lightMode === 'ref' || lightMode === 'red' ? 1 : 0;
 const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.002, 20);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = !shot;
@@ -101,6 +121,10 @@ const aspect = {
   fogScale: 1,
   fogVeil: 1,
   caustic: qn('caustic', 0.8),
+  directLight: qn('direct', defaultDirectLight),
+  causticGain: qn('causticgain', 2.5),
+  rimSide: qn('rimside', 1),
+  rimView: qn('rimview', 0.7),
   capillaryLength: 0.0027,
   sag: 1,
 };
@@ -150,6 +174,10 @@ function syncAspect() {
     du.refract.value = aspect.refract;
     du.rimDark.value = aspect.rimDark;
     du.caustic.value = aspect.caustic;
+    du.directLight.value = aspect.directLight;
+    du.causticGain.value = aspect.causticGain;
+    du.rimSide.value = aspect.rimSide;
+    du.rimView.value = aspect.rimView;
     du.capillaryLength.value = aspect.capillaryLength;
     du.sag.value = aspect.sag;
   }
@@ -229,8 +257,10 @@ async function rebuildScene() {
   } else {
     host = new THREE.Mesh(ts.geometry, mat);
     host.rotation.copy(ts.rotation);
+    host.receiveShadow = lightMode === 'shadow';
     scene.add(host);
   }
+  if (glb && lightMode === 'shadow') host.receiveShadow = true;
   field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000 });
   host.add(field);
   wet = null;
@@ -759,7 +789,48 @@ async function downloadGlb() {
     porosity: wet?.uniforms.porosity.value ?? null,
     microDensity: wet?.uniforms.microDensity.value ?? null,
     dryTime: wet?.uniforms.dryTime.value ?? null,
+    directLight: (field?.material.dropUniforms as any)?.directLight?.value ?? defaultDirectLight,
   }),
+  /** Projette les plus grosses gouttes posées visibles en coordonnées écran (pour tools/shots/light-check.mjs). */
+  getVisibleDrops: () => {
+    if (!field || !host) return [];
+    host.updateWorldMatrix(true, false);
+    camera.updateMatrixWorld(true);
+    const pr = field.posRadius, ns = field.normalStretch, m = field.misc;
+    const n = field.instanceCount;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const sunDir = sun.position.clone().normalize();
+    const out: { x: number; y: number; rPx: number; rM: number; lx: number; ly: number; ln: number; z: number }[] = [];
+    const pW = new THREE.Vector3(), nW = new THREE.Vector3(), pNdc = new THREE.Vector3(), p2 = new THREE.Vector3();
+    const camPos = camera.position;
+    const qHost = host.getWorldQuaternion(new THREE.Quaternion());
+    for (let i = 0; i < n; i++) {
+      const o = i * 4;
+      if (m[o + 1] > 0.5 || m[o] < 0.9) continue; // ignorer arcs et gouttes en fondu
+      const rM = pr[o + 3];
+      if (rM < 0.0012) continue;
+      pW.set(pr[o], pr[o + 1], pr[o + 2]).applyMatrix4(host.matrixWorld);
+      nW.set(ns[o], ns[o + 1], ns[o + 2]).applyQuaternion(qHost).normalize();
+      const viewDir = camPos.clone().sub(pW).normalize();
+      if (nW.dot(viewDir) < 0.45) continue;
+      const ln = nW.dot(sunDir);
+      if (ln < 0.25) continue;
+      pNdc.copy(pW).project(camera);
+      if (pNdc.x < -0.75 || pNdc.x > 0.75 || pNdc.y < -0.75 || pNdc.y > 0.75) continue;
+      const sx = (pNdc.x * 0.5 + 0.5) * w, sy = (-pNdc.y * 0.5 + 0.5) * h;
+      const lt = sunDir.clone().addScaledVector(nW, -ln);
+      if (lt.length() < 0.15) continue;
+      lt.normalize();
+      p2.copy(pW).addScaledVector(lt, rM).project(camera);
+      const sx2 = (p2.x * 0.5 + 0.5) * w, sy2 = (-p2.y * 0.5 + 0.5) * h;
+      const dlx = sx2 - sx, dly = sy2 - sy;
+      const rPx = Math.hypot(dlx, dly);
+      if (rPx < 10) continue;
+      out.push({ x: sx, y: sy, rPx, rM, lx: dlx / rPx, ly: dly / rPx, ln, z: pNdc.z });
+    }
+    out.sort((a, b) => b.rPx - a.rPx);
+    return out.slice(0, 16);
+  },
   setMaskFraction: (v: number) => { if (!painter) return; painter.fill(v); commitMask(); },
   loadGlbBytes: async (name: string, bytes: number[]) => {
     dropped = { name, data: new Uint8Array(bytes).buffer };

@@ -3280,3 +3280,34 @@ Reste ouvert :
 
 - Ordre de la suite : 6.4a et 6.4b, ou 6.5 d'abord (voir plus haut).
 - Questions de 6.3f, toujours en attente : impacts d'un grand pas sur le Web, et rang à la fusion.
+
+
+## 2026-12-21 — Lot 6.4a : caustique et bord des gouttes pilotés par la lumière
+
+Fait : porté la même formule de caustique liée au fond et de bord directionnel/angulaire dans les deux moteurs (`packages/three/src/dropMaterial.ts`, `DropSweatMaterialCode.h` / `DropSweatContentBuilder.cpp`), avec contrôle de lumière directe (`player.directLight` et `live.directLight` sur le Web ; `DirectLight`, `bAutoDirectLight`, `CausticGain`, `RimSide`, `RimView` sur `UDropSweatComponent` avec détection du soleil via `ULightComponent::GetDirection()`, rayon `LineTraceSingleByChannel` à 4 Hz au plus ignorant le support, et lissage exponentiel sur 0,3 s). Ajouté `?light=ref|env|off|red|shadow` au Studio, `-DropSweatLight=…` et `-DropSweatRimSide=…` dans `DropSweatShotMode.cpp`, le contrôle automatisé `tools/shots/light-check.mjs` et la liste `tools/shots/lum64.json`. La variante `transmission` de `dropMaterial.ts` n'a pas de `bg` et conserve sa caustique d'origine, coupée par `uDirect`.
+
+Formule de référence retenue (TSL et HLSL identiques) :
+- `côté = clamp(dot(side, Lt) / ltLen, −1, 1) × smoothstep(0.02, 0.3, ltLen)` (`−1` opposé à la lumière, `+1` côté lumière)
+- `sideEff = uRimSide × uDirect` (`uRimSide = 0` rend exactement le témoin uniforme)
+- `bordS = uRimDark × mix(1, mix(0.35, 1, 0.5 + 0.5 × côté), sideEff)`
+- `vueF = mix(1, mix(1, uRimView, saturate(N·V)), uRimSide)` (`uRimView = 0,7` par défaut)
+- `bord = 1 − bordS × smoothstep(0.55, 1, vRim) × vueF`
+- `caustique = fond × uCaustic × uCausticGain × vCaustic × smoothstep(0.45, 0.9, vRim) × uDirect × (1 − gel)` (`uCausticGain = 2,5` calé sur le témoin `ref`)
+
+Constaté :
+- **Test avant modification (`tools/shots/light-check.mjs --save-witness`, sphère `mat=stone`, goutte `r = 32,1 px`) :** `1/5` réussi ; `off` brillait à `194,07/255` (image `208,14/255`), `env` présentait un faux croissant (`cres-sun = +10,2`, `max-core = +20,7`), `red` sortait un croissant blanchi `(118,6 ; 59,6 ; 59,1)`, `shadow` gardait le croissant (`195,9` contre `205,9`).
+- **Bug préexistant corrigé dans `DropSweatContentBuilder.cpp` (`UMaterialExpressionComponentMask`) :** en UE 5.9, `ComponentMask` initialise `R = 1, G = 1` par défaut. `Frozen->G = true` sans `Frozen->R = false` transmettait `float2(Rim, Frozen)` tronqué en `.x = Rim` : chaque goutte liquide en Unreal recevait `Fz = Rim` (voile de glace bleu-gris `(99, 105, 111)` même dans le noir absolu, caustique éteinte au bord par `1 − Rim`, rugosité montée à `0,18`). Les trois `ComponentMask` (`Rim`, `Frozen`, `WetMask`) fixent désormais explicitement `R, G, B, A`.
+- **CDO de `ADirectionalLight` :** `SpawnActor<ADirectionalLight>(Zero, Rot)` compose le `-46°` par défaut du CDO avec `Rot` (trouvé par `DropSweat.Lighting.DirectLight`). Corrigé dans `DropSweatShotMode.cpp` et le test via `SetActorRotation` après `SetMobility(Movable)`.
+- **SkyLight en mode `off` / `red` Unreal :** sans `ASkyLight` actif, UE 5.9 replie la réflexion spéculaire translucide sur la cubemap par défaut du moteur. `DropSweatShotMode` pose un `ASkyLight` noir (`1e-5`) en `off` et `red` pour isoler l'éclairage nul et le soleil rouge pur.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `node tools/shots/light-check.mjs` (Chrome WebGPU, sans fenêtre) | réussi | **5/5** : `off` `0,00/255` ; `env` `cres-sun = −1,4`, `max-core = +0,8` ; `red` `(94,2 ; 0,0 ; 0,4)` ; `shadow` `185,9` vs `ref` `210,2` ; `ref` vs témoin `0,24/255` (`≤ 3`) et croissant `+2,1 %` (`≤ 10 %`) |
+| `pnpm shots tools/shots/lum64.json --out tools/shots/out/lum64` | réussi | 10 captures WebGPU (face, profil, rasante, `ref`/`witness`/`env`/`off`/`red`/`shadow`, rebord, plante) inspectées |
+| Captures Unreal hors écran (`tools/shots/out/ue64a`, `ledge`, `t = 7,3 s`) | réussi | `off` **`maxRGB=(0,0,0)`** (`0,00/255`) ; `red` **`maxRGB=(133,0,8)`** (`meanRGB=(32,0 ; 0,0 ; 0,5)`) ; `env` sans faux croissant ; `shadow` assombri et sans croissant ; `ref` inspectée |
+| `pnpm typecheck`, `pnpm test` | réussi | **123/123 tests verts** (23 fichiers, dont test `directLight` dans `player.test.ts`) |
+| `unreal/build.ps1 -Build -Content -Test` | réussi | **27/27 tests UE verts** (dont `DropSweat.Lighting.DirectLight`) |
+| Surcoût GPU WebGPU (`run-load.mjs --scene plant --count 1 --pairs 3 --frames 1000`, 1440p) | réussi | Δ GPU gouttes **`+0,174 ms`** (contre `+0,203 ms` en 6.3e, écart `−0,029 ms ≤ 0,03 ms` ; 3/9 passages perturbés par l'économiseur d'écran, noté) |
+| Surcoût GPU Unreal (`build.ps1 -Load plant -Count 1 -Pairs 3 -LoadFrames 1000`, 1440p) | réussi | Δ GPU gouttes **`+0,016 ms`** (médiane `+0,028 ms`, 0/9 passage perturbé ; composant p95 `0,060 ms`, sous le budget `0,5 ms` et `≤ 0,03 ms` vs 6.3d) |
+
+Reste ouvert : lot suivant **`6.4b`** (pierre, peau et mouillé à distance).
