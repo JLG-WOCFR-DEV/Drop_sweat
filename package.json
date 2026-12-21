@@ -17,6 +17,10 @@
     "shots": "node tools/shots/shots.mjs",
     "shots:paint": "node tools/shots/paint-check.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint --deny-warnings packages apps tools formal --ignore-pattern \"**/dist/**\" --ignore-pattern \"**/wasm/**\"",
+    "verify:rattle": "tsc --noEmit --runExternalCode -p formal/tsconfig.json && node --experimental-strip-types --no-warnings --import typescript-rattle/register formal/check-contracts.ts",
+    "verify:rust": "cargo clippy --manifest-path crates/drop-sweat-sim/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path crates/drop-sweat-sim/Cargo.toml",
+    "verify": "pnpm typecheck && pnpm lint && pnpm verify:rattle && pnpm verify:rust && pnpm test",
     "validate:physics": "node --experimental-strip-types --no-warnings tools/validate-physics.ts",
     "golden": "node --experimental-strip-types --no-warnings tools/golden/update.ts",
     "bake": "node --experimental-strip-types --no-warnings tools/bake/loop.ts",
@@ -33,7 +37,10 @@
   "devDependencies": {
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
-    "typescript": "7.0.2",
+    "fast-check": "^5.0.1",
+    "oxlint": "^1.98.0",
+    "typescript": "7.1.2",
+    "typescript-rattle": "github:Anveio/typescript-rattle",
     "vite": "8.4.2",
     "vitest": "5.1.2"
   }

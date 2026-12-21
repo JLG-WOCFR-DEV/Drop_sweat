@@ -340,7 +340,7 @@ export class DropSweatLive {
     const uvAttr = g.getAttribute(ch ? 'uv1' : 'uv') as Attr | undefined;
     const uvs = uvAttr ? floats(uvAttr) : undefined;
     this.proxy = buildProxy({ positions: pos, indices, uvs, mask: opts.mask });
-    const params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[opts.preset ?? 'sweat'] ?? {}), ...(opts.params ?? {}) };
+    const params: DropParams = { ...DEFAULT_PARAMS, ...PRESETS[opts.preset ?? 'sweat'], ...opts.params };
     // pluie : direction monde, ramenée dans le repère de l'hôte tel qu'il est posé à la création
     const rd = params.rainDir;
     this.worldRainDirection = opts.worldRainDirection?.clone().normalize() ?? new Vector3(rd[0], rd[1], rd[2]).normalize();
@@ -395,7 +395,7 @@ export class DropSweatLive {
       this.wetTexture = texture;
       const mpu = opts.metersPerUV ?? metersPerUVOf(pos, indices, uvs);
       const microDensity = MICRO_DENSITY[opts.preset ?? 'sweat'] ?? 0;
-      this.wet = applyWetness(host, source, { dryTime: this.sim.p.dryTime, metersPerUV: mpu, microDensity, ...(opts.wetness || {}), uvChannel: ch });
+      this.wet = applyWetness(host, source, { dryTime: this.sim.p.dryTime, metersPerUV: mpu, microDensity, ...opts.wetness, uvChannel: ch });
       this.ownsWet = true;
     } else {
       if (opts.wetness !== false) warn(`DropSweatLive : pas d'UV dans le canal ${ch} (${ch ? 'uv1' : 'uv'}) : humidité du support désactivée`);

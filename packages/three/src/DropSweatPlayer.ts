@@ -382,7 +382,7 @@ export class DropSweatPlayer {
       if (!host.geometry.getAttribute(ch ? 'uv1' : 'uv')) {
         (opts.onWarning ?? console.warn)(`DropSweatPlayer : la carte d'humidité est bakée dans le canal d'UV ${ch} (${ch ? 'uv1' : 'uv'}), absent de l'hôte : exporter le maillage avec l'atlas du bake`);
       }
-      this.wet = applyWetness(host, source, { dryTime: params.dryTime, metersPerUV: meta.metersPerUV || undefined, ...(opts.wetness || {}), uvChannel: ch });
+      this.wet = applyWetness(host, source, { dryTime: params.dryTime, metersPerUV: meta.metersPerUV || undefined, ...opts.wetness, uvChannel: ch });
     } else this.wet = null;
     // masque d'émission (bloc MASK) : borne la micro-condensation aux zones qui transpirent
     if (this.wet && file.mask) {

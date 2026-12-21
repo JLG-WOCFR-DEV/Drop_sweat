@@ -182,6 +182,7 @@ fn build_alias(w: &[f64]) -> (Vec<f64>, Vec<i32>) {
 }
 
 /// Exposition à la pluie des triangles [t0, t1) (computeExposureRange).
+#[allow(clippy::needless_range_loop)]
 pub fn compute_exposure_range(px: &Proxy, dx: f64, dy: f64, dz: f64, ex: &mut [f64], t0: usize, t1: usize) {
     let offs = [[1.0 / 3.0, 1.0 / 3.0], [0.6, 0.2], [0.2, 0.6], [0.2, 0.2]];
     for t in t0..t1 {
@@ -711,7 +712,8 @@ impl Sim {
                 let wet = &mut self.wet;
                 let wl = wet.sample(fxp + 3.0 * a * lx, fyp + 3.0 * a * ly, fzp + 3.0 * a * lz, tick) + wet.sample(fxp + a * lx, fyp + a * ly, fzp + a * lz, tick);
                 let wr = wet.sample(fxp - 3.0 * a * lx, fyp - 3.0 * a * ly, fzp - 3.0 * a * lz, tick) + wet.sample(fxp - a * lx, fyp - a * ly, fzp - a * lz, tick);
-                let mut dd = wl - wr; if dd > 1.0 { dd = 1.0; } if dd < -1.0 { dd = -1.0; }
+                #[allow(clippy::manual_clamp)]
+                let dd = { let d = wl - wr; if d > 1.0 { 1.0 } else if d < -1.0 { -1.0 } else { d } };
                 attract = self.p.wet_attract * dd;
             }
             let k = wander + attract;

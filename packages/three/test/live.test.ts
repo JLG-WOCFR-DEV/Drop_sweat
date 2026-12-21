@@ -250,6 +250,6 @@ describe('DropSweatLive', () => {
     live.reset();
     expect(live.sim.tick).toBe(0);
     expect(live.stats.instances).toBe(0);
-    expect(live.raster!.data.every((x) => x === 0 || x < 0)).toBe(true);
+    expect(live.raster!.data.every((x) => x <= 0)).toBe(true);
   });
 });

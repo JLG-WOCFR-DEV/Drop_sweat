@@ -196,7 +196,6 @@ describe('contrôles fonctionnels (lot 6.3f)', () => {
     for (const steps of [[1 / 60], [1 / 50, 1 / 70, 1 / 61, 1 / 90]]) {
       const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
       const p = new DropSweatPlayer(asset, host, { wetness: false, lod: { force: 0 } });
-      const L = p.evaluator.loopTicks;
       // tour k : ticks de boucle (kL, (k+1)L], compté par les retours à zéro du lecteur lui-même
       const perLap = [0, 0, 0, 0];
       let lap = 0, k = 0;

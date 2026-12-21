@@ -1,0 +1,33 @@
+// Contrats Rattle (.rt) des invariants critiques de Drop_sweat :
+// 1. Durée d'une piste .dsweat (packages/format/src/dsweat.ts — validateDsweat)
+// 2. Indexation d'une case dans WetGrid 4×4×4 (packages/core/src/sim/wetgrid.ts & crates/drop-sweat-sim/src/wetgrid.rs)
+// 3. Tranche de clés d'une piste .dsweat (packages/format/src/dsweat.ts — validateDsweat)
+
+#[total]
+pub fn track_duration(t0: u32, t1: u32) -> u32
+    requires { t0 < t1 }
+    ensures { t0 + result ≡ t1 }
+    ensures { 0 < result }
+{
+    t1 - t0
+}
+
+#[total]
+pub fn wetgrid_cell_index(slot: u32, local: u32, cap: u32) -> u32
+    requires { slot < cap }
+    requires { local < 64 }
+    requires { cap ≤ 67108863 }
+    ensures { result < cap * 64 }
+{
+    slot * 64 + local
+}
+
+#[total]
+pub fn key_slice_count(key_start: u32, key_end: u32, total_keys: u32) -> u32
+    requires { key_start < key_end }
+    requires { key_end ≤ total_keys }
+    ensures { key_start + result ≡ key_end }
+    ensures { 0 < result }
+{
+    key_end - key_start
+}

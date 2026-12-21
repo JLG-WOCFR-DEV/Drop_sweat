@@ -5,7 +5,7 @@
 // Sans argument : liste par défaut tools/shots/list.json. Champ `page` d'une capture : page servie (ex. live.html).
 import { createServer, preview } from 'vite';
 import { chromium } from '@playwright/test';
-import { readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 

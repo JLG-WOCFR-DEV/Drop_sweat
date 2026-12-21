@@ -139,6 +139,11 @@ function imageBlock(code: string, img: ImageBlock, channels: number): BlockOut {
   };
 }
 
+/** Alignement sur 4 octets sans débordement entier signé 32 bits (évite `(n + 3) & ~3 < 0` pour `n ≥ 2^31`). */
+export function pad4(n: number): number {
+  return n + ((4 - (n & 3)) & 3);
+}
+
 export function encodeDsweat(f: DsweatFile): Uint8Array {
   const blocks: BlockOut[] = [];
   blocks.push(bytesBlock('META', enc.encode(f.metaJson)));
@@ -188,14 +193,14 @@ export function encodeDsweat(f: DsweatFile): Uint8Array {
   for (const e of f.extra) blocks.push(bytesBlock(e.code, e.data));
 
   let total = 12;
-  for (const b of blocks) total += 8 + ((b.size + 3) & ~3);
+  for (const b of blocks) total += 8 + pad4(b.size);
   const w = new Writer(total);
   w.ascii4(DSWEAT_MAGIC); w.u32(f.version); w.u32(blocks.length);
   for (const b of blocks) {
     if (b.code.length !== 4) throw new DsweatError(`code de bloc invalide : ${b.code}`);
     w.ascii4(b.code); w.u32(b.size);
     b.write(w.dv, w.pos);
-    w.pos += (b.size + 3) & ~3; // bourrage nul (tampon initialisé à 0)
+    w.pos += pad4(b.size); // bourrage nul (tampon initialisé à 0)
   }
   return w.buf;
 }
@@ -216,7 +221,7 @@ export function decodeDsweat(bytes: Uint8Array): DsweatFile {
   for (let b = 0; b < nBlocks; b++) {
     if (o + 8 > bytes.length) throw new DsweatError('fichier tronqué (en-tête de bloc)');
     const code = ascii(o), n = dv.getUint32(o + 4, true);
-    const start = o + 8, padded = (n + 3) & ~3;
+    const start = o + 8, padded = pad4(n);
     if (start + padded > bytes.length) throw new DsweatError(`fichier tronqué (bloc ${code})`);
     if (found.has(code)) throw new DsweatError(`bloc ${code} en double`);
     if (KNOWN.has(code)) found.set(code, { o: start, n });

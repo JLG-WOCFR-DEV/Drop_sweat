@@ -4,6 +4,7 @@ const PIO2_HI: f64 = 1.5707963267341256;
 const PIO2_LO: f64 = 6.077100506506192e-11;
 const LN2_HI: f64 = 0.6931471803691238;
 const LN2_LO: f64 = 1.9082149292705877e-10;
+#[allow(clippy::approx_constant)]
 const INV_LN2: f64 = 1.4426950408889634;
 
 fn sin_poly(r: f64) -> f64 {

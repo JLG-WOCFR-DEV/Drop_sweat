@@ -1,4 +1,5 @@
 //! Portage de packages/core/src/sim/wetgrid.ts : grille d'humidité clairsemée en briques de 4×4×4 cases.
+#![allow(clippy::manual_clamp, clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
 use crate::at;
 use crate::js::{jmax, jmin, ti32};
 

@@ -87,7 +87,7 @@ const state = {
 /** ?p={"maxDrops":3000,…} : paramètres du solveur imposés par-dessus le preset (contrôles, parité avec le bake en ligne de commande) */
 const paramOverrides: Partial<DropParams> = Q.has('p') ? JSON.parse(Q.get('p')!) : {};
 // Identité d'objet conservée pour les liaisons Tweakpane (6.1a) : toujours muter sur place via Object.assign
-const params: DropParams = { ...DEFAULT_PARAMS, ...(PRESETS[state.preset] ?? {}), ...paramOverrides, seed: state.seed };
+const params: DropParams = { ...DEFAULT_PARAMS, ...PRESETS[state.preset], ...paramOverrides, seed: state.seed };
 // État d'aspect persistant lié aux curseurs Tweakpane (6.1a) : survit aux reconstructions de field et wet
 const aspect = {
   refract: 1,

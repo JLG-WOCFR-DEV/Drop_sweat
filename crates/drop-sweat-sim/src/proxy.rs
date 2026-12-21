@@ -67,6 +67,7 @@ impl Proxy {
     }
 
     /// Premier impact d'un rayon dans ]t_min, t_max]. `skip_tri` est ignoré.
+    #[allow(clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
     pub fn raycast(&self, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, t_max: f64, skip_tri: i32, t_min: f64) -> Option<RayHit> {
         if self.node_count == 0 { return None; }
         let idx = 1.0 / dx; let idy = 1.0 / dy; let idz = 1.0 / dz;
@@ -89,8 +90,7 @@ impl Proxy {
             let l = self.left[node];
             if l >= 0 { stack[sp] = self.right[node]; stack[sp + 1] = l; sp += 2; continue; }
             let s = (-1 - l) as usize; let cnt = self.right[node] as usize;
-            for i in s..s + cnt {
-                let t = self.tri_order[i];
+            for &t in &self.tri_order[s..s + cnt] {
                 if t == skip_tri { continue; }
                 let tu = t as usize;
                 let a = tr[tu * 3] as usize * 3; let bb = tr[tu * 3 + 1] as usize * 3; let c = tr[tu * 3 + 2] as usize * 3;
@@ -107,7 +107,7 @@ impl Proxy {
                 let v = (dx * qx + dy * qy + dz * qz) * inv;
                 if v < 0.0 || u + v > 1.0 { continue; }
                 let tt = (e2x * qx + e2y * qy + e2z * qz) * inv;
-                if tt > t_min && (tt < best_t || (tt == best_t && best.map_or(false, |h| t < h.tri))) {
+                if tt > t_min && (tt < best_t || (tt == best_t && best.is_some_and(|h| t < h.tri))) {
                     best_t = tt; best = Some(RayHit { tri: t, t: tt, u, v });
                 }
             }
@@ -116,6 +116,7 @@ impl Proxy {
     }
 
     /// Impact sur le segment a → b, t ∈ [0, 1].
+    #[allow(clippy::too_many_arguments)]
     pub fn segment_hit(&self, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, skip_tri: i32) -> Option<RayHit> {
         let dx = bx - ax; let dy = by - ay; let dz = bz - az;
         let len = (dx * dx + dy * dy + dz * dz).sqrt();
@@ -146,14 +147,13 @@ impl Proxy {
             let l = self.left[node];
             if l >= 0 { stack[sp] = self.right[node]; stack[sp + 1] = l; sp += 2; continue; }
             let s = (-1 - l) as usize; let cnt = self.right[node] as usize;
-            for i in s..s + cnt {
-                let t = self.tri_order[i];
+            for &t in &self.tri_order[s..s + cnt] {
                 if t == exclude_tri || (exclude_shell >= 0 && self.shell[t as usize] == exclude_shell) { continue; }
                 let (u, v) = self.closest_on_tri(t as usize, px, py, pz);
                 let q = self.bary_pos(t as usize, u, v);
                 let ex = q[0] - px; let ey = q[1] - py; let ez = q[2] - pz;
                 let dd = ex * ex + ey * ey + ez * ez;
-                if dd < best_d2 || (dd == best_d2 && best.map_or(false, |h| t < h.tri)) { best_d2 = dd; best = Some(Closest { tri: t, u, v }); }
+                if dd < best_d2 || (dd == best_d2 && best.is_some_and(|h| t < h.tri)) { best_d2 = dd; best = Some(Closest { tri: t, u, v }); }
             }
         }
         best

@@ -79,7 +79,7 @@ describe('proxy', () => {
     const a = fingerprint(buildProxy(m));
     const n = m.positions.length / 3;
     const perm = Array.from({ length: n }, (_, i) => (i * 7919) % n);
-    const inv = new Array(n); perm.forEach((p, i) => (inv[p] = i));
+    const inv = Array.from<number>({ length: n }); perm.forEach((p, i) => (inv[p] = i));
     const P2 = new Float32Array(m.positions.length);
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) P2[i * 3 + k] = m.positions[perm[i] * 3 + k];
     const I2 = m.indices.map((v) => inv[v]);
