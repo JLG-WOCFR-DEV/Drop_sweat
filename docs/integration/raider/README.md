@@ -37,6 +37,21 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   aussi la valeur dans `COLOR_SCALE` de `Tools/FluidWeather/build_raider_wet_materials.py`, dont le contrôle refuse sinon le
   matériau modifié. Un support DropSweat dont le matériau vient de cette façade suit la même teinte : laisser `AbsorbMin`
   à 0, sinon il devient plus sombre que le mur.
+- **Sol mouillé (6.4h).** `tools/raider-trial/materiau_sol.py` installe d'un coup le sol et la teinte de façade ci-dessus,
+  sans toucher au niveau ni aux acteurs. Éditeur fermé, projet sauvegardé, dans PowerShell :
+
+  ```powershell
+  $env:SOL_INSTALLER = '1'
+  & '<moteur>\Engine\Binaries\Win64\UnrealEditor-Cmd.exe' '<projet>\KergDemo.uproject' -run=pythonscript `
+    "-script=<Drop_sweat>\tools\raider-trial\materiau_sol.py" -unattended -AllowCommandletRendering
+  Remove-Item Env:SOL_INSTALLER
+  ```
+
+  Le script s'arrête sans rien changer si un fichier manque ou s'il a déjà été lancé. Il modifie 6 fichiers :
+  `Gravier_reference_PCRS_008`, `Gravier_reference_PCRS_011`, `Cour_terre_001`, `Terrasse_blanche` (dossier `Kerguehennec_v57`),
+  `M_Chemin_Gravier` et `M_Exterieur_BandesPierre_R1_Wet`. Il crée 3 matériaux dans `/Game/RaiderV17/Meteo/SolMouille`.
+  Pour revenir en arrière : remettre les 6 fichiers sauvegardés et supprimer ce dossier. Réglage ensuite dans chaque
+  instance : `GroundTint` et `GroundRough`.
 - **Vitrages.** Les vitres de Raider sont des plans à une face tournés vers l'intérieur, en matériau opaque (invisibles
   depuis la cour). Un bake du vitrage pose les gouttes côté intérieur : retourner le porteur (échelle Y −1, le plan
   étant à y = 0 dans le repère du vantail).

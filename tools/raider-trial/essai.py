@@ -389,6 +389,22 @@ VUES_METEO = {
 TEINTES = (.80, .70, .62)
 
 
+def remplacer(choix):
+    """Remplace les matériaux retenus par leur version d'essai (même nom, /Game/DropSweatEssai), un matériau dynamique par nom.
+    Rend ces matériaux et la liste (composant, emplacement, original, essai)."""
+    w, mids, places = S['world'], {}, []
+    for c in list(unreal.ObjectIterator(unreal.StaticMeshComponent)):
+        try:
+            if c.get_world() != w: continue
+            for k, m in enumerate(c.get_materials()):
+                if not m or not choix(m): continue
+                n = m.get_name()
+                if n not in mids: mids[n] = unreal.MaterialLibrary.create_dynamic_material_instance(w, charger(n))
+                c.set_material(k, mids[n]); places.append((c, k, m, mids[n]))
+        except Exception as e: log('remplacer', repr(e))
+    return mids, places
+
+
 def meteo():
     yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '12'))); yield from cmd('weather', preset='orage', transition=0)
     w = S['world']; s = SUPPORTS['appui']
@@ -396,18 +412,8 @@ def meteo():
     lien, porteur, gouttes = (a.get_editor_property(k) for k in ('weather_link', 'carrier', 'drops'))
     lien.set_editor_property('shelter_probe_offset', unreal.Vector(*s['abri']))
     gouttes.set_editor_property('wet_map_at_lod2', True)
-    # un matériau dynamique par instance de façade, partagé par tous ses emplacements
-    mids, places = {}, 0
-    for c in list(unreal.ObjectIterator(unreal.StaticMeshComponent)):
-        try:
-            if c.get_world() != w: continue
-            for k, m in enumerate(c.get_materials()):
-                if not m or '/ExteriorWetness/' not in m.get_path_name(): continue
-                n = m.get_name()
-                if n not in mids: mids[n] = unreal.MaterialLibrary.create_dynamic_material_instance(w, charger(n))
-                c.set_material(k, mids[n]); places += 1
-        except Exception as e: log('facade', repr(e))
-    note('facade', {'emplacements': places, 'instances': sorted(mids)})
+    mids, places = remplacer(lambda m: '/ExteriorWetness/' in m.get_path_name())
+    note('facade', {'emplacements': len(places), 'instances': sorted(mids)})
     yield from wait(10)
     for k, v in MATIERES['apres'].items(): porteur.get_material(0).set_scalar_parameter_value('DropSweat_' + k, v)
 
@@ -441,7 +447,65 @@ def meteo():
     note('chaine', suivi); yield from capture('chaine-sec')
 
 
-MODES = {'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Lot 6.4h : gravier, terre et terrasse suivent l'humidité du sol (materiau_facade.py et materiau_sol.py d'abord).
+SOLS = ('Gravier_reference_PCRS_008', 'Gravier_reference_PCRS_011', 'Cour_terre_001', 'Terrasse_blanche', 'M_Chemin_Gravier')
+VUES_SOL = {
+    'large': VUES_METEO['large'],
+    'terrasse': dict(x=900, y=1500, z=165, value=-140, pitch=-18),
+    'joueur': dict(x=-350, y=2300, z=230, value=-70, pitch=-12),
+}
+
+
+GRAVIER_ECLAT = .92  # comme materiau_sol.py
+
+
+def sol():
+    yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '12'))); yield from cmd('weather', preset='orage', transition=0)
+    facade, _ = remplacer(lambda m: '/ExteriorWetness/' in m.get_path_name())
+    for m in facade.values(): m.set_scalar_parameter_value('RainTint', .70)
+    sols, places = remplacer(lambda m: m.get_name() in SOLS)
+    note('sol', {'emplacements': len(places), 'par_materiau': {n: sum(p[2].get_name() == n for p in places) for n in SOLS}})
+
+    def essai(actif):
+        for c, k, original, mouille in places: c.set_material(k, mouille if actif else original)
+
+    def humidite(v): yield from cmd('weather', set='GroundWetness', value=v)
+
+    yield from wait(10)
+    for cond, preset in (('orage', 'orage'), ('apres-pluie', 'clair')):
+        yield from cmd('weather', preset=preset, transition=0); yield from wait(4)
+        for vue, p in VUES_SOL.items():
+            yield from cmd('flyto', **p); yield from wait(3)
+            if cond == 'apres-pluie':
+                yield from humidite(0.0)
+                for nom, actif in (('sec-original', False), ('sec-essai', True), ('sec-original-bis', False), ('sec-essai-bis', True)): essai(actif); yield from wait(.8); yield from capture(f'{cond}-{vue}-{nom}')
+                yield from humidite(.5); yield from wait(.8); yield from capture(f'{cond}-{vue}-moitie')
+            yield from humidite(1.0)
+            for nom, actif in (('avant', False), ('apres', True)): essai(actif); yield from wait(.8); yield from capture(f'{cond}-{vue}-{nom}')
+            if vue == 'terrasse':  # contre-jour : gravier entièrement mat, pour juger l'éclat
+                for n, m in sols.items():
+                    if n != 'Terrasse_blanche': m.set_scalar_parameter_value('GroundRough', 1.0)
+                yield from wait(.8); yield from capture(f'{cond}-{vue}-mat')
+                for n, m in sols.items():
+                    if n != 'Terrasse_blanche': m.set_scalar_parameter_value('GroundRough', GRAVIER_ECLAT)
+    # coût GPU : quatre passages alternés, sol et façade trempés, vue large
+    yield from cmd('raider_set', id='backgroundFPS', index=7); yield from cmd('cvar', name='t.MaxFPS', value='0'); console('r.GPUCsvStatsEnabled 1')
+    yield from cmd('flyto', **VUES_SOL['large']); yield from wait(3)
+    for n in range(4):
+        for phase, actif in (('sans', False), ('avec', True)):
+            essai(actif); yield from wait(1.5); yield from profil(f'essai-{phase}-sol{n}', 5)
+
+
+def installe():
+    """Après materiau_sol.py avec SOL_INSTALLER=1 : aucun matériau remplacé ici, le jeu doit réagir seul."""
+    yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '12'))); yield from cmd('weather', preset='clair', transition=0); yield from wait(14)
+    for vue, p in VUES_SOL.items():
+        yield from cmd('flyto', **p); yield from wait(3)
+        for nom, v in (('sec-original', 0.0), ('apres', 1.0)):
+            yield from cmd('weather', set='GroundWetness', value=v); yield from wait(.8); yield from capture(f'apres-pluie-{vue}-{nom}')
+
+
+MODES = {'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

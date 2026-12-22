@@ -3487,3 +3487,40 @@ Non mesuré : durée réelle (90 s et 300 s), coût GPU (une constante devenue p
 d'origine de Raider.
 
 Reste ouvert : reporter 0,70 dans le vrai projet Raider, à la main de l'utilisateur. Lot suivant : 6.5h.
+
+## 2026-12-22 — Lot 6.4h : sol mouillé de Raider
+
+Fait : gravier, allées, terre et terrasse suivent l'humidité du sol de Raider. Un seul matériau (`materiau_sol.py`), dupliqué
+du parent commun de ces sols. L'éclat part à mi-séchage, la teinte à la fin. Le même script installe le tout dans un projet
+(`SOL_INSTALLER=1`), avec la teinte de façade du lot 6.4g. Aucun changement du plugin, du lecteur Web ni du raccord C++.
+
+Luminance du sol trempé par rapport au même sol sec, après la pluie, façade à 0,70 :
+
+| Zone | Avant | Après | À moitié sec |
+| --- | --- | --- | --- |
+| gravier au soleil | 1,01 | 0,52 | 0,77 |
+| gravier à contre-jour | 1,00 | 1,02 | 0,86 |
+| terrasse à l'ombre | 0,95 à 1,04 | 0,52 à 0,65 | 0,80 à 0,84 |
+
+Sous l'orage, sol traité contre sol d'origine : 0,33 à 0,63.
+
+Échec corrigé : avec une rugosité × 0,75, le gravier trempé devenait lisse à contre-jour, 2,13 fois plus clair que sec, et le
+grain disparaissait (contraste 0,077 à sec, 0,046 trempé). À × 0,92 : 1,02 et 0,086.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Emplacements repris par l'essai | réussi | 26, dont 21 d'allées |
+| Humidité 0 = sol d'origine | réussi | gravier 1,00 à 1,01 ; terrasse 1,01 à 1,04, comme l'original recapturé (1,01 à 1,06) |
+| Installation dans la copie de Raider | réussi | 6 fichiers modifiés, 3 créés ; mêmes luminances que l'essai à 0,04 près |
+| Seconde installation | réussi | refusée, aucun fichier changé |
+| Coût GPU, vue large, 8 paires alternées | aucun surcoût décelé | percentile 2 : écarts de −0,62 à +0,14 ms, médiane −0,00 ms, pour 8,3 ms |
+
+Le bruit du coût GPU dépasse 0,1 ms sur la plupart des paires : un surcoût plus petit passerait inaperçu.
+
+Vu sans être étudié : sur deux captures, l'ombre de la tête du personnage manque. La seconde fois, seul l'éclat du gravier
+avait changé. Origine inconnue.
+
+Non traité : pelouses et herbe, flaques, endroits abrités (l'humidité est la même partout). Non mesuré : durée réelle du
+séchage, autres heures que midi, vrai projet Raider. La copie de Raider a été rétablie après l'essai d'installation.
+
+Reste ouvert : lancer l'installation dans le vrai projet, à la main de l'utilisateur. Lot suivant : 6.5h.
