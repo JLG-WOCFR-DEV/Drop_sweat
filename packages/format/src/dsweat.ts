@@ -233,7 +233,8 @@ export function decodeDsweat(bytes: Uint8Array): DsweatFile {
   const multiple = (c: string, n: number, k: number) => { if (n % k !== 0) throw new DsweatError(`bloc ${c} : longueur ${n} non multiple de ${k}`); return n / k; };
 
   const m = need('META');
-  const metaJson = dec.decode(bytes.subarray(m.o, m.o + m.n));
+  let metaJson: string;
+  try { metaJson = dec.decode(bytes.subarray(m.o, m.o + m.n)); } catch { throw new DsweatError('META : UTF-8 invalide'); }
 
   const readF32 = (c: string, r: { o: number; n: number }) => {
     const n = multiple(c, r.n, 4), a = new Float32Array(n);
@@ -341,6 +342,37 @@ export interface DsweatMeta {
   [k: string]: unknown;
 }
 
+/**
+ * Emplacements de copie au plus par fichier ((pistes + arcs) × copies simultanées) : limite de mise en œuvre des deux
+ * lecteurs, très au-dessus de tout bake (60 s de sueur sur un corps : quelques dizaines de milliers).
+ */
+export const MAX_COPY_SLOTS = 1 << 24;
+
+/** Copies simultanées possibles d'une même piste ou d'un même arc : partie entière de la plus longue vie / boucle, + 2. */
+export function copiesOf(f: DsweatFile, loopTicks: number): number {
+  let span = 1;
+  const T = f.tracks, A = f.arcs;
+  for (let j = 0; j < T.count; j++) span = Math.max(span, T.t1[j] - T.t0[j]);
+  for (let j = 0; j < A.count; j++) span = Math.max(span, A.duration[j]);
+  return Math.floor(span / loopTicks) + 2;
+}
+
+/**
+ * Analyse META et vérifie ce dont la lecture dépend (FORMAT.md) : temps finis et positifs, `loopTicks` entier,
+ * `0 ≤ t0 < loopTicks` pour les pistes et les arcs. Sans ces contrôles, un fichier abîmé boucle sans fin ou écrit
+ * hors des curseurs de lecture ; le lecteur Unreal applique les mêmes règles.
+ */
 export function parseMeta(f: DsweatFile): DsweatMeta {
-  return JSON.parse(f.metaJson) as DsweatMeta;
+  let meta: DsweatMeta;
+  try { meta = JSON.parse(f.metaJson) as DsweatMeta; } catch { throw new DsweatError('META : JSON invalide'); }
+  if (typeof meta !== 'object' || meta === null) throw new DsweatError('META : objet attendu');
+  for (const k of ['tickRate', 'loopDuration', 'loopTicks'] as const) {
+    if (typeof meta[k] !== 'number' || !Number.isFinite(meta[k]) || meta[k] <= 0) throw new DsweatError(`META : ${k} doit être un nombre positif`);
+  }
+  const L = meta.loopTicks, T = f.tracks, A = f.arcs;
+  if (!Number.isInteger(L)) throw new DsweatError('META : loopTicks doit être entier');
+  for (let i = 0; i < T.count; i++) if (T.t0[i] >= L) throw new DsweatError(`piste ${i} : t0 ≥ loopTicks`);
+  for (let i = 0; i < A.count; i++) if (A.t0[i] >= L) throw new DsweatError(`arc ${i} : t0 ≥ loopTicks`);
+  if ((T.count + A.count) * copiesOf(f, L) > MAX_COPY_SLOTS) throw new DsweatError('trop de copies simultanées pour la durée de boucle');
+  return meta;
 }

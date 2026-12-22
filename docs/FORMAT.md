@@ -217,6 +217,20 @@ uniformément plein : un bake sans masque est identique octet pour octet à un b
 - Lecture : la micro-condensation (dessinée dans le matériau) est multipliée par le masque, lu avec un filtrage
   bilinéaire. Sans bloc, le masque vaut 1.
 
+## Contrôles à la lecture
+
+Les deux lecteurs (`parseMeta` / `validateDsweat` et `FDropSweatFile::Decode`) refusent un fichier qui sort de ce contrat
+au lieu de le jouer. En plus de la structure des blocs et des indices :
+
+- `tickRate`, `loopDuration` et `loopTicks` sont finis et positifs, `loopTicks` est entier ;
+- `t0 < loopTicks` pour chaque piste et chaque arc ;
+- `(pistes + arcs) × copies ≤ 2²⁴`, où `copies = ⌊plus longue vie / loopTicks⌋ + 2` est le nombre de copies simultanées
+  prévues par source. C'est une limite de mise en œuvre des lecteurs, pas du format : un bake en est à plusieurs ordres
+  de grandeur.
+
+Sans ces contrôles, `loopTicks = 0` fait boucler l'évaluateur sans fin et `t0 ≥ loopTicks` lui fait lire et écrire hors
+de ses curseurs.
+
 ## Historique
 
 | Version | Changement |

@@ -75,14 +75,23 @@ export function bindProxyToHost(proxyPos: Float32Array, host: PosAttr): { map: U
     const k = key(Math.floor(H[i * 3] / cell), Math.floor(H[i * 3 + 1] / cell), Math.floor(H[i * 3 + 2] / cell));
     let l = grid.get(k); if (!l) grid.set(k, (l = [])); l.push(i);
   }
+  // sommets loin de l'hôte (échelle ou unité différente, maillage remplacé) : au-delà de `NEAR` anneaux, le nombre de
+  // cases visitées explose. On parcourt alors les seules cases occupées, écartées par la distance à leur boîte.
+  const NEAR = 4;
+  let boxes: { l: number[]; b: Float64Array }[] | null = null;
+  const farBoxes = () => boxes ??= Array.from(grid.values(), (l) => {
+    const b = new Float64Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+    for (const i of l) for (let a = 0; a < 3; a++) { b[a] = Math.min(b[a], H[i * 3 + a]); b[3 + a] = Math.max(b[3 + a], H[i * 3 + a]); }
+    return { l, b };
+  });
   const map = new Uint32Array(nP);
   let maxGap = 0;
   for (let v = 0; v < nP; v++) {
     const px = proxyPos[v * 3], py = proxyPos[v * 3 + 1], pz = proxyPos[v * 3 + 2];
     const cx = Math.floor(px / cell), cy = Math.floor(py / cell), cz = Math.floor(pz / cell);
-    let best = Infinity, bi = 0;
+    let best = Infinity, bi = 0, settled = false;
     // anneaux croissants ; au-delà de l'anneau r, tout sommet est à plus de r·cell
-    for (let r = 0; r < 64; r++) {
+    for (let r = 0; r <= NEAR; r++) {
       for (let ix = cx - r; ix <= cx + r; ix++) for (let iy = cy - r; iy <= cy + r; iy++) for (let iz = cz - r; iz <= cz + r; iz++) {
         if (Math.max(Math.abs(ix - cx), Math.abs(iy - cy), Math.abs(iz - cz)) !== r) continue;
         const l = grid.get(key(ix, iy, iz));
@@ -92,7 +101,17 @@ export function bindProxyToHost(proxyPos: Float32Array, host: PosAttr): { map: U
           if (d < best) { best = d; bi = i; }
         }
       }
-      if (best <= (r * cell) ** 2) break;
+      if (best <= (r * cell) ** 2) { settled = true; break; }
+    }
+    if (!settled) {
+      for (const { l, b } of farBoxes()) {
+        const ex = Math.max(0, b[0] - px, px - b[3]), ey = Math.max(0, b[1] - py, py - b[4]), ez = Math.max(0, b[2] - pz, pz - b[5]);
+        if (ex * ex + ey * ey + ez * ez >= best) continue;
+        for (const i of l) {
+          const d = (H[i * 3] - px) ** 2 + (H[i * 3 + 1] - py) ** 2 + (H[i * 3 + 2] - pz) ** 2;
+          if (d < best) { best = d; bi = i; }
+        }
+      }
     }
     map[v] = bi;
     maxGap = Math.max(maxGap, Math.sqrt(best));
@@ -340,7 +359,10 @@ export class DropSweatPlayer {
     // - base géométrique (Dijkstra + bruit) partagée par DsweatFile ; contribution du ciel `up` évaluée par instance ;
     // - attribut `dsFrost` isolé sur une géométrie dédiée si deux instances d'orientations différentes partagent le maillage ;
     // - `prepareFrost()` prépare tout hors activation (≤ 2 ms à l'activation).
-    this.ownsSeedAttr = !opts.wet && opts.wetness !== false && !!file.wetMap;
+    const wantsWet = !opts.wet && opts.wetness !== false && !!file.wetMap;
+    const multi = wantsWet && Array.isArray(host.material);
+    if (multi) (opts.onWarning ?? console.warn)('DropSweatPlayer : hôte à plusieurs matériaux, humidité du support désactivée (séparer le maillage par matériau)');
+    this.ownsSeedAttr = wantsWet && !multi;
     this.initFrost = () => {
       // lecteur libéré : le maillage ne lui appartient plus
       if (this.frostPrepared || this.disposed) return;
@@ -373,9 +395,9 @@ export class DropSweatPlayer {
     }
 
     // humidité
-    this.ownsWet = !opts.wet && opts.wetness !== false && !!file.wetMap;
+    this.ownsWet = wantsWet && !multi;
     if (opts.wet) this.wet = opts.wet;
-    else if (opts.wetness !== false && file.wetMap) {
+    else if (opts.wetness !== false && file.wetMap && !multi) {
       const { source, texture } = wetSourceFromImage(file.wetMap.data, file.wetMap.width, file.wetMap.height, meta.loopDuration);
       this.disposeWetTexture = () => texture.dispose();
       const ch = opts.uvChannel === undefined ? (opts.wetness?.uvChannel ?? meta.uvChannel ?? 0) : opts.uvChannel === 'uv1' || opts.uvChannel === 1 ? 1 : 0;
@@ -410,6 +432,7 @@ export class DropSweatPlayer {
 
   /** Place la lecture à l'instant `t` (s) : véritable saut temporel, réinitialise le givre et n'émet pas d'impacts. */
   seek(t: number): void {
+    if (!Number.isFinite(t)) return;
     const L = this.loopSeconds;
     this.time = ((t % L) + L) % L;
     this.evaluator.resetPlayback();
@@ -421,7 +444,7 @@ export class DropSweatPlayer {
    * live), sans réinitialiser le givre à chaque image. `dt` est le temps réel écoulé pour le gel/dégel.
    */
   syncTime(t: number, dt: number, camera?: Camera): void {
-    if (this.disposed) return;
+    if (this.disposed || !Number.isFinite(t)) return;
     const L = this.loopSeconds;
     const target = ((t % L) + L) % L;
     this.time = target;
@@ -458,11 +481,11 @@ export class DropSweatPlayer {
   private computeLod(camera?: Camera): number {
     const o = this.lodOpts;
     const force = this.forceLod ?? o.force;
-    if (force !== undefined) return force;
-    if (!camera) return 0;
-    const pxPerMm = hostPxPerMm(this.host, camera, this.renderer);
+    // mesurée même si le niveau est imposé : le fondu par taille du niveau 1 s'en sert (0 = inconnue, sans fondu)
+    const pxPerMm = camera ? hostPxPerMm(this.host, camera, this.renderer) : 0;
     this.stats.pxPerMm = pxPerMm;
-    return nextLod(this.lod, pxPerMm, o);
+    if (force !== undefined) return force;
+    return camera ? nextLod(this.lod, pxPerMm, o) : 0;
   }
 
   /** maintien des gouttes gelées (givre) */
@@ -490,12 +513,15 @@ export class DropSweatPlayer {
   update(deltaSeconds: number, camera?: Camera): void {
     // lecteur libéré : plus rien n'est évalué ni écrit (champ et matériau rendus)
     if (this.disposed) return;
+    // un pas non fini rendrait l'horloge inutilisable pour toutes les images suivantes : compté comme nul
+    if (!Number.isFinite(deltaSeconds)) deltaSeconds = 0;
     const L = this.loopSeconds;
     const prev = this.time;
-    let adv = deltaSeconds * this.timeScale;
-    if (this.followClip && this.poseClock) {
+    let adv = Number.isFinite(this.timeScale) ? deltaSeconds * this.timeScale : 0;
+    const clip = this.followClip && this.poseClock ? this.followClip() : NaN;
+    if (Number.isFinite(clip)) {
       // les gouttes suivent l'horloge de l'animation ; avance signée la plus courte (impacts remontés si positive)
-      this.time = loopTimeFromClip(this.followClip(), prev, this.poseClock);
+      this.time = loopTimeFromClip(clip, prev, this.poseClock!);
       adv = ((((this.time - prev) % L) + 1.5 * L) % L) - 0.5 * L;
     } else this.time = (((prev + adv) % L) + L) % L;
     this.evaluateAndCommit(deltaSeconds, adv, prev, camera);
@@ -531,9 +557,9 @@ export class DropSweatPlayer {
     }
     const withImpacts = adv > 0 && adv <= this.maxImpactStepSeconds && adv < L;
     const n = this.evaluator.evaluate(this.time, intensity * (1 - dry), this.sampler, this.buf, withImpacts ? prev : undefined, withImpacts ? this.impacts : undefined);
-    if (this.lod === 1) {
-      // fondu par taille à l'écran : rayon × smoothstep(min, 2·min, diamètre en pixels)
-      const pr = this.buf.posRadius, m = this.buf.misc, pxPerM = this.stats.pxPerMm * 1e3, lo = this.lodOpts.dropMinPixels;
+    if (this.lod === 1 && this.stats.pxPerMm > 0) {
+      // fondu par taille à l'écran : rayon × smoothstep(min, 2·min, diamètre en pixels) ; rayon à l'échelle de l'hôte
+      const pr = this.buf.posRadius, m = this.buf.misc, pxPerM = this.stats.pxPerMm * 1e3 * this.host.matrixWorld.getMaxScaleOnAxis(), lo = this.lodOpts.dropMinPixels;
       for (let i = 0; i < n; i++) {
         const x = Math.min(1, Math.max(0, (2 * pr[i * 4 + 3] * pxPerM - lo) / lo));
         m[i * 4] *= x * x * (3 - 2 * x);

@@ -5,7 +5,7 @@ import * as TSLTyped from 'three/tsl';
 const TSL: any = TSLTyped;
 const {
   Fn, uniform, float, vec2, vec3, vec4, pow, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
-  materialColor, materialRoughness, materialClearcoat, materialClearcoatRoughness, normalView, positionView, faceDirection, hash, smoothstep, length, step,
+  materialColor, materialRoughness, materialClearcoat, materialClearcoatRoughness, materialEmissive, materialNormal, positionView, faceDirection, hash, smoothstep, length, step,
   attribute, positionLocal, positionWorld, cameraPosition, normalize, mx_noise_float,
 } = TSL;
 
@@ -61,24 +61,37 @@ export interface WetnessOptions {
   fogVeil?: number;
 }
 
+/** propriétés d'identité, jamais recopiées ; `reflectivity` : sens différent selon le matériau source (indice optique ici) */
+const NOT_COPIED = new Set(['uuid', 'name', 'type', 'version', 'userData', 'defines', 'reflectivity']);
+
+/**
+ * Recopie dans un matériau à nœuds tout ce que les deux matériaux ont en commun (transparence, découpe, relief, vernis,
+ * nœuds…) : l'humidité ne doit rien changer d'autre à l'aspect de l'hôte. Les textures restent partagées.
+ */
+function copyMaterial(from: any, to: any): void {
+  for (const own of Object.keys(from)) {
+    // champs privés à accesseur public (`_alphaTest`, `_transmission`…) : passer par l'accesseur
+    const k = own.startsWith('_') ? own.slice(1) : own;
+    if (NOT_COPIED.has(k) || /^is[A-Z]/.test(k) || !(k in to)) continue;
+    const v = from[k];
+    if (v === undefined || typeof v === 'function') continue;
+    to[k] = Array.isArray(v) ? v.slice() : v && typeof v.clone === 'function' && !v.isTexture && !v.isNode ? v.clone() : v;
+  }
+}
+
 /**
  * Modifie le matériau d'un maillage pour l'assombrir, le lisser et lui donner un relief selon l'humidité.
  * Renvoie les uniformes à piloter (temps, intensité, séchage…), et `restore()` qui rend au maillage son matériau
  * d'origine (ou, pour un matériau à nœuds modifié sur place, ses nœuds d'origine).
  */
 export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions = {}) {
+  if (Array.isArray(mesh.material)) throw new Error('applyWetness : maillage à plusieurs matériaux, à séparer en un maillage par matériau');
   const base = mesh.material as Material;
   let mat: MeshPhysicalNodeMaterial;
   if ((base as any).isMeshPhysicalNodeMaterial) mat = base as MeshPhysicalNodeMaterial;
   else {
     mat = new MeshPhysicalNodeMaterial();
-    // recopie des propriétés communes (MeshStandardMaterial / MeshPhysicalMaterial / NodeMaterial)
-    const src = base as any;
-    for (const k of ['color', 'map', 'roughness', 'roughnessMap', 'metalness', 'metalnessMap', 'normalMap', 'normalScale', 'aoMap', 'aoMapIntensity', 'emissive', 'emissiveMap', 'emissiveIntensity', 'envMapIntensity', 'side', 'vertexColors', 'clearcoat', 'sheen', 'sheenColor', 'sheenRoughness']) {
-      if (src[k] === undefined) continue;
-      const v = src[k];
-      (mat as any)[k] = v && typeof v.clone === 'function' && !v.isTexture ? v.clone() : v;
-    }
+    copyMaterial(base, mat);
     mesh.material = mat;
   }
   // nœuds d'origine : un matériau à nœuds modifié sur place les retrouve à `restore()`
@@ -168,7 +181,9 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   const wet = ws.x;
   const wetH = ws.z;
 
-  const baseColor = (mat.colorNode as any) ?? materialColor;
+  // l'alpha de la couleur (texture à découpe : feuillage, grillage) est remis à la fin, le reste du calcul est en RVB
+  const baseRGBA = vec4((mat.colorNode as any) ?? materialColor);
+  const baseColor = baseRGBA.rgb;
   const baseRough = (mat.roughnessNode as any) ?? materialRoughness;
   mat.colorNode = baseColor.mul(mix(float(1), u.darken, wet.mul(u.porosity)));
   // le film d'eau ajoute un vernis lisse, sans effacer celui du matériau hôte
@@ -270,7 +285,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     const dH = vec2(height.dFdx(), height.dFdy());
     const vSigmaX = positionView.dFdx().normalize();
     const vSigmaY = positionView.dFdy().normalize();
-    const vN = (baseNormal as any) ?? normalView;
+    // sans nœud de normale, celle du matériau, cartes de normales et de relief comprises
+    const vN = (baseNormal as any) ?? materialNormal;
     const R1 = vSigmaY.cross(vN), R2 = vN.cross(vSigmaX);
     const fDet = vSigmaX.dot(R1).mul(faceDirection);
     const vGrad = fDet.sign().mul(dH.x.mul(R1).add(dH.y.mul(R2)));
@@ -278,10 +294,9 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   });
   mat.normalNode = perturbed();
   const dbg = u.debugView.greaterThan(0.5);
-  mat.colorNode = dbg.select(vec3(0), mat.colorNode as any);
-  mat.emissiveNode = dbg.select(vec3(wet, mc.w, frostAmt), ((mat.emissiveNode as any) ?? vec3(0)).add(frostGlow));
+  mat.colorNode = vec4(dbg.select(vec3(0), mat.colorNode as any), baseRGBA.a);
+  mat.emissiveNode = dbg.select(vec3(wet, mc.w, frostAmt), ((mat.emissiveNode as any) ?? materialEmissive).add(frostGlow));
   mat.needsUpdate = true;
-  void vec3; void step;
 
   return {
     material: mat,

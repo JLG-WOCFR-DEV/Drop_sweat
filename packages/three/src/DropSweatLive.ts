@@ -21,7 +21,7 @@ import { DropSim, buildProxy, frostGeometryBase, frostSeedFromBase, computeExpos
 import { WetMapRasterizer, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH } from '@drop-sweat/bake';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
-import { FrostHold, ProxyVertexGrid, objectUp, ensureUniqueFrostGeometry, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
+import { FrostHold, ProxyVertexGrid, objectUp, ensureUniqueFrostGeometry, releaseFrostGeometry, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
 import { hostPxPerMm, nextLod, lodDefaults, type DropSweatLodOptions, type DropSweatPlayerOptions } from './DropSweatPlayer.ts';
 
 type Attr = BufferAttribute | InterleavedBufferAttribute;
@@ -314,7 +314,9 @@ export class DropSweatLive {
   private readonly seedAtAnchorFn: (tri: number, u: number, v: number) => number;
   private readonly ownsField: boolean;
   private readonly ownsWet: boolean;
+  private disposed = false;
   private readonly wetTexture: { needsUpdate: boolean; dispose(): void } | null = null;
+  private readonly ownsSeedAttr: boolean;
   private readonly restPos: Float32Array;
   private readonly rootBones: Object3D[] = [];
   // skinning du proxy : influences par sommet proxy (4) et matrices d'os de l'image (12 par os, repère de l'hôte)
@@ -369,7 +371,10 @@ export class DropSweatLive {
     this.anchors = { tri: new Int32Array(this.field.maxInstances), uv: new Float32Array(this.field.maxInstances * 2) };
 
     // givre (PLAN §13.4, §14.3) : attribut d'attente avant applyWetness ; géométrie isolée si partagée (6.1c)
-    if (!opts.wet && opts.wetness !== false) {
+    const multi = !opts.wet && opts.wetness !== false && Array.isArray(host.material);
+    if (multi) warn('DropSweatLive : hôte à plusieurs matériaux, humidité du support désactivée (séparer le maillage par matériau)');
+    this.ownsSeedAttr = !opts.wet && opts.wetness !== false && !multi;
+    if (this.ownsSeedAttr) {
       const uniqueGeo = ensureUniqueFrostGeometry(host, this);
       if (!uniqueGeo.getAttribute('dsFrost')) setFrostSeedAttribute(uniqueGeo, null, null);
     }
@@ -387,7 +392,7 @@ export class DropSweatLive {
 
     // humidité : carte rastérisée au fil des dépôts du solveur
     if (opts.wet) { this.wet = opts.wet; this.raster = null; this.ownsWet = false; }
-    else if (opts.wetness !== false && uvs) {
+    else if (opts.wetness !== false && uvs && !multi) {
       const res = opts.wetRes ?? 512;
       const raster = new WetMapRasterizer(this.proxy, res, res, 0.002);
       this.raster = raster;
@@ -398,7 +403,7 @@ export class DropSweatLive {
       this.wet = applyWetness(host, source, { dryTime: this.sim.p.dryTime, metersPerUV: mpu, microDensity, ...opts.wetness, uvChannel: ch });
       this.ownsWet = true;
     } else {
-      if (opts.wetness !== false) warn(`DropSweatLive : pas d'UV dans le canal ${ch} (${ch ? 'uv1' : 'uv'}) : humidité du support désactivée`);
+      if (opts.wetness !== false && !multi) warn(`DropSweatLive : pas d'UV dans le canal ${ch} (${ch ? 'uv1' : 'uv'}) : humidité du support désactivée`);
       this.wet = null; this.raster = null; this.ownsWet = false;
     }
     this.listen();
@@ -408,12 +413,12 @@ export class DropSweatLive {
    * Prépare le givre (base géométrique + seuils par sommet + attribut `dsFrost`) avant son activation (6.1c).
    */
   prepareFrostSync(): void {
-    if (this.frostReady) return;
+    if (this.frostReady || this.disposed) return;
     if (!this.frostBase) this.frostBase = frostGeometryBase(this.proxy);
     if (!this.frostGrid) this.frostGrid = new ProxyVertexGrid(this.proxy);
     const up = this.opts.frostUp ?? objectUp(this.host);
     this.frostSeeds = frostSeedFromBase(this.frostBase, up, this.frostSeeds ?? undefined);
-    if (!this.opts.wet && this.opts.wetness !== false) {
+    if (this.ownsSeedAttr) {
       const g = ensureUniqueFrostGeometry(this.host, this);
       if (!this.frostHostMap || this.frostHostMap.length !== g.getAttribute('position').count) {
         const pos = g.getAttribute('position');
@@ -443,10 +448,11 @@ export class DropSweatLive {
 
   /** Met à jour les seuils de givre pour une nouvelle orientation sans recalculer la géométrie de base (6.1c). */
   refreshFrostOrientation(up?: [number, number, number]): void {
+    if (this.disposed) return;
     if (!this.frostReady) { this.prepareFrostSync(); return; }
     const u = up ?? this.opts.frostUp ?? objectUp(this.host);
     this.frostSeeds = frostSeedFromBase(this.frostBase!, u, this.frostSeeds ?? undefined);
-    if (!this.opts.wet && this.opts.wetness !== false && this.frostHostMap) {
+    if (this.ownsSeedAttr && this.frostHostMap) {
       setFrostSeedAttributeFromIndex(this.host.geometry, this.frostHostMap, this.frostSeeds);
     }
   }
@@ -472,12 +478,13 @@ export class DropSweatLive {
 
   /** Avance la simulation de `deltaSeconds` (ticks fixes, bornés) et met à jour gouttes et humidité. */
   update(deltaSeconds: number, camera?: Camera): void {
+    if (this.disposed) return;
     const st = this.stats;
     const o = this.lodOpts;
     if (o.force !== undefined) this.lod = o.force;
     else if (camera) { st.pxPerMm = hostPxPerMm(this.host, camera, this.opts.renderer); this.lod = nextLod(this.lod, st.pxPerMm, o); }
     st.lod = this.lod;
-    const dt = Math.max(0, deltaSeconds);
+    const dt = Number.isFinite(deltaSeconds) ? Math.max(0, deltaSeconds) : 0;
     this.trackInertia(dt);
     st.ticks = 0; st.dropped = 0; st.stepMs = 0; st.poseMs = 0; st.rainMs = 0; st.fillMs = 0;
 
@@ -652,8 +659,12 @@ export class DropSweatLive {
     this.stats.instances = 0;
   }
 
+  /** Libère le mode live : champ de gouttes retiré, matériau et géométrie d'origine rendus. Un second appel ne fait rien. */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
-    if (this.ownsWet) this.wetTexture?.dispose();
+    if (this.ownsWet) { this.wet?.restore(); this.wetTexture?.dispose(); }
+    releaseFrostGeometry(this.host, this);
   }
 }

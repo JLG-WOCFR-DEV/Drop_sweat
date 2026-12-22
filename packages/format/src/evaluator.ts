@@ -9,7 +9,7 @@
  *   misc          fondu, chute (0 piste, 1 arc), graine (0..1), asymétrie
  * plus l'identifiant, la nature (0 piste, 1 arc) et le temps de piste (ticks) pour le débogage et les tests.
  */
-import { type DsweatFile, parseMeta, TRACK_CUT, TRACK_FADE_IN, ARC_LANDED } from './dsweat.ts';
+import { type DsweatFile, parseMeta, copiesOf, TRACK_CUT, TRACK_FADE_IN, ARC_LANDED } from './dsweat.ts';
 
 /** Surface sur laquelle les clés sont posées (pose de repos ou pose courante d'un maillage déformé). */
 export interface SurfaceSampler {
@@ -135,11 +135,8 @@ export class TrackEvaluator {
     const meta = parseMeta(file);
     this.tickRate = meta.tickRate;
     this.loopTicks = meta.loopTicks;
-    let span = 1;
-    const T = file.tracks, A = file.arcs;
-    for (let j = 0; j < T.count; j++) span = Math.max(span, T.t1[j] - T.t0[j]);
-    for (let j = 0; j < A.count; j++) span = Math.max(span, A.duration[j]);
-    this.copies = Math.floor(span / this.loopTicks) + 2;
+    const T = file.tracks;
+    this.copies = copiesOf(file, this.loopTicks);
     this.cursor = new Int32Array(T.count * this.copies);
     this.lastDir = new Float32Array(T.count * this.copies * 3).fill(NaN);
   }
