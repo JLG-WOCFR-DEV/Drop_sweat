@@ -947,7 +947,9 @@ else if (Q.has('dsweat')) {
 // ---------------------------------------------------------------- boucle
 const timer = new THREE.Timer();
 const hostQuat = new THREE.Quaternion();
-let acc = 0, frames = 0, lastUpload = 0, tickMs = 0;
+/** cadence du panneau et des textes : à chaque image, ils prenaient près de la moitié du JavaScript de la page */
+const PANEL_MS = 200;
+let acc = 0, frames = 0, lastUpload = 0, lastPanel = -Infinity, tickMs = 0;
 renderer.setAnimationLoop(() => {
   timer.update();
   const dt = Math.min(0.1, timer.getDelta());
@@ -1004,6 +1006,8 @@ renderer.setAnimationLoop(() => {
       live.raster.applyDilation();
       wetTex.needsUpdate = true; live.raster.dirty = false; lastUpload = now;
     }
+    if (now - lastPanel < PANEL_MS && !shot) return present();
+    lastPanel = now;
     const s = sim.stats;
     state.stats = `t ${(sim.tick * DT).toFixed(1)} s   gouttes ${sim.alive}   arcs ${sim.arcCount}\n` +
       `émises ${s.emitted}  fusions ${s.merged}  perles ${s.beads}\n` +
@@ -1015,7 +1019,11 @@ renderer.setAnimationLoop(() => {
       (player ? `
 fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${evalMs.toFixed(3)} ms` : '');
     if (!shot) hud.textContent = `${backend}  ${field.instanceCount} instances  ${state.source === 'file' && player ? 'fichier' : 'live'}`;
+    pane?.refresh();
   }
+  present();
+});
+function present() {
   controls.update();
   renderer.render(scene, camera);
   if (++frames >= 3 && bakeDone && !(window as any).__ready) {
@@ -1023,5 +1031,4 @@ fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${eval
     (window as any).__info = { uv: glb ? { channel: ts.uvChannel ?? 0, generated: glb.generatedUV, uv0: glb.uvAudit.ok ? 'ok' : glb.uvAudit.reasons.join(', ') } : null, clip: poseSrc ? { name: poseSrc.name, t: +clipTimeAt(sim.tick).toFixed(3) } : null, mask: painter && !painter.isFull() ? +painter.coverage().toFixed(3) : null, backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };
     (window as any).__ready = true;
   }
-  pane?.refresh();
-});
+}
