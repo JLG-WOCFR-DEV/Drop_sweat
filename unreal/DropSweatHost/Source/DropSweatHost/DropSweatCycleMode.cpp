@@ -520,13 +520,14 @@ void ADropSweatCycleMode::Finish()
 	const bool bOcclusion = PausedFrames > 0 && BackFirst == 0 && bFresh && BackMax <= FMath::Max(SteadyMax, 2) * 2 && BackDrawn == BackNum && BackNum > 0;
 	Json += FString::Printf(TEXT("\"occlusion\":{\"verdict\":\"%s\",\"offFrames\":%d,\"pausedFrames\":%d,\"steadyMaxImpacts\":%d,\"firstBackImpacts\":%d,\"firstBackMatchesFresh\":%s,\"backMaxImpacts\":%d,\"firstBackDrops\":%d,\"firstBackDrawn\":%d},\n"),
 		bOcclusion ? TEXT("réussi") : TEXT("échoué"), OffFrames, PausedFrames, SteadyMax, BackFirst, bFresh ? TEXT("true") : TEXT("false"), BackMax, BackNum, BackDrawn);
-	// 4. séchage 1 contre le matériau sec : écart au plus celui de deux captures du sec (+1 niveau)
+	// 4. séchage 1 contre le matériau sec : même écart que deux captures du sec entre elles. L'écart moyen est stable d'un
+	// lancement à l'autre (0,102 à 0,106 ; mouillé : 0,52) ; le maximum est celui d'un seul pixel bruité (6 à 15)
 	int32 MaxDry = -1, MaxNoise = -1, MaxWet = -1;
 	double MeanDry = 0, MeanNoise = 0, MeanWet = 0;
 	const FString DryJ = ImageDiff(ShotDry1, ShotBare1, MaxDry, MeanDry);
 	const FString NoiseJ = ImageDiff(ShotBare1, ShotBare2, MaxNoise, MeanNoise);
 	const FString WetJ = ImageDiff(ShotWet, ShotBare1, MaxWet, MeanWet);
-	const bool bDry = MaxDry >= 0 && MaxDry <= FMath::Max(MaxNoise, 0) + 1;
+	const bool bDry = MaxDry >= 0 && MeanDry <= MeanNoise + 0.01 && MaxDry <= 2 * FMath::Max(MaxNoise, 1);
 	Json += FString::Printf(TEXT("\"dryness\":{\"verdict\":\"%s\",\"dry1VsBare\":%s,\"bareVsBare\":%s,\"wetVsBare\":%s,\"pixels\":%d}\n}\n"),
 		bDry ? TEXT("réussi") : TEXT("échoué"), *DryJ, *NoiseJ, *WetJ, ShotBare1.Num());
 
