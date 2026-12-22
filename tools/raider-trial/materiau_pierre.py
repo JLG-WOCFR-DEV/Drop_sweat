@@ -6,7 +6,9 @@
 import unreal
 
 mel, eal, MP = unreal.MaterialEditingLibrary, unreal.EditorAssetLibrary, unreal.MaterialProperty
-SOURCE = '/Game/RaiderV17/Meteo/ExteriorWetness/MI_Pierre_claire_Photo_Bandes_Wet'
+# version d'essai de la façade (materiau_facade.py) si elle existe : l'appui suit alors la même teinte que le mur
+SOURCE = '/Game/DropSweatEssai/MI_Pierre_claire_Photo_Bandes_Wet'
+if not eal.does_asset_exist(SOURCE): SOURCE = '/Game/RaiderV17/Meteo/ExteriorWetness/MI_Pierre_claire_Photo_Bandes_Wet'
 MAT, INST = '/Game/DropSweatEssai/M_EssaiPierre', '/Game/DropSweatEssai/MI_EssaiPierre'
 for p in (INST, MAT):
     if eal.does_asset_exist(p): eal.delete_asset(p)

@@ -40,7 +40,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Lier une boucle à un maillage | `unreal/build.ps1 -Bind -Dsweat <f.dsweat> -Glb <f.glb> -Mesh /Game/…/SM_X [-Report f.json]` |
 | Capturer une liaison quelconque | `unreal/build.ps1 -Shots -Binding /Game/…/DSB_X` |
 | Parcours glb → Studio → Unreal → Web | `node tools/dist-check/run-pipeline.mjs` (19 contrôles, une dizaine de minutes) |
-| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre\|pierre` (`pierre` : après `tools/raider-trial/materiau_pierre.py`, lancé avec `-AllowCommandletRendering`) ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
+| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre\|pierre\|meteo` (`pierre` : après `tools/raider-trial/materiau_pierre.py` ; `meteo` : après `materiau_facade.py` puis `materiau_pierre.py` ; scripts lancés avec `-AllowCommandletRendering`) ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
 | Découper un glb exporté d'Unreal | `pnpm bake-cli:cut <in.glb> <out.glb> [--prim 1] [--box-ue x0,y0,z0,x1,y1,z1]` |
 | Banc de charge UE (6.3d) | `unreal/build.ps1 -Load plant\|character\|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights]` ; CSV et rapport dans `tools/bench/out/load-ue-*` ; matériaux secs par `-Content` |
 | Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build] [--no-pause]` (`--no-pause` : supports hors champ évalués, pour comparer) ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
@@ -141,7 +141,8 @@ Cocher ici, détailler dans le journal.
 | 6.5c Unreal, objet jamais vu | fait (22 décembre) |
 | 6.6d Interface du Studio | fait (22 décembre), « Matière du support » comprise |
 | 6.4b Pierre, peau et mouillé à distance | fait (22 décembre) : arrêt obligatoire, captures envoyées |
-| **6.5h Web, évaluation des supports visibles** | **à faire, lot suivant** (sauf autre choix après 6.4b) : 4,9 ms au p95 pour 35 plantes visibles, objectif 2 ms |
+| 6.4g Pierre assombrie selon la météo | fait (22 décembre) dans la copie de Raider : teinte 0,70 conseillée, à reporter dans le vrai projet |
+| **6.5h Web, évaluation des supports visibles** | **à faire, lot suivant** : 4,9 ms au p95 pour 35 plantes visibles, objectif 2 ms |
 | 6.5f GPU, gouttes | à faire : commencer par expliquer WebGPU 5,5 ms contre WebGL2 2,8 ms |
 | 6.5d Unreal, pose ; 6.5e Web, humidité | à faire, dans cet ordre, après 6.5f |
 | 6.6a Projet enregistré | à faire : passe avant les effets optionnels (réglages perdus à chaque fermeture) |

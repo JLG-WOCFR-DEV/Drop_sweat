@@ -3450,3 +3450,40 @@ Non mesuré : travelling continu (saute jugée à caméra fixe, niveau imposé),
 et enduit dans Raider, paquet Shipping, `run-pipeline.mjs`. Solveur inchangé : `golden` et `validate:physics` non relancés.
 
 Reste ouvert : arrêt obligatoire du §14.6, choix de la suite par l'utilisateur. Ordre prévu : 6.5h.
+
+## 2026-12-22 — Lot 6.4g : pierre assombrie selon la météo
+
+Fait : dans la copie de Raider, la teinte mouillée de toute la façade est devenue réglable (`materiau_facade.py`), puis
+comparée à trois forces (mode `meteo` de l'essai). Valeur conseillée : 0,70 au lieu de 0,80.
+
+Constaté : la proposition faite après 6.4b (relier `AbsorbMin` à la pluie) était mauvaise. Raider assombrit déjà 171
+emplacements avec l'humidité du sol. `AbsorbMin` aurait rendu l'appui plus sombre que le mur voisin. Le défaut était la force
+de l'effet, pas le lien avec la météo. Aucun changement du plugin, du lecteur Web ni du raccord C++.
+
+Luminance du mur mouillé par rapport au mur sec, même caméra, humidité du sol imposée à 0 puis à 1 :
+
+| Vue | 0,80 (Raider actuel) | 0,70 | 0,62 |
+| --- | --- | --- | --- |
+| après la pluie, 3,5 m, pierre | 0,77 | 0,62 | 0,49 |
+| après la pluie, 3,5 m, enduit | 0,80 | 0,67 | 0,56 |
+| orage, 3,5 m, pierre | 0,58 | 0,38 | 0,27 |
+| après la pluie, façade entière, pierre | 0,77 | 0,64 | 0,53 |
+| orage, façade entière, pierre | 0,78 | 0,70 | 0,62 |
+
+L'écart affiché est plus fort que la constante, car la courbe de tons écrase les zones sombres. À 0,62, le mur est presque
+noir sous l'orage.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Emplacements repris par l'essai | réussi | 171 sur 171, 5 instances |
+| Raccord entre l'appui et le mur à 3,5 m | réussi | aucune limite visible |
+| Chaîne sans valeur imposée (temps du sol × 20) | réussi | éclat parti en 3 s, humidité du sol encore à 0,79, puis 0 vers 14 s |
+
+Limites : l'éclairage dérive un peu entre deux captures (0,97 à 1,09 sur un sol qui ne mouille pas), et la dérive ne va pas
+dans le sens de l'effet après la pluie. Le porche s'assombrit comme le reste, même à l'abri : c'était déjà le cas dans Raider.
+Le sol clair devant la façade ne s'assombrit pas du tout sous la pluie : non traité, c'est maintenant l'écart le plus visible.
+
+Non mesuré : durée réelle (90 s et 300 s), coût GPU (une constante devenue paramètre), image à 0,80 contre le matériau
+d'origine de Raider.
+
+Reste ouvert : reporter 0,70 dans le vrai projet Raider, à la main de l'utilisateur. Lot suivant : 6.5h.

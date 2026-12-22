@@ -381,7 +381,67 @@ def pierre():
         if h: yield from cmd('hour', value=float(h)); yield from wait(3); yield from serie(f'soleil{h}', ('avant', 'apres'))
 
 
-MODES = {'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Lot 6.4g : teinte de toute la façade selon l'humidité du sol de Raider (materiau_facade.py, puis materiau_pierre.py).
+VUES_METEO = {
+    '3.5m': VUES_PIERRE['3.5m'],
+    'large': dict(x=300, y=1700, z=190, value=-90, pitch=3),
+}
+TEINTES = (.80, .70, .62)
+
+
+def meteo():
+    yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '12'))); yield from cmd('weather', preset='orage', transition=0)
+    w = S['world']; s = SUPPORTS['appui']
+    a = unreal.RaiderDropSweatSupport.spawn_support(w, unreal.Transform(unreal.Vector(*s['loc'])), charger(s['mesh']), charger(s['asset']), charger(s['binding']), charger('MI_EssaiPierre'))
+    lien, porteur, gouttes = (a.get_editor_property(k) for k in ('weather_link', 'carrier', 'drops'))
+    lien.set_editor_property('shelter_probe_offset', unreal.Vector(*s['abri']))
+    gouttes.set_editor_property('wet_map_at_lod2', True)
+    # un matériau dynamique par instance de façade, partagé par tous ses emplacements
+    mids, places = {}, 0
+    for c in list(unreal.ObjectIterator(unreal.StaticMeshComponent)):
+        try:
+            if c.get_world() != w: continue
+            for k, m in enumerate(c.get_materials()):
+                if not m or '/ExteriorWetness/' not in m.get_path_name(): continue
+                n = m.get_name()
+                if n not in mids: mids[n] = unreal.MaterialLibrary.create_dynamic_material_instance(w, charger(n))
+                c.set_material(k, mids[n]); places += 1
+        except Exception as e: log('facade', repr(e))
+    note('facade', {'emplacements': places, 'instances': sorted(mids)})
+    yield from wait(10)
+    for k, v in MATIERES['apres'].items(): porteur.get_material(0).set_scalar_parameter_value('DropSweat_' + k, v)
+
+    def teinte(v):
+        for m in list(mids.values()) + [porteur.get_material(0)]: m.set_scalar_parameter_value('RainTint', v)
+
+    def sol(v): yield from cmd('weather', set='GroundWetness', value=v)
+
+    for cond in ('orage', 'apres-pluie'):
+        if cond == 'apres-pluie':
+            yield from cmd('weather', preset='clair', transition=0); lien.set_editor_property('follow_rain', False)
+            gouttes.set_editor_property('intensity', 1.0); gouttes.set_editor_property('dryness', .75)
+        gouttes.set_editor_property('time_scale', 0.0)
+        for vue, p in VUES_METEO.items():
+            yield from cmd('flyto', **p); yield from wait(3)
+            yield from sol(0.0); yield from wait(.6); yield from capture(f'{cond}-{vue}-sec')
+            yield from sol(1.0)
+            for t in TEINTES: teinte(t); yield from wait(.6); yield from capture(f'{cond}-{vue}-{t:.2f}')
+        gouttes.set_editor_property('time_scale', 1.0)
+    # chaîne complète, sans valeur imposée : pluie, arrêt, séchage (mémoire du sol accélérée 20 fois)
+    yield from cmd('weather', clear_forces=True); console('kerg.Weather.TimeScale 0.05'); lien.set_editor_property('follow_rain', True)
+    lien.set_editor_property('dry_after_rain_seconds', 3.0); yield from cmd('flyto', **VUES_METEO['3.5m'])
+    suivi = []
+    for cond, duree in (('orage', 7), ('clair', 18)):
+        yield from cmd('weather', preset=cond, transition=0); t0 = S['t']; n = 0
+        while S['t'] < t0 + duree:
+            suivi.append([cond, round(S['t'] - t0, 1), round((state().get('weather_v17') or {}).get('ground_wetness', -1), 3),
+                          round(gouttes.get_editor_property('dryness'), 2), round(gouttes.get_editor_property('intensity'), 2)])
+            yield from wait(1.5); n += 1
+            if cond == 'clair' and n == 4: yield from capture('chaine-4-sechage')
+    note('chaine', suivi); yield from capture('chaine-sec')
+
+
+MODES = {'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

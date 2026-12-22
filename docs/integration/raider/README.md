@@ -31,6 +31,12 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   dernière pluie est maintenant gardée pendant `DryAfterRainSeconds` : gouttes et film partent, puis la teinte.
 - **Pierre.** `tools/raider-trial/materiau_pierre.py` duplique le matériau de façade et y insère `MF_DropSweat_Wetness` :
   c'est le modèle à suivre pour un vrai support, à la place du film translucide.
+- **Façade mouillée (6.4g).** Raider assombrit déjà pierre et enduit avec l'humidité du sol, mais peu. Pour que cela se
+  voie à 3,5 m : ouvrir `/Game/RaiderV17/Meteo/ExteriorWetness/M_Exterieur_BandesPierre_R1_Wet`, nœud « Base color wet
+  scale », entrée `B` : remplacer 0,80 par 0,70, puis enregistrer. Les 5 instances et les 171 emplacements suivent. Reporter
+  aussi la valeur dans `COLOR_SCALE` de `Tools/FluidWeather/build_raider_wet_materials.py`, dont le contrôle refuse sinon le
+  matériau modifié. Un support DropSweat dont le matériau vient de cette façade suit la même teinte : laisser `AbsorbMin`
+  à 0, sinon il devient plus sombre que le mur.
 - **Vitrages.** Les vitres de Raider sont des plans à une face tournés vers l'intérieur, en matériau opaque (invisibles
   depuis la cour). Un bake du vitrage pose les gouttes côté intérieur : retourner le porteur (échelle Y −1, le plan
   étant à y = 0 dans le repère du vantail).
