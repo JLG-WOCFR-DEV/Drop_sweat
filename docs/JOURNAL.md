@@ -3311,3 +3311,12 @@ Constaté :
 | Surcoût GPU Unreal (`build.ps1 -Load plant -Count 1 -Pairs 3 -LoadFrames 1000`, 1440p) | réussi | Δ GPU gouttes **`+0,016 ms`** (médiane `+0,028 ms`, 0/9 passage perturbé ; composant p95 `0,060 ms`, sous le budget `0,5 ms` et `≤ 0,03 ms` vs 6.3d) |
 
 Reste ouvert : lot suivant **`6.4b`** (pierre, peau et mouillé à distance).
+
+## 2026-12-22 — Solveur Rust : contrôle des bornes rétabli
+
+- `at!` et `put!` (`crates/drop-sweat-sim/src/js.rs`) contrôlent de nouveau les bornes, retirées à l'étape 4.6. Un mauvais
+  indice arrête le module avec une erreur au lieu de lire ou d'écrire ailleurs en silence. Module WebAssembly recompilé.
+- Coût mesuré sous Node 22 (V8), `LeePerrySmith-m.glb`, 1 200 ticks après 1 200 de chauffe, tours alternés contre la
+  version sans contrôle et une copie témoin de celle-ci : `sweat` +0,8 % et +1,5 % (témoin +0,8 % et −0,9 %), `dew` +1,3 %,
+  `storm` +0,5 %, `lightRain` +2,0 % et +0,2 %, `condensation` −0,1 %, `viscous` −0,2 %, `leafRain` −0,7 %. États finaux
+  identiques au bit près sur les 7 presets. Non mesuré : navigateurs, natif.

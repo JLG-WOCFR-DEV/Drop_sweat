@@ -26,14 +26,14 @@ pub fn or(a: f64, b: f64) -> f64 { if a == 0.0 || a.is_nan() { b } else { a } }
 #[inline(always)]
 pub fn sq(x: f64) -> f64 { x * x }
 
-/// Lecture sans contrôle de bornes dans les boucles chaudes (contrôlée en debug). Les indices viennent des structures
-/// du solveur lui-même (grilles, cases), toujours dans les bornes.
+/// Lecture dans les boucles chaudes, bornes contrôlées : un mauvais indice arrête le module au lieu de lire ailleurs en
+/// silence. Coût mesuré le 22 décembre 2026 : 0 à 1,5 % (docs/JOURNAL.md).
 #[macro_export]
 macro_rules! at {
-    ($v:expr, $i:expr) => {{ let i = $i; let v = &$v; debug_assert!(i < v.len()); unsafe { *v.get_unchecked(i) } }};
+    ($v:expr, $i:expr) => { $v[$i] };
 }
-/// Écriture sans contrôle de bornes (contrôlée en debug).
+/// Écriture, bornes contrôlées.
 #[macro_export]
 macro_rules! put {
-    ($v:expr, $i:expr, $x:expr) => {{ let i = $i; let x = $x; let v = &mut $v; debug_assert!(i < v.len()); unsafe { *v.get_unchecked_mut(i) = x; } }};
+    ($v:expr, $i:expr, $x:expr) => { $v[$i] = $x };
 }
