@@ -72,21 +72,21 @@ try {
     const s = window.__studio;
     // Sélectionner 'dew' via le <select> Tweakpane
     const selects = Array.from(document.querySelectorAll('select'));
-    const presetSelect = selects.find((el) => Array.from(el.options).some((o) => o.value === 'dew'));
+    const presetSelect = selects.find((el) => Array.from(el.options).some((o) => o.value === 'rosée'));
     if (!presetSelect) throw new Error('select preset introuvable');
-    presetSelect.value = 'dew';
+    presetSelect.value = 'rosée';
     presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
     const dewDensity = s.getSimParams().siteDensity;
 
     // Passer sur 'leafRain' via le <select>
-    presetSelect.value = 'leafRain';
+    presetSelect.value = 'pluie sur feuille';
     presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
     const leafAngle = s.getSimParams().contactAngle;
 
     // Changer de scène (sphere -> plane) via le <select>
-    const sceneSelect = selects.find((el) => Array.from(el.options).some((o) => o.value === 'plane'));
+    const sceneSelect = selects.find((el) => Array.from(el.options).some((o) => o.value === 'plan incliné'));
     if (!sceneSelect) throw new Error('select scene introuvable');
-    sceneSelect.value = 'plane';
+    sceneSelect.value = 'plan incliné';
     sceneSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 200));
 
@@ -96,7 +96,7 @@ try {
     const matAfterScene = s.getMaterialUniforms();
 
     // Retour à sphere + sweat courte boucle (5 s) pour tester les bakes rapidement
-    sceneSelect.value = 'sphere';
+    sceneSelect.value = 'sphère';
     sceneSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await new Promise((r) => setTimeout(r, 200));
     s.applyPreset('sweat');

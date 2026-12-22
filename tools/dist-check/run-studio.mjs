@@ -119,6 +119,63 @@ try {
       check('aucune erreur de page', errors.length === 0, errors[0]);
       await page.close();
     })(),
+    (async () => {
+      // panneau : l'essentiel visible à 1280 × 720, unités lisibles, contrôles sans objet cachés, clavier
+      const { page, errors } = await open('?scene=ledge&preset=storm&p=' + encodeURIComponent('{"loopDuration":3,"maxDrops":400}'));
+      const seen = (text) => page.evaluate((t) => {
+        const el = [...document.querySelectorAll('.tp-btnv_t, .tp-lblv_l, .tp-fldv_t')].find((e) => e.textContent.trim() === t);
+        if (!el) return 'absent';
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight ? 'visible' : 'caché';
+      }, text);
+      const first = await Promise.all(['support', 'ambiance', 'état', 'Baker la boucle', 'Télécharger .dsweat', 'Diagnostic'].map(seen));
+      check('1280 × 720 : support, ambiance et bake visibles sans défiler', first.every((v) => v === 'visible'), first.join(', '));
+      const other = await Promise.all(['animation', 'inclinaison (°)', 'affichage', 'Annuler le bake'].map(seen));
+      check('contrôles sans objet cachés (glb, plan, fichier, annulation)', other.every((v) => v !== 'visible'), other.join(', '));
+
+      await page.locator('.tp-fldv_t', { hasText: 'Réglages (nouveau bake)' }).click();
+      await page.locator('.tp-fldv_t', { hasText: 'Traînées' }).click();
+      const film = page.locator('.tp-lblv', { hasText: 'film (µm)' }).locator('input[type="text"]');
+      const shown = await film.inputValue();
+      const state = () => page.evaluate(() => ({ film: window.__studio.params.filmThickness, bake: window.__studio.getBakeStatus(), hud: document.getElementById('hud-bake').textContent, playing: window.__studio.state.playing, fp: window.__studio.getCurrentFingerprint() }));
+
+      // bake au clavier, alors que le dernier clic était sur un dossier du panneau
+      await page.keyboard.press('b');
+      await page.waitForFunction(() => window.__studio.getBakeStatus() !== 'en cours', null, { timeout: 60000 });
+      await page.waitForTimeout(300);
+      const done = await state();
+      await film.fill('12.5'); await film.press('Enter');
+      const changed = await state();
+      await film.fill('8'); await film.press('Enter');
+      const back = await state();
+      check('film affiché en µm, écrit en mètres', Number(shown) === 8 && changed.film === 1.25e-5, `${shown} µm, puis ${changed.film} m`);
+      check('touche B : bake ; réglage changé : obsolète ; remis : prêt, même empreinte', done.bake === 'prêt' && /prêt/.test(done.hud) && changed.bake === 'obsolète' && back.bake === 'prêt' && back.fp === done.fp, `${done.bake}, ${changed.bake}, ${back.bake}`);
+      check('fichier baké : choix d\'affichage proposé', (await page.locator('.tp-lblv_l', { hasText: 'affichage' }).isVisible()));
+
+      // une lettre tapée dans un champ n'est pas un raccourci ; ailleurs, si
+      await film.focus(); await page.keyboard.press(' ');
+      const typing = (await state()).playing;
+      await page.locator('#view').click({ position: { x: 200, y: 300 } });
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press(' ');
+      const paused = (await state()).playing;
+      await page.keyboard.press('?');
+      check('raccourcis : espace met en pause hors saisie, ? montre l\'aide', typing === true && paused === false && await page.locator('#help').isVisible());
+
+      const scale = await page.evaluate(async () => {
+        const s = window.__studio;
+        [...document.querySelectorAll('.tp-fldv_t')].find((e) => /Taille/.test(e.textContent)).closest('button').click();
+        await new Promise((r) => setTimeout(r, 500));
+        [...document.querySelectorAll('.tp-btnv_t')].find((e) => /Voir à cette/.test(e.textContent)).closest('button').click();
+        await new Promise((r) => setTimeout(r, 300));
+        const { distance, fov, width } = s.gameView;
+        const game = width / (2 * distance * Math.tan(fov * Math.PI / 360)), here = innerHeight / (2 * s.getCameraDistance() * Math.tan(35 * Math.PI / 360));
+        return { report: s.gameView.report, ratio: here / game };
+      });
+      check('taille à l\'écran : bilan et vue à la même échelle que le jeu', /px/.test(scale.report) && Math.abs(scale.ratio - 1) < 0.01, scale.report.split('\n').join(' ; '));
+      check('panneau : aucune erreur de page', errors.length === 0, errors[0]);
+      await page.close();
+    })(),
   ]);
 } finally {
   await browser?.close();

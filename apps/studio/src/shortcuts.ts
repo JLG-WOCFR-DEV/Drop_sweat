@@ -1,0 +1,29 @@
+// Raccourcis clavier du Studio. Sans effet pendant une saisie ni avec Ctrl, Alt ou Cmd (gestes du navigateur).
+export type Action = 'play' | 'step' | 'restart' | 'bake' | 'paint' | 'smaller' | 'larger' | 'panel' | 'help';
+
+/** touche → action ; caractères, et non positions : les mêmes sur AZERTY et QWERTY */
+const KEYS: Record<string, Action> = {
+  ' ': 'play', ArrowRight: 'step', r: 'restart', b: 'bake', p: 'paint', '-': 'smaller', '+': 'larger', '=': 'larger', h: 'panel', '?': 'help',
+};
+export const HELP: [string, string][] = [
+  ['Espace', 'lecture ou pause'], ['→', 'avancer d\'un pas (1/120 s)'], ['R', 'recommencer'], ['B', 'baker la boucle'],
+  ['P', 'pinceau du masque'], ['+ et −', 'taille du pinceau'], ['H', 'cacher ou montrer le panneau'], ['?', 'cette aide'],
+];
+
+export interface KeyLike { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean; repeat: boolean }
+
+/** où est le focus : saisie (toutes les touches lui reviennent), bouton ou case (la barre d'espace seulement), ailleurs */
+export type Focus = 'field' | 'button' | 'none';
+
+export function actionOf(e: KeyLike, focus: Focus): Action | null {
+  if (focus === 'field' || (focus === 'button' && e.key === ' ') || e.ctrlKey || e.altKey || e.metaKey) return null;
+  const a = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key] ?? null;
+  // touche tenue : utile pour avancer et pour la taille du pinceau seulement
+  return e.repeat && a !== 'step' && a !== 'smaller' && a !== 'larger' ? null : a;
+}
+
+export function focusOf(t: EventTarget | null): Focus {
+  if (!(t instanceof Element)) return 'none';
+  if (t.closest('button, input[type="checkbox"]')) return 'button';
+  return t.closest('input, select, textarea, [contenteditable]') ? 'field' : 'none';
+}

@@ -8,16 +8,32 @@
 <style>
   html, body { margin: 0; height: 100%; background: #101214; color: #ddd; font: 12px/1.4 system-ui, sans-serif; overflow: hidden; }
   #view { position: fixed; inset: 0; }
-  #hud { position: fixed; left: 8px; bottom: 8px; padding: 4px 8px; background: #0008; border-radius: 4px; pointer-events: none; white-space: pre; font-family: ui-monospace, monospace; }
+  #hud { position: fixed; left: 8px; bottom: 8px; display: flex; gap: 8px; align-items: center; padding: 4px 4px 4px 10px; background: #14181cd9; border-radius: 6px; pointer-events: none; font-variant-numeric: tabular-nums; }
+  #hud-bake { padding: 2px 8px; border-radius: 4px; background: #343b42; color: #e8eaed; }
+  #hud-bake[data-state="prêt"] { background: #1d4d33; }
+  #hud-bake[data-state="obsolète"] { background: #66470f; }
+  #hud-bake[data-state="en cours"] { background: #1f4468; }
+  #hud-bake[data-state="échec"] { background: #6b2326; }
+  #hud-help { padding-right: 6px; color: #aab2ba; }
+  #help { position: fixed; left: 8px; bottom: 48px; display: grid; grid-template-columns: auto auto; gap: 6px 14px; padding: 14px 18px; background: #1b2025f2; border: 1px solid #3b4650; border-radius: 6px; font-size: 13px; cursor: pointer; }
+  #help[hidden] { display: none; }
+  #help kbd { font: inherit; color: #fff; }
+  #drop { position: fixed; inset: 12px; display: none; place-items: center; border: 2px dashed #7fa7c9; border-radius: 10px; background: #0f151bcc; color: #fff; font-size: 18px; pointer-events: none; }
+  body.dragging #drop { display: grid; }
+  .tp-dfwv { width: 300px !important; max-height: calc(100vh - 16px); overflow-y: auto; }
+  /* textes sur plusieurs lignes : toute la largeur du panneau, sans colonne de titre */
+  .tp-lblv:has(.tp-mllv) .tp-lblv_l { display: none; }
+  .tp-lblv:has(.tp-mllv) .tp-lblv_v { width: 100%; }
   #notice { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(620px, 60vw); padding: 8px 14px; border-radius: 6px; background: #22282e; border: 1px solid #3b4650; color: #e8eaed; font-size: 13px; cursor: pointer; }
   #notice[data-kind="error"] { background: #40181a; border-color: #a2484c; }
   #notice[data-kind="busy"] { cursor: progress; }
-  body.shot #hud, body.shot #notice, body.shot .tp-dfwv { display: none !important; }
+  body.shot #hud, body.shot #help, body.shot #notice, body.shot .tp-dfwv { display: none !important; }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
-<div id="hud"></div>
+<div id="hud"><span id="hud-text"></span><span id="hud-bake"></span><span id="hud-help">? : raccourcis</span></div>
+<div id="drop">Déposer un modèle .glb ou une boucle .dsweat</div>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

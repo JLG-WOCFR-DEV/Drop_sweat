@@ -1,15 +1,18 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Pane } from 'tweakpane';
 import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
-import { PRESETS, PRESET_NAMES, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
+import { PRESETS, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
 import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
 import { MaskPainter } from './maskPaint.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, PosedProxy, type LiveSim } from './simBridge.ts';
 import { loadGlbScene, sampleSkinPose, type GlbScene } from './glbScene.ts';
 import { kindOfFile, supportMismatch } from './loopFile.ts';
+import { buildPanel, type Panel } from './panel.ts';
+import { describeView, distanceForScale, dropDiameters, pxPerMm } from './screenSize.ts';
+import { actionOf, focusOf, HELP } from './shortcuts.ts';
+import { PRESET_LABELS } from './controls.ts';
 import { notify, clearNotice, reasonOf } from './notice.ts';
 import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSnapshot, type BakeStatus } from './bakeState.ts';
 
@@ -21,7 +24,7 @@ if (shot) document.body.classList.add('shot');
 
 // ---------------------------------------------------------------- rendu
 const canvas = document.getElementById('view') as HTMLCanvasElement;
-const hud = document.getElementById('hud')!;
+const hudText = document.getElementById('hud-text')!, hudBake = document.getElementById('hud-bake')!;
 const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, forceWebGL: Q.get('webgl') === '1' });
 renderer.setPixelRatio(shot ? 1 : Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -147,9 +150,9 @@ let inFlightBake: BakeSnapshot | null = null;
 let bakedSnapshot: BakeSnapshot | null = null;
 let bakeDone = !Q.has('bake');
 /** panneau Tweakpane, construit après la première scène (null d'ici là, et toujours en mode capture) */
-let pane: any = null;
-let downloadBtn: any = null;
-let cancelBakeBtn: any = null;
+let pane: Panel | null = null;
+/** caméra du jeu pour laquelle la boucle est réglée (dossier « Taille à l'écran du jeu ») */
+const gameView = { distance: 2, fov: 90, width: 2560, renderScale: 67, report: '' };
 let evalMs = 0;
 let ts: TestScene = state.scene === 'glb' ? buildScene('sphere') : buildScene(state.scene, { tilt: state.tilt });
 let painter: MaskPainter | null = null;
@@ -387,9 +390,11 @@ function applyDisplayPose() {
   if (poseSrc && posed) { poseSrc.sample(t, posed.pos); posed.update(); }
 }
 
-addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
 addEventListener('drop', async (e) => {
   e.preventDefault();
+  document.body.classList.remove('dragging');
   const f = e.dataTransfer?.files?.[0];
   if (f) await openFile(f.name, await f.arrayBuffer());
 });
@@ -432,101 +437,54 @@ const warmMs = performance.now() - t0;
 
 // ---------------------------------------------------------------- interface
 if (!shot) {
-  pane = new Pane({ title: 'Drop_sweat Studio' }) as any;
-  const fScene = pane.addFolder({ title: 'Scène' });
-  fScene.addBinding(state, 'scene', { options: Object.fromEntries([...SCENES, 'glb'].map((s) => [s, s])) }).on('change', () => rebuildScene());
-  fScene.addBinding(state, 'animate', { label: 'animation (glb)' }).on('change', () => { rebuildSim(); });
-  fScene.addBinding(state, 'glbInfo', { readonly: true, multiline: true, rows: 4, label: 'glb' });
-  fScene.addButton({ title: 'Exporter le glb (atlas de traînées)' }).on('click', () => { void downloadGlb(); });
-  fScene.addBinding(state, 'cam', { options: { front: 'front', close: 'close', side: 'side', under: 'under', seam: 'seam', pole: 'pole', top: 'top' } }).on('change', () => setCam(state.cam));
-  fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison plan' }).on('change', () => { if (state.scene === 'plane') rebuildScene(); });
-  fScene.addBinding(sun.position, 'x', { min: -1, max: 1, label: 'soleil x' });
-  fScene.addBinding(sun.position, 'z', { min: -1, max: 1, label: 'soleil z' });
-
-  const fSim = pane.addFolder({ title: 'Simulation' });
-  fSim.addBinding(state, 'preset', { options: Object.fromEntries(PRESET_NAMES.map((s) => [s, s])) }).on('change', () => {
-    applyPreset(state.preset);
+  pane = buildPanel({
+    state, params, aspect, sun: sun.position, view: gameView, scenes: SCENES,
+    actions: {
+      rebuildScene: () => { void rebuildScene(); }, rebuildSim, exportGlb: () => { void downloadGlb(); }, setCam: () => setCam(state.cam), applyPreset, syncAspect,
+      setSeed: () => { params.seed = state.seed; rebuildSim(); }, paramChanged,
+      refog: () => { fogStart = live ? live.sim.tick * DT : 0; }, gameView: viewLikeGame,
+      setPaintMode, showMask: () => { maskOverlay.value = state.showMask ? 1 : 0; },
+      fillMask: (v) => { painter!.fill(v); commitMask(); }, invertMask: () => { painter!.invert(); commitMask(); },
+      startBake, cancelBake: () => cancelBake(true), downloadBake, refreshBakeStatus, applyWetSource,
+    },
   });
-  fSim.addBinding(state, 'seed', { min: 1, max: 999, step: 1 }).on('change', () => { params.seed = state.seed; rebuildSim(); });
-  fSim.addBinding(state, 'playing', { label: 'lecture' });
-  fSim.addBinding(state, 'speed', { min: 0.25, max: 4, label: 'vitesse' });
-  fSim.addBinding(state, 'intensity', { min: 0, max: 1, label: 'intensité' });
-  fSim.addButton({ title: 'Redémarrer' }).on('click', () => rebuildSim());
-  fSim.addButton({ title: 'Pas à pas (1 tick)' }).on('click', () => stepSim(1));
-  fSim.addButton({ title: '+5 s' }).on('click', () => stepSim(600));
-
-  const live_ = (k: keyof DropParams, o: any = {}, rebuild = false) => (f: any) => f.addBinding(params, k, o).on('change', () => {
-    if (!live) return;
-    if (rebuild) rebuildSim(); else { live.sim.p = { ...params, gravity: live.sim.p.gravity }; live.sim.applyParams(); live.sim.setGravity(...objectGravity()); refreshBakeStatus(); }
-    if (k === 'dryTime' && wet) wet.uniforms.dryTime.value = params.dryTime;
-    if (k === 'contactAngle' && field) field.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
-  });
-  const fE = pane.addFolder({ title: 'Émission', expanded: false });
-  live_('mode', { options: { sueur: 'sweat', pluie: 'rain', les_deux: 'both' } }, true)(fE);
-  live_('siteDensity', { min: 1000, max: 150000, step: 500 }, true)(fE);
-  live_('growthRate', { min: 1e-11, max: 5e-9 })(fE);
-  live_('rainRate', { min: 0, max: 120 }, true)(fE);
-  const fG = pane.addFolder({ title: 'Glisse', expanded: false });
-  live_('pinRadius', { min: 0.5, max: 4 })(fG);
-  live_('wetPinScale', { min: 0.05, max: 1 })(fG);
-  live_('mobility', { min: 0.01, max: 0.6 })(fG);
-  live_('wanderAmp', { min: 0, max: 1.5 })(fG);
-  live_('wanderFreq', { min: 10, max: 400 })(fG);
-  live_('wetAttract', { min: 0, max: 3 })(fG);
-  const fT = pane.addFolder({ title: 'Traînées', expanded: false });
-  live_('filmThickness', { min: 0, max: 5e-5 })(fT);
-  live_('trailWidth', { min: 0.2, max: 1.2 })(fT);
-  live_('dryTime', { min: 0.5, step: 0.5 })(fT);
-  live_('beadFraction', { min: 0, max: 1 })(fT);
-  live_('evaporation', { min: 0, max: 5e-5 })(fT);
-  const fS = pane.addFolder({ title: 'Surplombs', expanded: false });
-  live_('hangRadius', { min: 1, max: 5 })(fS);
-  live_('detachFraction', { min: 0.1, max: 1 })(fS);
-  live_('edgeAngle', { min: 10, max: 120 })(fS);
-  live_('edgeEscapeSpeed', { min: 0, max: 1 })(fS);
-  const fA = pane.addFolder({ title: 'Aspect', expanded: false });
-  live_('contactAngle', { min: 20, max: 140 })(fA);
-  const aspect_ = (k: keyof typeof aspect, o: any = {}) => fA.addBinding(aspect, k, o).on('change', () => syncAspect());
-  aspect_('refract', { min: 0, max: 3, label: 'réfraction' });
-  aspect_('rimDark', { min: 0, max: 1, label: 'bord sombre' });
-  aspect_('darken', { min: 0, max: 1, label: 'assombrissement' });
-  aspect_('porosity', { min: 0, max: 1, label: 'porosité' });
-  aspect_('filmHeight', { min: 0, max: 5, label: 'relief film' });
-  aspect_('microDensity', { min: 0, max: 1, label: 'micro-condensation' });
-  aspect_('regrowTime', { min: 0.5, max: 30, label: 'repousse (s)' });
-  aspect_('condensation', { min: 0, max: 1, label: 'buée' });
-  aspect_('fogScale', { min: 0.3, max: 3, label: 'taille buée' });
-  aspect_('fogVeil', { min: 0, max: 2, label: 'voile' });
-  fA.addBinding(state, 'frost', { min: 0, max: 1, label: 'givre' });
-  fA.addBinding(state, 'frostRate', { min: -0.2, max: 0.2, label: 'vitesse givre /s' });
-  fA.addButton({ title: 'Rembuer' }).on('click', () => { fogStart = live ? live.sim.tick * DT : 0; });
-  aspect_('caustic', { min: 0, max: 2, label: 'caustique' });
-  aspect_('capillaryLength', { min: 0.0005, max: 0.01, step: 0.0001, label: 'long. capillaire (m)' });
-  aspect_('sag', { min: 0, max: 3, label: 'affaissement' });
-  const fM = pane.addFolder({ title: 'Masque', expanded: state.paint || state.showMask });
-  fM.addBinding(state, 'paint', { label: 'pinceau' }).on('change', () => setPaintMode());
-  fM.addBinding(state, 'brushMode', { options: { peindre: 'paint', effacer: 'erase' }, label: 'mode' });
-  fM.addBinding(state, 'brushMm', { min: 2, max: 80, step: 1, label: 'rayon (mm)' });
-  fM.addBinding(state, 'brushStrength', { min: 0.05, max: 1, label: 'force' });
-  fM.addBinding(state, 'showMask', { label: 'afficher' }).on('change', () => { maskOverlay.value = state.showMask ? 1 : 0; });
-  fM.addButton({ title: 'Tout émettre' }).on('click', () => { painter!.fill(1); commitMask(); });
-  fM.addButton({ title: 'Rien' }).on('click', () => { painter!.fill(0); commitMask(); });
-  fM.addButton({ title: 'Inverser' }).on('click', () => { painter!.invert(); commitMask(); });
-  fM.addBinding(state, 'maskInfo', { readonly: true, label: '' });
-
-  const fB = pane.addFolder({ title: 'Bake' });
-  fB.addBinding(state, 'bakeStatus', { readonly: true, label: 'état' });
-  fB.addButton({ title: 'Baker la boucle' }).on('click', () => startBake());
-  cancelBakeBtn = fB.addButton({ title: 'Annuler le bake' }).on('click', () => cancelBake(true));
-  fB.addBinding(state, 'bakeRes', { options: { '1024²': 1024, '2048²': 2048, '4096²': 4096 }, label: 'carte' }).on('change', () => refreshBakeStatus());
-  fB.addBinding(state, 'showBaked', { label: 'carte bakée' }).on('change', () => applyWetSource());
-  fB.addBinding(state, 'source', { options: { live: 'live', fichier: 'file' }, label: 'lecture' }).on('change', () => applyWetSource());
-  fB.addBinding(state, 'periodic', { label: 'forçage périodique' }).on('change', () => rebuildSim());
-  downloadBtn = fB.addButton({ title: 'Télécharger .dsweat' }).on('click', () => downloadBake());
-  fB.addBinding(state, 'bake', { readonly: true, multiline: true, rows: 7, label: '' });
-  const fD = pane.addFolder({ title: 'Diagnostic' });
-  fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 7, label: '' });
+  installKeyboard();
   updateBakeButtons();
+}
+
+/** réglage du solveur changé dans le panneau */
+function paramChanged(k: keyof DropParams, rebuild: boolean) {
+  if (!live) return;
+  if (rebuild) rebuildSim(); else { live.sim.p = { ...params, gravity: live.sim.p.gravity }; live.sim.applyParams(); live.sim.setGravity(...objectGravity()); refreshBakeStatus(); }
+  if (k === 'dryTime' && wet) wet.uniforms.dryTime.value = params.dryTime;
+  if (k === 'contactAngle' && field) field.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
+}
+/** recule la caméra, dans sa direction actuelle, jusqu'à montrer le support à la même échelle que l'écran du jeu */
+function viewLikeGame() {
+  const d = Math.min(camera.far * 0.9, distanceForScale(pxPerMm(gameView), camera.fov, innerHeight));
+  camera.position.sub(controls.target).setLength(d).add(controls.target);
+  controls.update();
+}
+function installKeyboard() {
+  const help = document.createElement('div');
+  help.id = 'help'; help.hidden = true;
+  help.append(...HELP.flatMap(([k, what]) => { const a = document.createElement('kbd'), b = document.createElement('span'); a.textContent = k; b.textContent = what; return [a, b]; }));
+  help.addEventListener('click', () => { help.hidden = true; });
+  document.body.append(help);
+  addEventListener('keydown', (e) => {
+    const action = actionOf(e, focusOf(e.target));
+    if (!action) return;
+    e.preventDefault();
+    if (action === 'play') state.playing = !state.playing;
+    else if (action === 'step') { state.playing = false; stepSim(1); }
+    else if (action === 'restart') rebuildSim();
+    else if (action === 'bake') { if (activeWorker) cancelBake(true); else startBake(); }
+    else if (action === 'paint') { state.paint = !state.paint; setPaintMode(); }
+    else if (action === 'smaller' || action === 'larger') state.brushMm = Math.min(80, Math.max(2, Math.round(state.brushMm * (action === 'larger' ? 1.15 : 1 / 1.15) + (action === 'larger' ? 0.5 : -0.5))));
+    else if (action === 'panel') pane?.toggle();
+    else help.hidden = !help.hidden;
+    pane?.refresh();
+  });
 }
 
 // ---------------------------------------------------------------- masque peint
@@ -625,8 +583,17 @@ function currentBakeFingerprint(): string {
 }
 
 function updateBakeButtons() {
-  if (downloadBtn) downloadBtn.disabled = state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot;
-  if (cancelBakeBtn) cancelBakeBtn.disabled = !activeWorker;
+  pane?.setBake({ canDownload: state.bakeStatus === 'prêt' && !!baked && !!bakedSnapshot, running: !!activeWorker });
+  updateHud();
+}
+
+/** en bas à gauche : ce qui est affiché, et l'état du bake sans ouvrir son dossier */
+function updateHud() {
+  if (shot || !live) return;
+  const file = state.source === 'file' && player;
+  hudText.textContent = `${PRESET_LABELS[state.preset] ?? state.preset} · ${file ? `fichier baké ${player!.time.toFixed(1)} s` : `simulation ${(live.sim.tick * DT).toFixed(1)} s`} · ${field?.instanceCount ?? 0} gouttes${state.playing ? '' : ' · pause'}`;
+  hudBake.dataset.state = state.bakeStatus;
+  hudBake.textContent = state.bakeStatus === 'en cours' ? state.bake.split('\n')[0] : `bake ${state.bakeStatus}`;
 }
 
 function refreshBakeStatus() {
@@ -855,7 +822,7 @@ async function downloadGlb() {
   refreshBakeStatus,
   getBakeStatus: () => state.bakeStatus,
   getBakeFilename: () => (state.bakeStatus === 'prêt' && baked && bakedSnapshot ? bakedFilename(bakedSnapshot) : null),
-  isDownloadDisabled: () => (downloadBtn ? Boolean(downloadBtn.disabled) : state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot),
+  isDownloadDisabled: () => (pane ? pane.downloadDisabled() : state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot),
   getBakedBytes: () => (state.bakeStatus === 'prêt' && baked ? Array.from(baked) : null),
   getCurrentFingerprint: () => currentBakeFingerprint(),
   getSimParams: () => (live ? { ...live.sim.p } : null),
@@ -907,6 +874,8 @@ async function downloadGlb() {
     out.sort((a, b) => b.rPx - a.rPx);
     return out.slice(0, 16);
   },
+  gameView,
+  getCameraDistance: () => camera.position.distanceTo(controls.target),
   setMaskFraction: (v: number) => { if (!painter) return; painter.fill(v); commitMask(); },
   openFile: (name: string, bytes: number[]) => openFile(name, new Uint8Array(bytes).buffer),
   getSupport: () => ({ scene: state.scene, file: glb?.file ?? null, textures: (renderer.info.memory as { textures: number }).textures }),
@@ -1009,7 +978,7 @@ renderer.setAnimationLoop(() => {
     if (now - lastPanel < PANEL_MS && !shot) return present();
     lastPanel = now;
     const s = sim.stats;
-    state.stats = `t ${(sim.tick * DT).toFixed(1)} s   gouttes ${sim.alive}   arcs ${sim.arcCount}\n` +
+    state.stats = `${backend}, ${field.instanceCount} instances\n` + `t ${(sim.tick * DT).toFixed(1)} s   gouttes ${sim.alive}   arcs ${sim.arcCount}\n` +
       `émises ${s.emitted}  fusions ${s.merged}  perles ${s.beads}\n` +
       `détachées ${s.detached}  arêtes ${s.edgeEscapes}  atterries ${s.landed}\n` +
       `sauts coque ${s.shellJumps}  croisements max ${s.maxCrossings}\n` +
@@ -1018,7 +987,8 @@ renderer.setAnimationLoop(() => {
       `humidité : ${sim.wet.size} cellules` +
       (player ? `
 fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${evalMs.toFixed(3)} ms` : '');
-    if (!shot) hud.textContent = `${backend}  ${field.instanceCount} instances  ${state.source === 'file' && player ? 'fichier' : 'live'}`;
+    if (pane?.viewOpen) gameView.report = describeView(gameView, dropDiameters(field.posRadius, field.instanceCount, host!.matrixWorld.getMaxScaleOnAxis()));
+    updateHud();
     pane?.refresh();
   }
   present();
