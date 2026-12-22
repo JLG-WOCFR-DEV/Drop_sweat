@@ -31,3 +31,16 @@ pub fn key_slice_count(key_start: u32, key_end: u32, total_keys: u32) -> u32
 {
     key_end - key_start
 }
+
+// 4. Emplacement de lecture d'une copie de piste (packages/format/src/evaluator.ts — `source`, curseurs de clés).
+//    Bornes : aucun dépassement de u32 ; la limite commune MAX_COPY_SLOTS (2^24) est plus stricte et vérifiée au chargement.
+#[total]
+pub fn copy_slot(track: u32, copy: u32, count: u32, copies: u32) -> u32
+    requires { track < count }
+    requires { copy < copies }
+    requires { count ≤ 8388608 }
+    requires { copies ≤ 511 }
+    ensures { result < count * copies }
+{
+    track * copies + copy
+}

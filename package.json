@@ -18,7 +18,7 @@
     "shots:paint": "node tools/shots/paint-check.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "oxlint --deny-warnings packages apps tools formal --ignore-pattern \"**/dist/**\" --ignore-pattern \"**/wasm/**\"",
-    "verify:rattle": "tsc --noEmit --runExternalCode -p formal/tsconfig.json && node --experimental-strip-types --no-warnings --import typescript-rattle/register formal/check-contracts.ts",
+    "verify:rattle": "tsc --noEmit --runExternalCode -p formal/tsconfig.json && node --experimental-strip-types --no-warnings --import typescript-rattle/register formal/check-contracts.ts && node --experimental-strip-types --no-warnings --import typescript-rattle/register formal/link-contracts.ts",
     "verify:rust": "cargo clippy --manifest-path crates/drop-sweat-sim/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path crates/drop-sweat-sim/Cargo.toml",
     "verify": "pnpm typecheck && pnpm lint && pnpm verify:rattle && pnpm verify:rust && pnpm test",
     "validate:physics": "node --experimental-strip-types --no-warnings tools/validate-physics.ts",

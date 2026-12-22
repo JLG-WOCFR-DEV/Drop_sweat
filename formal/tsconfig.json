@@ -5,6 +5,7 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "types": ["node"]
   },
@@ -14,5 +15,5 @@
       "extensions": [".rt"]
     }
   ],
-  "include": ["./check-contracts.ts", "./contracts.rt"]
+  "include": ["./check-contracts.ts", "./link-contracts.ts", "./contracts.rt"]
 }
