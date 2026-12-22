@@ -98,6 +98,28 @@ namespace
 		return true;
 	}
 
+	/**
+	 * Durée de boucle et naissances (parseMeta de dsweat.ts) : t0 ≥ loopTicks ferait lire et écrire hors des curseurs
+	 * de l'évaluateur, une vie démesurée devant la boucle déborderait leur nombre.
+	 */
+	bool ValidateLoop(const FDropSweatFile& F, FString& OutError)
+	{
+		const uint32 L = uint32(F.Meta.LoopTicks);
+		for (int32 I = 0; I < F.Tracks.Num(); ++I)
+		{
+			if (F.Tracks[I].T0 >= L) return Fail(OutError, FString::Printf(TEXT("piste %d : t0 ≥ loopTicks"), I));
+		}
+		for (int32 I = 0; I < F.Arcs.Num(); ++I)
+		{
+			if (F.Arcs[I].T0 >= L) return Fail(OutError, FString::Printf(TEXT("arc %d : t0 ≥ loopTicks"), I));
+		}
+		if ((int64(F.Tracks.Num()) + F.Arcs.Num()) * F.NumCopies() > DropSweat::MaxCopySlots)
+		{
+			return Fail(OutError, TEXT("trop de copies simultanées pour la durée de boucle"));
+		}
+		return true;
+	}
+
 	/** Parcourt les blocs ; Visit(code, offset des données, longueur) pour chacun. Faux si la structure est invalide. */
 	template <typename FVisit>
 	bool WalkBlocks(TConstArrayView<uint8> Bytes, FString& OutError, FVisit&& Visit)
@@ -227,8 +249,15 @@ bool FDropSweatFile::Decode(TConstArrayView<uint8> Bytes, FDropSweatFile& Out, F
 	if (!ReadImage(R, WB ? *WB : None, 4, TEXT("WETM"), Out.WetMap, OutError)) return false;
 	if (!ReadImage(R, MB ? *MB : None, 1, TEXT("MASK"), Out.Mask, OutError)) return false;
 
-	if (!Validate(Out, OutError)) return false;
-	return ParseMeta(Out.MetaJson, Out.Meta, OutError);
+	return Validate(Out, OutError) && ParseMeta(Out.MetaJson, Out.Meta, OutError) && ValidateLoop(Out, OutError);
+}
+
+int64 FDropSweatFile::NumCopies() const
+{
+	int64 Span = 1;
+	for (const FDropSweatTrack& T : Tracks) Span = FMath::Max<int64>(Span, int64(T.T1) - T.T0);
+	for (const FDropSweatArc& A : Arcs) Span = FMath::Max<int64>(Span, A.Duration);
+	return Span / FMath::Max(1, Meta.LoopTicks) + 2;
 }
 
 bool FDropSweatFile::ParseMeta(const FString& Json, FDropSweatMeta& Out, FString& OutError)
@@ -258,9 +287,17 @@ bool FDropSweatFile::ParseMeta(const FString& Json, FDropSweatMeta& Out, FString
 	};
 
 	Out.Format = int32(Num(Root, TEXT("format"), 0));
-	Out.TickRate = Num(Root, TEXT("tickRate"), 120);
+	// absents, non finis, nuls ou négatifs : refusés avant toute conversion en entier
+	Out.TickRate = Num(Root, TEXT("tickRate"), 0);
 	Out.LoopDuration = Num(Root, TEXT("loopDuration"), 0);
-	Out.LoopTicks = int32(Num(Root, TEXT("loopTicks"), 0));
+	const double LoopTicks = Num(Root, TEXT("loopTicks"), 0);
+	for (const TPair<const TCHAR*, double>& P : { TPair<const TCHAR*, double>(TEXT("tickRate"), Out.TickRate),
+		TPair<const TCHAR*, double>(TEXT("loopDuration"), Out.LoopDuration), TPair<const TCHAR*, double>(TEXT("loopTicks"), LoopTicks) })
+	{
+		if (!FMath::IsFinite(P.Value) || !(P.Value > 0)) return Fail(OutError, FString::Printf(TEXT("META : %s doit être un nombre positif"), P.Key));
+	}
+	if (LoopTicks != FMath::FloorToDouble(LoopTicks) || LoopTicks > double(MAX_int32)) return Fail(OutError, TEXT("META : loopTicks doit être entier"));
+	Out.LoopTicks = int32(LoopTicks);
 	Out.ForcingPeriod = int32(Num(Root, TEXT("forcingPeriod"), Out.LoopTicks));
 	Out.KeyRate = Num(Root, TEXT("keyRate"), 0);
 	Out.WetMean = Num(Root, TEXT("wetMean"), 0);
@@ -301,7 +338,6 @@ bool FDropSweatFile::ParseMeta(const FString& Json, FDropSweatMeta& Out, FString
 		if (!(Out.PoseDuration > 0) || Out.PoseCycles < 1) { Out.PoseDuration = 0; Out.PoseCycles = 0; }
 	}
 
-	if (Out.TickRate <= 0 || Out.LoopTicks <= 0) return Fail(OutError, TEXT("META : tickRate ou loopTicks absent"));
 	return true;
 }
 

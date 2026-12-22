@@ -17,6 +17,9 @@ namespace DropSweat
 	// drapeaux d'arc (ARCS.flags)
 	constexpr uint8 ArcLanded = 1;
 	constexpr uint32 NoTri = 0xFFFFFFFFu;
+
+	/** emplacements de copie au plus par fichier, (pistes + arcs) × copies simultanées (MAX_COPY_SLOTS de dsweat.ts) */
+	constexpr int64 MaxCopySlots = int64(1) << 24;
 }
 
 /** Piste (TRKS, 24 octets). */
@@ -131,8 +134,10 @@ struct DROPSWEAT_API FDropSweatFile
 
 	int32 NumVerts() const { return Positions.Num(); }
 	int32 NumTris() const { return Indices.Num() / 3; }
+	/** copies simultanées possibles d'une même source : partie entière de la plus longue vie / boucle, + 2 (copiesOf) */
+	int64 NumCopies() const;
 
-	/** Décode et valide (mêmes contrôles que validateDsweat). Faux et message en cas d'erreur. */
+	/** Décode et valide (mêmes contrôles que validateDsweat et parseMeta, docs/FORMAT.md). Faux et message en cas d'erreur. */
 	static bool Decode(TConstArrayView<uint8> Bytes, FDropSweatFile& Out, FString& OutError);
 
 	/** Analyse les champs de META utiles au lecteur. */

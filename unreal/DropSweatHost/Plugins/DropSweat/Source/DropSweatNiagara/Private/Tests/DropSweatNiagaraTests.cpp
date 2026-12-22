@@ -264,4 +264,39 @@ bool FDropSweatNiagaraAssetsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// Support à l'échelle négative ou inégale : une normale suit l'inverse transposée, une direction la transformation même.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatNiagaraScaleTest, "DropSweat.Niagara.HostScale", TestFlags)
+bool FDropSweatNiagaraScaleTest::RunTest(const FString& Parameters)
+{
+	using Lib = UNiagaraDataInterfaceArrayFunctionLibrary;
+	FDropSweatFrame Frame = MakeFrame();
+	const FVector3f Nl = FVector3f(0.3f, -0.5f, 0.8f).GetSafeNormal(), Dl = FVector3f(0.8f, 0.f, -0.3f).GetSafeNormal();
+	for (int32 I = 0; I < Frame.Num; ++I)
+	{
+		Frame.Kind[I] = uint8(I == 2); // la troisième vole : sa « normale » est sa vitesse
+		Frame.NormalStretch[I] = FVector4f(Nl.X, Nl.Y, Nl.Z, 1.f);
+		Frame.DirPend[I] = FVector4f(Dl.X, Dl.Y, Dl.Z, 0.f);
+	}
+	Frame.Impacts[0].Normal = FVector(Nl);
+	for (const FVector& Scale : { FVector(1, 1, -1), FVector(-2, 1, 1), FVector(1, 3, 0.5) })
+	{
+		const FTransform T(FRotator(20, 90, 10), FVector(1, 2, 3), Scale);
+		UNiagaraComponent* N = MakeNiagara(true, true, false);
+		UDropSweatNiagaraBridge::PushFrame(N, Frame, T, true, true, 1.f, 0.f);
+		const TArray<FVector4> NS = Lib::GetNiagaraArrayVector4(N, TEXT("User.DropNormalStretch"));
+		const TArray<FVector4> DP = Lib::GetNiagaraArrayVector4(N, TEXT("User.DropDirPend"));
+		const TArray<FVector4> ImN = Lib::GetNiagaraArrayVector4(N, TEXT("User.ImpactNormal"));
+		if (!TestTrue(TEXT("tableaux"), NS.Num() == 3 && DP.Num() == 3 && ImN.Num() == 2)) continue;
+		const FVector WantN = T.TransformVectorNoScale(FVector(Nl) / Scale).GetSafeNormal();
+		const FVector WantV = T.TransformVector(FVector(Nl)).GetSafeNormal();
+		const FVector WantD = T.TransformVector(FVector(Dl)).GetSafeNormal();
+		const FString S = Scale.ToCompactString();
+		TestTrue(FString::Printf(TEXT("%s : normale d'une goutte posée"), *S), FVector::Dist(FVector(NS[0]), WantN) < 1e-5);
+		TestTrue(FString::Printf(TEXT("%s : vitesse d'une goutte en vol"), *S), FVector::Dist(FVector(NS[2]), WantV) < 1e-5);
+		TestTrue(FString::Printf(TEXT("%s : direction de coulure"), *S), FVector::Dist(FVector(DP[0]), WantD) < 1e-5);
+		TestTrue(FString::Printf(TEXT("%s : normale d'impact"), *S), FVector::Dist(FVector(ImN[0]), WantN) < 1e-5);
+	}
+	return true;
+}
+
 #endif

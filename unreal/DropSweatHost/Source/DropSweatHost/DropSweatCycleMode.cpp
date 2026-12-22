@@ -39,7 +39,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogDropSweatCycles, Log, All);
 
 namespace
 {
-	constexpr int32 NumCycles = 10;
+	int32 NumCycles = 10; // -DropSweatCycles=N : passage long, pour séparer une fuite de l'échauffement
 	constexpr int32 PlayFrames = 60;
 	constexpr int32 DestroyTrials = 20;
 	constexpr int32 AwayFrames = 300; // 5 s hors champ
@@ -147,6 +147,7 @@ void ADropSweatCycleMode::StartPlay()
 {
 	Super::StartPlay();
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatCyclesOut="), OutDir);
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatCycles="), NumCycles)) NumCycles = FMath::Max(3, NumCycles);
 	if (OutDir.IsEmpty()) OutDir = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("../../tools/bench/out")));
 	UWorld* World = GetWorld();
 
@@ -479,14 +480,16 @@ void ADropSweatCycleMode::Finish()
 {
 	if (ShotHandle.IsValid()) UGameViewportClient::OnScreenshotCaptured().Remove(ShotHandle);
 	FString Json = TEXT("{\n");
-	// 1. cycles : mémoire du processus stable du 3e au 10e à 2 % près, objets revenus au départ après chaque cycle
+	// 1. cycles : mémoire du processus stable à 2 % près du 3e au dernier (sur la seconde moitié d'un passage d'au moins 20
+	// cycles, l'échauffement du processus en prend une quinzaine), objets revenus au départ après chaque cycle
+	const int32 FirstCycle = NumCycles >= 20 ? NumCycles / 2 : 2;
 	double Lo = TNumericLimits<double>::Max(), Hi = 0;
 	bool bObjects = CycleMem.Num() == NumCycles;
 	FString Mem;
 	for (int32 I = 0; I < CycleMem.Num(); ++I)
 	{
 		const FMem& M = CycleMem[I];
-		if (I >= 2) { Lo = FMath::Min(Lo, M.UsedMb); Hi = FMath::Max(Hi, M.UsedMb); }
+		if (I >= FirstCycle) { Lo = FMath::Min(Lo, M.UsedMb); Hi = FMath::Max(Hi, M.UsedMb); }
 		bObjects &= M.Components == Baseline.Components && M.Isms == Baseline.Isms && M.Mids == Baseline.Mids && M.Meshes == Baseline.Meshes;
 		Mem += (I ? TEXT(",") : TEXT("")) + M.ToJson();
 	}
@@ -530,7 +533,7 @@ void ADropSweatCycleMode::Finish()
 	const FString Path = FPaths::Combine(OutDir, FString::Printf(TEXT("cycles-ue-%s.json"), *FDateTime::Now().ToString(TEXT("%Y%m%d-%H%M%S"))));
 	IFileManager::Get().MakeDirectory(*OutDir, true);
 	const bool bSaved = FFileHelper::SaveStringToFile(Json, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-	UE_LOG(LogDropSweatCycles, Display, TEXT("cycles : 10 chargements %s (mémoire %.2f %% du 3e au 10e, objets revenus : %s)"), bCycles ? TEXT("réussi") : TEXT("échoué"), Spread * 100, bObjects ? TEXT("oui") : TEXT("non"));
+	UE_LOG(LogDropSweatCycles, Display, TEXT("cycles : %d chargements %s (mémoire %.2f %% du %de au dernier, objets revenus : %s)"), NumCycles, bCycles ? TEXT("réussi") : TEXT("échoué"), Spread * 100, FirstCycle + 1, bObjects ? TEXT("oui") : TEXT("non"));
 	UE_LOG(LogDropSweatCycles, Display, TEXT("cycles : destruction pendant la tâche %s (%d / %d pendant la tâche)"), bDestroy ? TEXT("réussi") : TEXT("échoué"), DestroyedPending, DestroyTries);
 	UE_LOG(LogDropSweatCycles, Display, TEXT("cycles : retour après occultation %s (%d images suspendues sur %d, impacts à la première image %d, trame neuve %s, au plus %d impacts au retour contre %d en régime, %d gouttes, %d dessinées)"),
 		bOcclusion ? TEXT("réussi") : TEXT("échoué"), PausedFrames, OffFrames, BackFirst, bFresh ? TEXT("oui") : TEXT("non"), BackMax, SteadyMax, BackNum, BackDrawn);

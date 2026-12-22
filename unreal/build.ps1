@@ -3,7 +3,7 @@
 #     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b] [-CVars ...]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace] [-CVars 'DropSweat.EvalChunks=1,…']]
 #     [-Load plant|character|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights] [-CVars …]]   (banc de charge, lot 6.3d)
-#     [-Cycles [-CVars …]]   (cycles de chargement et contrôles en jeu, lot 6.3f)
+#     [-Cycles [-CycleCount 10] [-CVars …]]   (cycles de chargement et contrôles en jeu, lot 6.3f)
 #     [-Bind -Dsweat <fichier ou /Game/…> -Mesh /Game/… [-Glb <fichier>] [-MeshType static|skeletal] [-Dest /Game/…] [-Binding /Game/…] [-Report <f.json>]]
 #     [-Shots -Binding /Game/…/DSB_X [-Times a,b]]   (capture d'une liaison quelconque, tools/shots/out/bind)
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
@@ -43,6 +43,7 @@ param(
     [int]$LoadFrames = 2000,
     [switch]$Insights,
     [switch]$Cycles,
+    [int]$CycleCount = 10,
     [switch]$NoTrace,
     [int]$BenchFrames = 600,
     [double]$Intensity = -1,
@@ -213,7 +214,7 @@ if ($Cycles) {
     New-Item -ItemType Directory -Force $out | Out-Null
     $logName = 'DropSweatCycles.log'
     $cycleArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatCycleMode', '-game', '-RenderOffscreen', '-ForceRes',
-        '-resx=1280', '-resy=720', '-UseFixedTimeStep', '-FPS=60', "-DropSweatCyclesOut=`"$out`"", '-unattended', '-nosplash', '-nosound',
+        '-resx=1280', '-resy=720', '-UseFixedTimeStep', '-FPS=60', "-DropSweatCyclesOut=`"$out`"", "-DropSweatCycles=$CycleCount", '-unattended', '-nosplash', '-nosound',
         "-log=$logName", "-dpcvars=r.VSync=0,t.MaxFPS=0$(if ($CVars) { ",$CVars" })")
     Write-Host 'cycles et contrôles en jeu'
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $cycleArgs -PassThru -Wait

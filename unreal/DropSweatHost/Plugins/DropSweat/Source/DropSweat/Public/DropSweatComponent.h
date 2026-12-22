@@ -19,6 +19,7 @@ class UMaterialInstanceDynamic;
 class UMeshComponent;
 class UTexture2D;
 class UStaticMesh;
+struct FDropSweatFile;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnDropSweatEvaluated, const FDropSweatFrame& /*Frame*/);
 
@@ -158,8 +159,8 @@ public:
 	float DirectLight = 1.f;
 
 	/**
-	 * Détection automatique de la lumière directe (lot 6.4a) : cherche la première lumière directionnelle active du
-	 * monde, en déduit LightDirection, tire un rayon du centre du support vers elle au plus 4 fois/s (support ignoré)
+	 * Détection automatique de la lumière directe (lot 6.4a) : cherche la lumière directionnelle active la plus forte du
+	 * monde (composant de n'importe quel acteur, SunSky compris), en déduit LightDirection, tire un rayon du centre du support vers elle au plus 4 fois/s (support ignoré)
 	 * et lisse le résultat sur 0,3 s. Désactiver pour piloter DirectLight et LightDirection depuis le jeu (ex. Raider).
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu")
@@ -244,7 +245,10 @@ public:
 	 */
 	const FDropSweatFrame& GetCurrentFrame() const { WaitAsync(); return Frame; }
 
-	/** appelé après chaque évaluation */
+	/**
+	 * appelé après chaque évaluation ; une fois de plus, sans impacts, quand le composant se suspend hors champ, et avec
+	 * une trame vide quand l'asset est retiré
+	 */
 	FOnDropSweatEvaluated OnEvaluated;
 
 	/** Place la lecture à l'instant `Seconds` (sans remonter d'impacts). */
@@ -324,6 +328,9 @@ public:
 	/** Niveau suivant `Current` pour `PxPerMm` (seuils, marge relative de sortie). */
 	static int32 SelectLod(double PxPerMm, int32 Current, double Lod1PxPerMm, double Lod2PxPerMm, double Hysteresis);
 
+	/** Haut du monde dans le repère du fichier, pour un support de transformation `Target` (givre des faces vers le ciel). */
+	static FVector3d FrostUpInFileSpace(const FTransform& Target, const FDropSweatSpace& Space);
+
 	/** Niveau 1 : fondu (Misc.x) des gouttes par diamètre à l'écran, smoothstep(min, 2 min) ; PxPerCm au support. */
 	static void FadeBySize(FDropSweatFrame& Frame, double PxPerCm, double DropMinPixels);
 
@@ -397,11 +404,14 @@ private:
 	struct FFrostPrepResult
 	{
 		uint32 Generation = 0;
-		TWeakObjectPtr<const UDropSweatAsset> SourceAsset;
+		/** contenu préparé : comparé à celui de l'asset, il invalide une préparation d'avant un réimport */
+		TSharedPtr<const FDropSweatFile, ESPMode::ThreadSafe> File;
 		TArray<float> Seeds;
 		TArray<FVector3f> Points;
 		TArray<uint8> Pixels;
 		int32 Res = 512;
+		/** seuils, points et texture de `File` (tâche possible) */
+		bool Compute(const UDropSweatAsset& Source, const FDropSweatSpace& Space, const FVector3d& FileUp);
 	};
 	uint32 FrostPrepGen = 0;
 	UE::Tasks::FTask FrostPrepTask;
@@ -411,6 +421,8 @@ private:
 	bool ConsumePreparedFrost(bool bWait);
 	void ApplyFrostPrepResult(FFrostPrepResult& Result);
 	void EnsureFrostSeeds();
+	/** seuils calculés sur place pour l'orientation courante */
+	bool BuildFrostSeeds();
 	TUniquePtr<FDropSweatEvaluator> Evaluator;
 	TUniquePtr<FDropSweatProxySurface> RestSurface;
 	TUniquePtr<FDropSweatSkinnedSurface> SkinnedSurface;
@@ -419,9 +431,13 @@ private:
 	bool bSkinnedFrame = false;
 	/** surface de la pose courante : skinnée si la cible est un maillage squelettique lié, sinon le repos */
 	const IDropSweatSurface& CurrentSurface();
-	TWeakObjectPtr<const UDropSweatAsset> EvaluatedAsset;
+	/** contenu lu par l'évaluateur, tenu en vie : un réimport en pose un autre sur l'asset */
+	TSharedPtr<const FDropSweatFile, ESPMode::ThreadSafe> EvaluatedFile;
+	bool IsCurrentFile(const TSharedPtr<const FDropSweatFile, ESPMode::ThreadSafe>& File) const;
 	double PrevLoopSeconds = 0;
 	bool bHasPrev = false;
+	/** les consommateurs d'OnEvaluated ont reçu une trame de l'asset courant */
+	bool bFrameLive = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInstancedStaticMeshComponent> CapInstances;
@@ -447,7 +463,11 @@ private:
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> HostMaterials;
 
 	TWeakObjectPtr<UMeshComponent> HostMaterialsOwner;
+	/** matériau de chaque emplacement à la dernière liaison : un changement par le jeu relance la liaison */
+	TArray<TWeakObjectPtr<UMaterialInterface>> HostSlots;
 	void BindHostMaterials();
+	/** intensité et givre à zéro sur le support lié (cible changée, asset retiré, composant détruit) */
+	void DryHostMaterials();
 	/** dernières valeurs écrites dans chaque instance de matériau pilotée (paramètres réécrits seulement s'ils changent) */
 	struct FMaterialCache
 	{
@@ -461,11 +481,14 @@ private:
 		bool bParentRead = false;
 		TWeakObjectPtr<UMaterialInterface> Parent;
 		TWeakObjectPtr<UTexture> ParentMask;
+		TWeakObjectPtr<UTexture> ParentWet;
+		TWeakObjectPtr<UTexture> ParentFrostSeed;
 		float ParentMicroMask = 1.f;
 		float ParentWetOverride = -1.f;
 	};
 	TArray<FMaterialCache> MaterialCaches;
 	FMaterialCache& CacheFor(UMaterialInstanceDynamic* Mid);
+	static void SetScalar(FMaterialCache& Cache, int32 Index, float Value);
 	void UpdateMaterials();
 	void UpdateAutoDirectLight(float DeltaSeconds);
 	float SmoothedDirectLight = 1.f;
@@ -520,7 +543,10 @@ private:
 	/** niveau de détail : vue la plus proche (pixels par millimètre au support), niveau retenu */
 	int32 ComputeLod();
 	bool GetViewScale(double& OutPxPerMm, double& OutDistance) const;
-	void AdvanceTime(float DeltaSeconds);
+	/** avance signée (s) */
+	double AdvanceTime(float DeltaSeconds);
+	/** pixels par cm de la trame au niveau 1, 0 sans fondu */
+	double GetFadePxPerCm() const;
 	int32 Lod = 0;
 	double StatPxPerMm = 0;
 	bool bPaused = false;

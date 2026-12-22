@@ -9,6 +9,7 @@
 #include "DropSweatEvaluator.h"
 #include "DropSweatFile.h"
 #include "DropSweatLog.h"
+#include "DropSweatSceneUtil.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -24,57 +25,8 @@
 
 namespace
 {
+	using namespace DropSweatTest;
 	constexpr EAutomationTestFlags TestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter;
-
-	/** corniche sous l'orage (pluie : beaucoup d'arcs, donc d'impacts) dans un monde de jeu jetable */
-	struct FLedgeScene
-	{
-		UWorld* World = nullptr;
-		AStaticMeshActor* Actor = nullptr;
-		UDropSweatComponent* Drops = nullptr;
-		UDropSweatAsset* Asset = nullptr;
-		UDropSweatBinding* Binding = nullptr;
-
-		bool Init(FAutomationTestBase& Test)
-		{
-			Asset = LoadObject<UDropSweatAsset>(nullptr, TEXT("/Game/DropSweatDemo/DS_LedgeStorm.DS_LedgeStorm"));
-			Binding = LoadObject<UDropSweatBinding>(nullptr, TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
-			UStaticMesh* Ledge = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/DropSweatDemo/ledge/StaticMeshes/SM_Ledge.SM_Ledge"));
-			UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
-			if (!Asset || !Asset->IsValidFile() || !Binding || !Ledge || !Host)
-			{
-				Test.AddError(TEXT("contenu de démonstration absent (build.ps1 -Content)"));
-				return false;
-			}
-			World = UWorld::CreateWorld(EWorldType::Game, false);
-			FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
-			Context.SetCurrentWorld(World);
-			Actor = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
-			Actor->SetMobility(EComponentMobility::Movable);
-			Actor->GetStaticMeshComponent()->SetStaticMesh(Ledge);
-			Actor->GetStaticMeshComponent()->SetMaterial(0, Host);
-			Drops = NewObject<UDropSweatComponent>(Actor, NAME_None);
-			Drops->Asset = Asset;
-			Drops->Binding = Binding;
-			Drops->ForcedLod = 0; // aucune vue : niveau imposé
-			Drops->SetupAttachment(Actor->GetStaticMeshComponent());
-			Drops->RegisterComponent();
-			return true;
-		}
-
-		~FLedgeScene()
-		{
-			if (Drops) Drops->DestroyComponent();
-			if (World)
-			{
-				GEngine->DestroyWorldContext(World);
-				World->DestroyWorld(false);
-			}
-		}
-
-		void Tick(float Dt) const { Drops->TickComponent(Dt, LEVELTICK_All, nullptr); }
-		const FDropSweatFrame& Frame() const { return Drops->GetCurrentFrame(); }
-	};
 
 	/** clé d'une goutte dans une trame : nature, identifiant, tick de piste (comme le test Web) */
 	TSet<FString> FrameKeys(const FDropSweatFrame& F, TMap<FString, int32>* OutIndex = nullptr)
@@ -97,24 +49,6 @@ namespace
 		for (const FDropSweatArc& A : File.Arcs)
 		{
 			if (A.Flags & DropSweat::ArcLanded) Out.Add(A.Id, ((int64(A.T0) + A.Duration) % L + L) % L);
-		}
-		return Out;
-	}
-
-	/** instances dessinées (échelle non nulle) des ISM de l'acteur, en repère local du support */
-	TArray<FVector> VisibleInstances(AActor* Actor)
-	{
-		TArray<FVector> Out;
-		TArray<UInstancedStaticMeshComponent*> Isms;
-		Actor->GetComponents(Isms);
-		for (UInstancedStaticMeshComponent* Ism : Isms)
-		{
-			for (int32 I = 0; I < Ism->GetInstanceCount(); ++I)
-			{
-				FTransform X;
-				Ism->GetInstanceTransform(I, X, false);
-				if (!X.GetScale3D().IsNearlyZero(1e-9)) Out.Add(X.GetTranslation());
-			}
 		}
 		return Out;
 	}

@@ -58,13 +58,21 @@ namespace
 		return Out;
 	}
 
-	TConstArrayView<FVector4f> Directions(const TArray<FVector4f>& In, int32 Num, const FTransform& T, bool bIdentity, TArray<FVector4f>& Out)
+	/** direction unité portée par la surface ou la vitesse : transformation du support, échelle comprise */
+	FVector Direction(const FTransform& T, const FVector& D) { return T.TransformVector(D).GetSafeNormal(); }
+
+	/** normale unité : inverse transposée (support à l'échelle inégale ou en miroir) */
+	FVector Normal(const FTransform& T, const FVector& N) { return T.TransformVectorNoScale(N * FTransform::GetSafeScaleReciprocal(T.GetScale3D())).GetSafeNormal(); }
+
+	/** `Kind` : une valeur nulle marque une normale (goutte posée) ; sans lui, toutes sont des directions */
+	TConstArrayView<FVector4f> Directions(const TArray<FVector4f>& In, int32 Num, const FTransform& T, bool bIdentity, TArray<FVector4f>& Out, const uint8* Kind = nullptr)
 	{
 		if (bIdentity) return TConstArrayView<FVector4f>(In.GetData(), Num);
 		Out.SetNumUninitialized(Num, EAllowShrinking::No);
 		for (int32 I = 0; I < Num; ++I)
 		{
-			const FVector D = T.TransformVectorNoScale(FVector(In[I].X, In[I].Y, In[I].Z));
+			const FVector S(In[I].X, In[I].Y, In[I].Z);
+			const FVector D = Kind && !Kind[I] ? Normal(T, S) : Direction(T, S);
 			Out[I] = FVector4f(float(D.X), float(D.Y), float(D.Z), In[I].W);
 		}
 		return Out;
@@ -231,7 +239,7 @@ int32 UDropSweatNiagaraBridge::PushFrame(UNiagaraComponent* Target, const FDropS
 		const int32 N = FMath::Min(Frame.Num, Frame.PosRadius.Num());
 		if (P.bDropCount) { Target->SetVariableInt(DropCount, N); ++Written; }
 		if (P.bDropPosRadius) { Lib::SetNiagaraArrayVector4(Target, DropPosRadius, Positions(Frame.PosRadius, N, ToSpace, bIdentity, RadiusScale, ScratchA)); ++Written; }
-		if (P.bDropNormalStretch) { Lib::SetNiagaraArrayVector4(Target, DropNormalStretch, Directions(Frame.NormalStretch, N, ToSpace, bIdentity, ScratchB)); ++Written; }
+		if (P.bDropNormalStretch) { Lib::SetNiagaraArrayVector4(Target, DropNormalStretch, Directions(Frame.NormalStretch, N, ToSpace, bIdentity, ScratchB, Frame.Kind.GetData())); ++Written; }
 		if (P.bDropDirPend) { Lib::SetNiagaraArrayVector4(Target, DropDirPend, Directions(Frame.DirPend, N, ToSpace, bIdentity, ScratchC)); ++Written; }
 		if (P.bDropMisc) { Lib::SetNiagaraArrayVector4(Target, DropMisc, TConstArrayView<FVector4f>(Frame.Misc.GetData(), N)); ++Written; }
 		if (P.bDropPosition || P.bDropRotation || P.bDropScale)
@@ -277,9 +285,9 @@ int32 UDropSweatNiagaraBridge::PushFrame(UNiagaraComponent* Target, const FDropS
 			{
 				const FDropSweatImpact& Im = Frame.Impacts[I];
 				const FVector X = ToSpace.TransformPosition(Im.Position);
-				// vitesse : rotation et échelle (cm/s dans le repère cible) ; normale : rotation seule
+				// vitesse : rotation et échelle (cm/s dans le repère cible) ; normale : inverse transposée
 				const FVector V = ToSpace.TransformVector(Im.Velocity);
-				const FVector Nm = ToSpace.TransformVectorNoScale(Im.Normal);
+				const FVector Nm = Normal(ToSpace, Im.Normal);
 				Pos[I] = FVector4f(float(X.X), float(X.Y), float(X.Z), float(Im.Radius * RadiusScale));
 				Vel[I] = FVector4f(float(V.X), float(V.Y), float(V.Z), Im.Rank);
 				Nor[I] = FVector4f(float(Nm.X), float(Nm.Y), float(Nm.Z), 0.f);

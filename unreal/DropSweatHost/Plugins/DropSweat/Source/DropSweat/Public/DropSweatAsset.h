@@ -87,12 +87,21 @@ public:
 	bool SetFileData(TArray<uint8>&& Bytes, FString& OutError);
 
 	/** Contenu décodé (vide si le fichier est invalide). */
-	const FDropSweatFile& GetFile() const { return Decoded; }
+	const FDropSweatFile& GetFile() const { return *Decoded; }
+	/**
+	 * Même contenu, partagé et immuable : SetFileData (réimport) en pose un autre au lieu de le modifier. Le pointeur
+	 * identifie donc le contenu, et un évaluateur ou une tâche de fond garde le sien jusqu'au bout.
+	 */
+	TSharedRef<const FDropSweatFile, ESPMode::ThreadSafe> GetSharedFile() const { return Decoded; }
 	bool IsValidFile() const { return bDecoded; }
 	TConstArrayView<uint8> GetFileData() const { return FileData; }
 
-	/** Base géométrique de givre partagée entre toutes les instances de cet asset (calculée une seule fois, sûre en tâche de fond) (6.1c). */
-	TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> GetOrBuildFrostBase() const;
+	/**
+	 * Base géométrique de givre partagée entre toutes les instances de cet asset (calculée une seule fois, sûre en tâche
+	 * de fond) (6.1c). `File` : contenu que l'appelant tient (GetSharedFile) ; un contenu remplacé entre-temps a sa
+	 * propre base, hors du cache.
+	 */
+	TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> GetOrBuildFrostBase(const TSharedRef<const FDropSweatFile, ESPMode::ThreadSafe>& File) const;
 
 	virtual void Serialize(FArchive& Ar) override;
 	virtual void PostLoad() override;
@@ -105,8 +114,10 @@ private:
 	bool DecodeFileData(FString& OutError);
 
 	TArray<uint8> FileData;
-	FDropSweatFile Decoded;
+	TSharedRef<const FDropSweatFile, ESPMode::ThreadSafe> Decoded = MakeShared<FDropSweatFile, ESPMode::ThreadSafe>();
 	bool bDecoded = false;
 	mutable FCriticalSection FrostBaseMutex;
 	mutable TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> FrostBaseCache;
+	/** contenu dont FrostBaseCache est la base (écrits et lus sous FrostBaseMutex) */
+	mutable TSharedPtr<const FDropSweatFile, ESPMode::ThreadSafe> FrostBaseFile;
 };

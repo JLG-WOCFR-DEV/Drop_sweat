@@ -40,25 +40,25 @@ bool UDropSweatAsset::SetFileData(TArray<uint8>&& Bytes, FString& OutError)
 
 bool UDropSweatAsset::DecodeFileData(FString& OutError)
 {
+	const TSharedRef<FDropSweatFile, ESPMode::ThreadSafe> File = MakeShared<FDropSweatFile, ESPMode::ThreadSafe>();
+	bDecoded = FDropSweatFile::Decode(FileData, *File, OutError);
+	if (!bDecoded) *File = FDropSweatFile();
+	Decoded = File;
 	{
 		FScopeLock Lock(&FrostBaseMutex);
+		FrostBaseFile = File;
 		FrostBaseCache.Reset();
 	}
-	bDecoded = FDropSweatFile::Decode(FileData, Decoded, OutError);
-	if (!bDecoded)
-	{
-		Decoded = FDropSweatFile();
-		return false;
-	}
-	const FDropSweatMeta& M = Decoded.Meta;
+	if (!bDecoded) return false;
+	const FDropSweatMeta& M = File->Meta;
 	LoopDuration = float(M.LoopTicks / M.TickRate);
 	LoopKind = M.LoopKind;
-	NumTracks = Decoded.Tracks.Num();
-	NumKeys = Decoded.Keys.Num();
-	NumArcs = Decoded.Arcs.Num();
+	NumTracks = File->Tracks.Num();
+	NumKeys = File->Keys.Num();
+	NumArcs = File->Arcs.Num();
 	MaxConcurrent = M.MaxConcurrent;
-	ProxyVertices = Decoded.NumVerts();
-	ProxyTriangles = Decoded.NumTris();
+	ProxyVertices = File->NumVerts();
+	ProxyTriangles = File->NumTris();
 	WetMean = float(M.WetMean);
 	MetersPerUV = float(M.MetersPerUV);
 	DryTime = float(M.DryTime);
@@ -69,14 +69,20 @@ bool UDropSweatAsset::DecodeFileData(FString& OutError)
 	return true;
 }
 
-TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> UDropSweatAsset::GetOrBuildFrostBase() const
+TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> UDropSweatAsset::GetOrBuildFrostBase(const TSharedRef<const FDropSweatFile, ESPMode::ThreadSafe>& File) const
 {
-	FScopeLock Lock(&FrostBaseMutex);
-	if (FrostBaseCache.IsValid()) return FrostBaseCache;
-	if (!bDecoded) return nullptr;
-	FrostBaseCache = MakeShared<DropSweatFrost::FFrostBase, ESPMode::ThreadSafe>(
-		DropSweatFrost::ComputeBase(Decoded.Positions, Decoded.Indices));
-	return FrostBaseCache;
+	if (!File->NumTris()) return nullptr;
+	auto Build = [&File]() { return MakeShared<DropSweatFrost::FFrostBase, ESPMode::ThreadSafe>(DropSweatFrost::ComputeBase(File->Positions, File->Indices)); };
+	{
+		FScopeLock Lock(&FrostBaseMutex);
+		if (FrostBaseFile == File)
+		{
+			if (!FrostBaseCache.IsValid()) FrostBaseCache = Build();
+			return FrostBaseCache;
+		}
+	}
+	// contenu remplacé pendant la préparation : base propre à l'appelant, sans tenir le verrou
+	return Build();
 }
 
 #if WITH_EDITOR

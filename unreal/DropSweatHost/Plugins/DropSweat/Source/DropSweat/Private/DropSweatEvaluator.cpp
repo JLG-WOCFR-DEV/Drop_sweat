@@ -228,10 +228,7 @@ FDropSweatEvaluator::FDropSweatEvaluator(const FDropSweatFile& InFile)
 {
 	TickRate = File.Meta.TickRate;
 	LoopTicks = FMath::Max(1, File.Meta.LoopTicks);
-	int64 Span = 1;
-	for (const FDropSweatTrack& T : File.Tracks) Span = FMath::Max<int64>(Span, int64(T.T1) - T.T0);
-	for (const FDropSweatArc& A : File.Arcs) Span = FMath::Max<int64>(Span, A.Duration);
-	Copies = int32(Span / LoopTicks) + 2;
+	Copies = int32(File.NumCopies());
 	Cursor.SetNumZeroed(File.Tracks.Num() * Copies);
 	LastDir.Init(std::numeric_limits<float>::quiet_NaN(), File.Tracks.Num() * Copies * 3);
 

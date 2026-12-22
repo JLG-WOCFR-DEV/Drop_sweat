@@ -17,11 +17,9 @@
 #include "DropSweatBinding.h"
 #include "DropSweatLog.h"
 #include "DropSweatMeshes.h"
-#include "Engine/DirectionalLight.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/SkinnedAsset.h"
 #include "Engine/World.h"
-#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
@@ -30,6 +28,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MeshDescription.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectIterator.h"
 
 DECLARE_CYCLE_STAT(TEXT("DropSweat Evaluate"), STAT_DropSweatEvaluate, STATGROUP_DropSweat);
 DECLARE_CYCLE_STAT(TEXT("DropSweat Instances"), STAT_DropSweatInstances, STATGROUP_DropSweat);
@@ -64,6 +63,20 @@ namespace
 	{
 		float V;
 		return M && M->GetScalarParameterValue(FHashedMaterialParameterInfo(Name), V);
+	}
+
+	// paramètres DropSweat_* des matériaux pilotés : indices de FMaterialCache::Scalars et noms, construits une fois
+	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, DirectLightS, CausticGainS, RimSideS, RimViewS,
+		LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,
+		FrostS, CondensationS, FogAgeS, MicroMask, WetOverride, NumScalars };
+	const FName& ScalarName(int32 Index)
+	{
+		static const FName Names[NumScalars] = { TEXT("DropSweat_ContactAngle"), TEXT("DropSweat_DrawnContact"), TEXT("DropSweat_CapillaryLength"),
+			TEXT("DropSweat_Sag"), TEXT("DropSweat_DirectLight"), TEXT("DropSweat_CausticGain"), TEXT("DropSweat_RimSide"), TEXT("DropSweat_RimView"),
+			TEXT("DropSweat_LoopTime"), TEXT("DropSweat_LoopSeconds"), TEXT("DropSweat_DryTime"), TEXT("DropSweat_MetersPerUV"),
+			TEXT("DropSweat_UVChannel"), TEXT("DropSweat_Intensity"), TEXT("DropSweat_Dryness"), TEXT("DropSweat_Frost"), TEXT("DropSweat_Condensation"),
+			TEXT("DropSweat_FogAge"), TEXT("DropSweat_MicroMask"), TEXT("DropSweat_WetOverride") };
+		return Names[Index];
 	}
 
 	/** Rotation dont les axes X, Y, Z sont T, N × T, N (N et T unitaires et orthogonaux). */
@@ -115,6 +128,8 @@ void UDropSweatComponent::OnUnregister()
 	AsyncState = EAsyncState::Idle;
 	CancelFrostPrep();
 	DestroyRenderComponents();
+	// composant retiré ou détruit : le support ne garde ni eau ni givre (réécrits à la mise à jour qui suit un réenregistrement)
+	DryHostMaterials();
 	Super::OnUnregister();
 }
 
@@ -134,7 +149,9 @@ void UDropSweatComponent::BeginPlay()
 void UDropSweatComponent::Seek(float Seconds)
 {
 	SettleAsync();
-	const double L = Evaluator ? Evaluator->GetLoopSeconds() : (Asset ? Asset->LoopDuration : 0.0);
+	// boucle de l'asset courant, même remplacé ou réimporté depuis la dernière évaluation
+	const double L = EnsureEvaluator() ? Evaluator->GetLoopSeconds() : 0.0;
+	if (!FMath::IsFinite(Seconds)) Seconds = 0.f;
 	LoopTime = L > 0 ? float(FMath::Fmod(FMath::Fmod(double(Seconds), L) + L, L)) : 0.f;
 	bHasPrev = false;
 	if (Evaluator) Evaluator->ResetPlayback();
@@ -187,8 +204,15 @@ bool UDropSweatComponent::PauseIfNotRendered(float Dt)
 	if (!bSeenRendered || bRendered) return false;
 	AdvanceTime(Dt);
 	bHasPrev = false;
+	const bool bWasPaused = bPaused;
 	bPaused = true;
 	StatEvalMs = StatUpdateMs = StatAsyncMs = StatMaterialMs = 0;
+	if (!bWasPaused)
+	{
+		// la dernière trame reste lisible et poussée (pont Niagara) : sans ses impacts, sinon l'éclaboussure se répète
+		Frame.Impacts.Reset();
+		if (bFrameLive) OnEvaluated.Broadcast(Frame);
+	}
 	return true;
 }
 
@@ -248,6 +272,8 @@ void UDropSweatComponent::KickAsync(float DeltaTime)
 	const UWorld* World = GetWorld();
 	if (AsyncState != EAsyncState::Idle || GDropSweatAsync <= 0 || !FApp::ShouldUseThreadingForPerformance() || !World || !World->IsGameWorld()) return;
 	if (!PrimaryComponentTick.IsTickFunctionEnabled() || IsTargetSkinned()) return;
+	// tick espacé : la reprise ne suit plus chaque lancement, une seule image de temps serait jouée par intervalle
+	if (PrimaryComponentTick.TickInterval > 0.f) return;
 	const double T0 = FPlatformTime::Seconds();
 	const float Dt = bAutoPlay ? DeltaTime : 0.f;
 	if (PauseIfNotRendered(Dt))
@@ -310,18 +336,23 @@ void UDropSweatComponent::SettleAsync()
 	AsyncState = EAsyncState::Consumed;
 }
 
-void UDropSweatComponent::AdvanceTime(float DeltaSeconds)
+double UDropSweatComponent::AdvanceTime(float DeltaSeconds)
 {
 	const double L = Evaluator ? Evaluator->GetLoopSeconds() : 0.0;
-	if (L <= 0) return;
+	if (L <= 0) return 0.0;
 	// support animé : le temps suit l'horloge de l'animation (lecture en cours seulement ; Seek et Refresh gardent la main)
 	double Clip = 0.0;
 	if (DeltaSeconds != 0.f && bFollowAnimation && GetAnimationClipTime(Clip))
 	{
-		LoopTime = float(LoopTimeFromClip(Clip, LoopTime, Asset->PoseDuration, Asset->PoseCycles, GetForcingSeconds(), L));
-		return;
+		const double Previous = LoopTime;
+		LoopTime = float(LoopTimeFromClip(Clip, Previous, Asset->PoseDuration, Asset->PoseCycles, GetForcingSeconds(), L));
+		// avance la plus courte, signée (clip joué à l'envers : pas d'impacts)
+		return FMath::Fmod(FMath::Fmod(LoopTime - Previous, L) + 1.5 * L, L) - 0.5 * L;
 	}
-	LoopTime = float(FMath::Fmod(FMath::Fmod(double(LoopTime) + double(DeltaSeconds) * TimeScale, L) + L, L));
+	double Advance = double(DeltaSeconds) * TimeScale;
+	if (!FMath::IsFinite(Advance)) Advance = 0.0;
+	LoopTime = float(FMath::Fmod(FMath::Fmod(double(LoopTime) + Advance, L) + L, L));
+	return Advance;
 }
 
 double UDropSweatComponent::ClipTimeAt(double Tau, double ClipDuration, int32 Cycles, double ForcingSeconds)
@@ -367,8 +398,9 @@ float UDropSweatComponent::GetClipTime() const
 
 void UDropSweatComponent::SyncToClipTime(float ClipSeconds)
 {
-	const double L = Evaluator ? Evaluator->GetLoopSeconds() : (Asset ? Asset->LoopDuration : 0.0);
-	if (!Asset || Asset->PoseCycles < 1 || !(L > 0)) return;
+	SettleAsync();
+	if (!EnsureEvaluator() || Asset->PoseCycles < 1 || !FMath::IsFinite(ClipSeconds)) return;
+	const double L = Evaluator->GetLoopSeconds();
 	LoopTime = float(LoopTimeFromClip(ClipSeconds, LoopTime, Asset->PoseDuration, Asset->PoseCycles, GetForcingSeconds(), L));
 }
 
@@ -468,18 +500,52 @@ int32 UDropSweatComponent::ComputeLod()
 void UDropSweatComponent::BindHostMaterials()
 {
 	UMeshComponent* Mesh = GetTargetMeshComponent();
-	if (HostMaterialsOwner.Get() == Mesh && (HostMaterials.Num() || !Mesh)) return;
+	const int32 Num = Mesh ? Mesh->GetNumMaterials() : 0;
+	if (HostMaterialsOwner.Get() == Mesh)
+	{
+		// mêmes matériaux qu'à la dernière liaison (le jeu peut en changer en cours de lecture) : rien à faire
+		bool bSame = HostSlots.Num() == Num;
+		for (int32 Slot = 0; Slot < Num && bSame; ++Slot) bSame = HostSlots[Slot].Get() == Mesh->GetMaterial(Slot);
+		if (bSame) return;
+	}
+	else
+	{
+		DryHostMaterials(); // l'ancien support ne garde pas l'eau de la boucle
+	}
 	HostMaterials.Reset();
+	HostSlots.Reset();
 	HostMaterialsOwner = Mesh;
-	if (!Mesh || !bDriveHostMaterials) return;
-	for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); ++Slot)
+	for (int32 Slot = 0; Slot < Num; ++Slot)
 	{
 		UMaterialInterface* M = Mesh->GetMaterial(Slot);
-		if (!HasScalar(M, TEXT("DropSweat_LoopTime"))) continue;
-		UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(M);
-		if (!Mid) Mid = Mesh->CreateAndSetMaterialInstanceDynamic(Slot);
-		if (Mid) HostMaterials.AddUnique(Mid);
+		if (HasScalar(M, TEXT("DropSweat_LoopTime")))
+		{
+			UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(M);
+			if (!Mid) Mid = Mesh->CreateAndSetMaterialInstanceDynamic(Slot);
+			if (Mid) HostMaterials.AddUnique(Mid);
+		}
+		HostSlots.Add(Mesh->GetMaterial(Slot));
 	}
+}
+
+void UDropSweatComponent::DryHostMaterials()
+{
+	for (UMaterialInstanceDynamic* Mid : HostMaterials)
+	{
+		if (!Mid) continue;
+		FMaterialCache& C = CacheFor(Mid);
+		SetScalar(C, IntensityS, 0.f);
+		SetScalar(C, FrostS, 0.f);
+	}
+}
+
+void UDropSweatComponent::SetScalar(FMaterialCache& C, int32 Index, float Value)
+{
+	const uint32 Bit = 1u << Index;
+	if ((C.ScalarValidMask & Bit) && C.Scalars[Index] == Value) return;
+	C.ScalarValidMask |= Bit;
+	C.Scalars[Index] = Value;
+	C.Mid->SetScalarParameterValue(ScalarName(Index), Value);
 }
 
 UDropSweatComponent::FMaterialCache& UDropSweatComponent::CacheFor(UMaterialInstanceDynamic* Mid)
@@ -508,14 +574,11 @@ void UDropSweatComponent::UpdateAutoDirectLight(float DeltaSeconds)
 	{
 		AutoDirectCooldown = 0.25f;
 		const UDirectionalLightComponent* ActiveSun = nullptr;
-		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+		// composants, pas acteurs ADirectionalLight : le soleil peut être porté par un Blueprint (SunSky) ; la plus forte
+		for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
 		{
-			const UDirectionalLightComponent* Comp = Cast<UDirectionalLightComponent>(It->GetLightComponent());
-			if (Comp && Comp->IsVisible() && Comp->bAffectsWorld && Comp->Intensity > 0.f)
-			{
-				ActiveSun = Comp;
-				break;
-			}
+			if (It->GetWorld() != World || !It->IsRegistered() || !It->IsVisible() || !It->bAffectsWorld || !(It->Intensity > 0.f)) continue;
+			if (!ActiveSun || It->Intensity > ActiveSun->Intensity) ActiveSun = *It;
 		}
 		if (!ActiveSun)
 		{
@@ -531,6 +594,7 @@ void UDropSweatComponent::UpdateAutoDirectLight(float DeltaSeconds)
 			FHitResult Hit;
 			FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(DropSweatDirectLight), false);
 			if (const AActor* Owner = GetOwner()) QueryParams.AddIgnoredActor(Owner);
+			if (const AActor* TargetOwner = Target ? Target->GetOwner() : nullptr) QueryParams.AddIgnoredActor(TargetOwner);
 			const bool bBlocked = World->LineTraceSingleByChannel(Hit, Center, Center + ToSun * 50000.0, ECC_Visibility, QueryParams);
 			AutoDirectTarget = bBlocked ? 0.f : 1.f;
 		}
@@ -555,26 +619,11 @@ void UDropSweatComponent::UpdateMaterials()
 	const double MaterialT0 = FPlatformTime::Seconds();
 	ON_SCOPE_EXIT { StatMaterialMs = (FPlatformTime::Seconds() - MaterialT0) * 1e3; };
 	// paramètres réécrits seulement quand leur valeur change (une écriture coûte une recherche de nom et une commande au
-	// fil de rendu) ; noms construits une fois
-	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, DirectLightS, CausticGainS, RimSideS, RimViewS,
-		LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,
-		FrostS, CondensationS, FogAgeS, MicroMask, WetOverride, NumScalars };
-	static const FName Names[NumScalars] = { TEXT("DropSweat_ContactAngle"), TEXT("DropSweat_DrawnContact"), TEXT("DropSweat_CapillaryLength"),
-		TEXT("DropSweat_Sag"), TEXT("DropSweat_DirectLight"), TEXT("DropSweat_CausticGain"), TEXT("DropSweat_RimSide"), TEXT("DropSweat_RimView"),
-		TEXT("DropSweat_LoopTime"), TEXT("DropSweat_LoopSeconds"), TEXT("DropSweat_DryTime"), TEXT("DropSweat_MetersPerUV"),
-		TEXT("DropSweat_UVChannel"), TEXT("DropSweat_Intensity"), TEXT("DropSweat_Dryness"), TEXT("DropSweat_Frost"), TEXT("DropSweat_Condensation"),
-		TEXT("DropSweat_FogAge"), TEXT("DropSweat_MicroMask"), TEXT("DropSweat_WetOverride") };
+	// fil de rendu)
 	static_assert(NumScalars <= FMaterialCache::MaxScalars && NumScalars <= 32, "FMaterialCache::Scalars trop court");
 	static const FName LightDirName(TEXT("DropSweat_LightDir")), WetMapName(TEXT("DropSweat_WetMap")), MaskMapName(TEXT("DropSweat_MaskMap")),
 		FrostSeedName(TEXT("DropSweat_FrostSeed"));
-	auto Scalar = [](FMaterialCache& C, int32 Index, float Value)
-	{
-		const uint32 Bit = 1u << Index;
-		if ((C.ScalarValidMask & Bit) && C.Scalars[Index] == Value) return;
-		C.ScalarValidMask |= Bit;
-		C.Scalars[Index] = Value;
-		C.Mid->SetScalarParameterValue(Names[Index], Value);
-	};
+	auto Scalar = [](FMaterialCache& C, int32 Index, float Value) { SetScalar(C, Index, Value); };
 	auto Texture = [](FMaterialCache& C, int32 Index, FName Name, UTexture* Value)
 	{
 		if (!Value || C.Textures[Index] == Value) return;
@@ -614,10 +663,7 @@ void UDropSweatComponent::UpdateMaterials()
 	if (!Asset || !Asset->IsValidFile())
 	{
 		// asset retiré en cours de lecture (lot 6.3f) : le support sèche au lieu de garder l'humidité figée de l'ancien
-		for (UMaterialInstanceDynamic* Mid : HostMaterials)
-		{
-			if (Mid) Scalar(CacheFor(Mid), IntensityS, 0.f);
-		}
+		DryHostMaterials();
 		return;
 	}
 	BindHostMaterials();
@@ -632,21 +678,30 @@ void UDropSweatComponent::UpdateMaterials()
 			C.bParentRead = true;
 			C.Parent = Mid->Parent;
 			C.ParentMask = nullptr;
+			C.ParentWet = nullptr;
+			C.ParentFrostSeed = nullptr;
 			C.ParentMicroMask = 1.f;
 			C.ParentWetOverride = -1.f;
 			if (Mid->Parent)
 			{
-				UTexture* Mask = nullptr;
-				Mid->Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(MaskMapName), Mask);
-				C.ParentMask = Mask;
-				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(Names[MicroMask]), C.ParentMicroMask);
-				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(Names[WetOverride]), C.ParentWetOverride);
+				auto Read = [Mid](const FName& Name)
+				{
+					UTexture* T = nullptr;
+					Mid->Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(Name), T);
+					return T;
+				};
+				C.ParentMask = Read(MaskMapName);
+				C.ParentWet = Read(WetMapName);
+				C.ParentFrostSeed = Read(FrostSeedName);
+				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(ScalarName(MicroMask)), C.ParentMicroMask);
+				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(ScalarName(WetOverride)), C.ParentWetOverride);
 			}
 		}
-		Texture(C, 0, WetMapName, Asset->WetTexture);
+		// textures absentes de cet asset : celles du parent, jamais celles de l'asset précédent
+		Texture(C, 0, WetMapName, Asset->WetTexture ? Asset->WetTexture.Get() : C.ParentWet.Get());
 		// masque d'émission : micro-condensation limitée aux zones qui transpirent ; sans masque, défaut du parent (plein)
 		Texture(C, 1, MaskMapName, Asset->MaskTexture ? Asset->MaskTexture.Get() : C.ParentMask.Get());
-		Texture(C, 2, FrostSeedName, FrostSeedTexture);
+		Texture(C, 2, FrostSeedName, FrostSeedTexture ? FrostSeedTexture.Get() : C.ParentFrostSeed.Get());
 		Scalar(C, LoopTimeS, LoopTime);
 		Scalar(C, LoopSeconds, Evaluator ? float(Evaluator->GetLoopSeconds()) : Asset->LoopDuration);
 		if (Meta.DryTime > 0) Scalar(C, DryTime, float(Meta.DryTime));
@@ -669,9 +724,13 @@ FVector3d UDropSweatComponent::ComputeFrostUpInFileSpace() const
 {
 	const USceneComponent* Target = GetTargetMeshComponent();
 	if (!Target) Target = this;
-	const FVector LocalUp = Target->GetComponentTransform().InverseTransformVectorNoScale(FVector::UpVector);
-	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
-	const FVector3d FileUp = Space.InverseDirection(LocalUp);
+	return FrostUpInFileSpace(Target->GetComponentTransform(), Binding ? Binding->GetSpace() : FallbackSpace());
+}
+
+FVector3d UDropSweatComponent::FrostUpInFileSpace(const FTransform& Target, const FDropSweatSpace& Space)
+{
+	// une normale suit l'inverse transposée : n monde · haut ∝ n local · (inverse de la transformation, échelle comprise) haut
+	const FVector3d FileUp = Space.InverseDirection(Target.InverseTransformVector(FVector::UpVector).GetSafeNormal());
 	return FileUp.SizeSquared() > 1e-12 ? FileUp.GetUnsafeNormal() : FVector3d(0.0, 1.0, 0.0);
 }
 
@@ -715,7 +774,7 @@ bool UDropSweatComponent::ConsumePreparedFrost(bool bWait)
 		FrostPrepTask = UE::Tasks::FTask();
 	}
 	TSharedPtr<FFrostPrepResult, ESPMode::ThreadSafe> R = MoveTemp(FrostPrepResult);
-	if (!R.IsValid() || R->Generation != FrostPrepGen || R->SourceAsset.Get() != Asset) return false;
+	if (!R.IsValid() || R->Generation != FrostPrepGen || !IsCurrentFile(R->File)) return false;
 	ApplyFrostPrepResult(*R);
 	return true;
 }
@@ -723,8 +782,8 @@ bool UDropSweatComponent::ConsumePreparedFrost(bool bWait)
 void UDropSweatComponent::PrepareFrost()
 {
 	if (!Asset || !Asset->IsValidFile()) return;
-	if (FrostHold.HasSeeds() && EvaluatedAsset.Get() == Asset) return;
-	if (FrostPrepResult.IsValid() && FrostPrepResult->SourceAsset.Get() == Asset && FrostPrepResult->Generation == FrostPrepGen) return;
+	if (FrostHold.HasSeeds() && IsCurrentFile(EvaluatedFile)) return;
+	if (FrostPrepResult.IsValid() && IsCurrentFile(FrostPrepResult->File) && FrostPrepResult->Generation == FrostPrepGen) return;
 	CancelFrostPrep();
 	const uint32 Gen = ++FrostPrepGen;
 	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
@@ -732,48 +791,54 @@ void UDropSweatComponent::PrepareFrost()
 	TStrongObjectPtr<const UDropSweatAsset> StrongAsset(Asset);
 	TSharedPtr<FFrostPrepResult, ESPMode::ThreadSafe> Out = MakeShared<FFrostPrepResult, ESPMode::ThreadSafe>();
 	Out->Generation = Gen;
-	Out->SourceAsset = Asset;
-	Out->Res = 512;
+	Out->File = Asset->GetSharedFile();
 	FrostPrepResult = Out;
 	FrostPrepTask = UE::Tasks::Launch(TEXT("DropSweat_PrepareFrost"), [StrongAsset, Space, FileUp, Out]()
 	{
-		if (!StrongAsset.IsValid() || !StrongAsset->IsValidFile()) return;
-		const FDropSweatFile& File = StrongAsset->GetFile();
-		TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> Base = StrongAsset->GetOrBuildFrostBase();
-		if (!Base.IsValid() || !Base->IsValid()) return;
-		Out->Seeds = DropSweatFrost::ComputeSeedsFromBase(*Base, FileUp);
-		Out->Points.Reserve(File.Positions.Num());
-		for (const FVector3f& P : File.Positions) Out->Points.Add(FVector3f(Space.Point(P.X, P.Y, P.Z)));
-		Out->Pixels = DropSweatFrost::RasterizeSeedsToUV(File.Indices, File.CornerUV, Out->Seeds, Out->Res);
+		Out->Compute(*StrongAsset, Space, FileUp);
 	}, UE::Tasks::ETaskPriority::BackgroundNormal);
 }
 
 bool UDropSweatComponent::IsFrostPrepared() const
 {
-	if (FrostHold.HasSeeds() && EvaluatedAsset.Get() == Asset) return true;
+	if (FrostHold.HasSeeds() && IsCurrentFile(EvaluatedFile)) return true;
 	return FrostPrepResult.IsValid()
 		&& FrostPrepResult->Generation == FrostPrepGen
-		&& FrostPrepResult->SourceAsset.Get() == Asset
+		&& IsCurrentFile(FrostPrepResult->File)
 		&& (!FrostPrepTask.IsValid() || FrostPrepTask.IsCompleted());
 }
 
 void UDropSweatComponent::RefreshFrostOrientation()
 {
-	if (!Asset || !Asset->IsValidFile()) return;
+	SettleAsync(); // l'évaluation en cours lit les seuils
+	if (!EnsureEvaluator()) return;
 	CancelFrostPrep();
-	const FDropSweatFile& File = Asset->GetFile();
-	TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> Base = Asset->GetOrBuildFrostBase();
-	if (!Base.IsValid() || !Base->IsValid()) return;
+	BuildFrostSeeds();
+}
+
+bool UDropSweatComponent::BuildFrostSeeds()
+{
 	FFrostPrepResult R;
-	R.Generation = FrostPrepGen;
-	R.SourceAsset = Asset;
-	R.Res = 512;
-	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
-	R.Seeds = DropSweatFrost::ComputeSeedsFromBase(*Base, ComputeFrostUpInFileSpace());
-	R.Points.Reserve(File.Positions.Num());
-	for (const FVector3f& P : File.Positions) R.Points.Add(FVector3f(Space.Point(P.X, P.Y, P.Z)));
-	R.Pixels = DropSweatFrost::RasterizeSeedsToUV(File.Indices, File.CornerUV, R.Seeds, R.Res);
+	R.File = Asset->GetSharedFile();
+	if (!R.Compute(*Asset, Binding ? Binding->GetSpace() : FallbackSpace(), ComputeFrostUpInFileSpace())) return false;
 	ApplyFrostPrepResult(R);
+	return true;
+}
+
+bool UDropSweatComponent::FFrostPrepResult::Compute(const UDropSweatAsset& Source, const FDropSweatSpace& Space, const FVector3d& FileUp)
+{
+	const TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> Base = Source.GetOrBuildFrostBase(File.ToSharedRef());
+	if (!Base.IsValid() || !Base->IsValid()) return false;
+	Seeds = DropSweatFrost::ComputeSeedsFromBase(*Base, FileUp);
+	Points.Reserve(File->Positions.Num());
+	for (const FVector3f& P : File->Positions) Points.Add(FVector3f(Space.Point(P.X, P.Y, P.Z)));
+	Pixels = DropSweatFrost::RasterizeSeedsToUV(File->Indices, File->CornerUV, Seeds, Res);
+	return true;
+}
+
+bool UDropSweatComponent::IsCurrentFile(const TSharedPtr<const FDropSweatFile, ESPMode::ThreadSafe>& File) const
+{
+	return Asset && Asset->IsValidFile() && File == Asset->GetSharedFile();
 }
 
 void UDropSweatComponent::EnsureFrostSeeds()
@@ -785,20 +850,8 @@ void UDropSweatComponent::EnsureFrostSeeds()
 		UE_LOG(LogDropSweat, Log, TEXT("%s : seuils de gel pré-calculés activés en %.2f ms"), *GetPathName(), (FPlatformTime::Seconds() - T0) * 1e3);
 		return;
 	}
-	const FDropSweatFile& File = Asset->GetFile();
-	TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> Base = Asset->GetOrBuildFrostBase();
-	if (!Base.IsValid() || !Base->IsValid()) return;
-	FFrostPrepResult R;
-	R.Generation = FrostPrepGen;
-	R.SourceAsset = Asset;
-	R.Res = 512;
-	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
-	R.Seeds = DropSweatFrost::ComputeSeedsFromBase(*Base, ComputeFrostUpInFileSpace());
-	R.Points.Reserve(File.Positions.Num());
-	for (const FVector3f& P : File.Positions) R.Points.Add(FVector3f(Space.Point(P.X, P.Y, P.Z)));
-	R.Pixels = DropSweatFrost::RasterizeSeedsToUV(File.Indices, File.CornerUV, R.Seeds, R.Res);
-	ApplyFrostPrepResult(R);
-	UE_LOG(LogDropSweat, Log, TEXT("%s : seuils de gel (%d sommets) en %.1f ms"), *GetPathName(), File.Positions.Num(), (FPlatformTime::Seconds() - T0) * 1e3);
+	if (!BuildFrostSeeds()) return;
+	UE_LOG(LogDropSweat, Log, TEXT("%s : seuils de gel (%d sommets) en %.1f ms"), *GetPathName(), Asset->GetFile().NumVerts(), (FPlatformTime::Seconds() - T0) * 1e3);
 }
 
 bool UDropSweatComponent::EnsureEvaluator()
@@ -807,21 +860,25 @@ bool UDropSweatComponent::EnsureEvaluator()
 	{
 		Evaluator.Reset();
 		RestSurface.Reset();
-		EvaluatedAsset = nullptr;
+		EvaluatedFile.Reset();
 		return false;
 	}
-	if (Evaluator && EvaluatedAsset.Get() == Asset) return true;
+	// contenu, et non asset : un réimport garde le même objet
+	if (Evaluator && IsCurrentFile(EvaluatedFile)) return true;
 	const FDropSweatFile& File = Asset->GetFile();
 	Evaluator = MakeUnique<FDropSweatEvaluator>(File);
 	SkinnedSurface.Reset(); // tient une référence sur la surface de repos
 	RestSurface = MakeUnique<FDropSweatProxySurface>(File);
-	EvaluatedAsset = Asset;
+	EvaluatedFile = Asset->GetSharedFile(); // tient le contenu que l'évaluateur et la surface référencent
 	SlotStamp += 2; // sources d'un autre fichier : rien de suivi
-	CancelFrostPrep();
+	// préparation d'un autre contenu abandonnée ; celle de ce fichier (bPrewarmFrost, PrepareFrost) est gardée
+	if (!FrostPrepResult.IsValid() || !IsCurrentFile(FrostPrepResult->File)) CancelFrostPrep();
 	FrostHold = FDropSweatFrostHold(); // seuils d'un autre fichier
 	FrostVertexSeeds.Reset();
 	FrostSeedTexture = nullptr;
-	Frame.SetCapacity(FMath::Max(1024, FMath::CeilToInt32(File.Meta.MaxConcurrent * 1.25) + File.Arcs.Num()));
+	// META annonce le nombre de gouttes simultanées ; borné par ce que les pistes peuvent donner (fichier abîmé)
+	const int64 MostDrops = FMath::Clamp<int64>(FMath::CeilToInt64(File.Meta.MaxConcurrent * 1.25), 0, int64(File.Tracks.Num()) * Evaluator->GetCopies());
+	Frame.SetCapacity(FMath::Max(1024, int32(MostDrops) + File.Arcs.Num()));
 	bHasPrev = false;
 	if (!Binding)
 	{
@@ -848,10 +905,17 @@ bool UDropSweatComponent::BeginEvaluate(float DeltaSeconds, bool bCollectImpacts
 		Frame.Num = 0;
 		Frame.Impacts.Reset();
 		StatDrops = 0;
+		bHasPrev = false;
+		if (bFrameLive)
+		{
+			// asset retiré : une trame vide aux consommateurs (pont Niagara), qui garderaient les dernières gouttes
+			bFrameLive = false;
+			OnEvaluated.Broadcast(Frame);
+		}
 		return false;
 	}
 	Job.Prev = LoopTime;
-	AdvanceTime(DeltaSeconds);
+	const double Advance = AdvanceTime(DeltaSeconds);
 	Job.LoopTime = LoopTime;
 	Lod = ComputeLod();
 	// niveau 2 : aucune piste évaluée, trame vide (le support garde une humidité constante, UpdateMaterials)
@@ -859,10 +923,11 @@ bool UDropSweatComponent::BeginEvaluate(float DeltaSeconds, bool bCollectImpacts
 	if (Job.bLod2) return true;
 	Job.Effective = FMath::Clamp(double(Intensity) * (1.0 - FMath::Clamp(double(Dryness), 0.0, 1.0)), 0.0, 1.0);
 	Job.Space = Binding ? Binding->GetSpace() : FallbackSpace();
-	Job.bImpacts = bCollectImpacts && bHasPrev;
+	// lecture arrière ou saut d'une boucle entière : aucun impact (l'évaluateur lirait le tour complémentaire)
+	Job.bImpacts = bCollectImpacts && bHasPrev && Advance > 0 && Advance < Evaluator->GetLoopSeconds();
 	Job.Surface = &CurrentSurface();
 	// sans vue (niveau imposé) : pas de fondu
-	Job.FadePxPerCm = Lod == 1 && StatPxPerMm > 0 ? StatPxPerMm * 10.0 : 0.0;
+	Job.FadePxPerCm = GetFadePxPerCm();
 	Job.DropMinPixels = DropMinPixels;
 	// consomme silencieusement une préparation asynchrone déjà achevée (zéro coût sur le premier front de givre)
 	if (!FrostHold.HasSeeds() && FrostPrepResult.IsValid()) ConsumePreparedFrost(false);
@@ -901,7 +966,16 @@ void UDropSweatComponent::EndEvaluate(const FEvalJob& Job)
 	StatDrops = Frame.Num;
 	if (!Job.bLod2) { INC_DWORD_STAT_BY(STAT_DropSweatDrops, Frame.Num); }
 	bHasPrev = true;
+	bFrameLive = true;
 	OnEvaluated.Broadcast(Frame);
+}
+
+double UDropSweatComponent::GetFadePxPerCm() const
+{
+	if (Lod != 1 || !(StatPxPerMm > 0)) return 0.0;
+	// rayons de la trame dans le repère du support : son échelle les agrandit à l'écran
+	const USceneComponent* Target = GetTargetMeshComponent();
+	return StatPxPerMm * 10.0 * (Target ? Target : this)->GetComponentTransform().GetMaximumAxisScale();
 }
 
 const IDropSweatSurface& UDropSweatComponent::CurrentSurface()
@@ -949,7 +1023,7 @@ double UDropSweatComponent::MeasureSkeletonLag()
 	FDropSweatFrame Now;
 	Now.SetCapacity(Frame.Capacity());
 	Evaluator->Evaluate(LoopTime, Effective, Surf, Now, nullptr, Space);
-	if (Lod == 1 && StatPxPerMm > 0) FadeBySize(Now, StatPxPerMm * 10.0, DropMinPixels); // même trame que Evaluate
+	if (const double Px = GetFadePxPerCm(); Px > 0) FadeBySize(Now, Px, DropMinPixels); // même trame que Evaluate
 	// Sous givre ou en cours de dégel (6.1b / UE-D5) : les gouttes gelées/dégelées (Misc.Y < 0) sont comparées à leur
 	// ancre barycentrique sur la pose courante ; les gouttes liquides sont appariées par Source sur la trame réévaluée.
 	if (Frost > 0.f || FrostHold.ActiveCount() > 0)
