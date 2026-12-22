@@ -48,6 +48,7 @@ namespace DropSweatTest
 			Drops->Asset = Asset;
 			Drops->Binding = Binding;
 			Drops->ForcedLod = 0; // aucune vue : niveau imposé
+			Drops->bPauseWhenNotRendered = false; // rien n'est dessiné dans un test : jamais suspendu, sauf demande
 			Drops->SetupAttachment(Actor->GetStaticMeshComponent());
 			Drops->RegisterComponent();
 			return true;

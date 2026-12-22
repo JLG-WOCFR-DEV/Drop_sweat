@@ -112,8 +112,8 @@ public:
 	int32 ForcedLod = -1;
 
 	/**
-	 * en jeu, suspend l'évaluation tant que le maillage support n'est pas dessiné (hors champ, caché) : le temps de
-	 * boucle avance, les instances restent figées, aucun impact n'est remonté
+	 * en jeu, suspend l'évaluation tant que le maillage support n'est pas dessiné (hors champ, caché, ou jamais
+	 * apparu après 0,5 s) : le temps de boucle avance, les instances restent figées, aucun impact n'est remonté
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail")
 	bool bPauseWhenNotRendered = true;
@@ -377,7 +377,7 @@ private:
 	/** écriture des emplacements modifiés dans les ISM (fil de jeu) */
 	void FlushInstances();
 	/** suspension hors rendu (temps avancé, rien d'évalué) ; vrai si suspendu */
-	bool PauseIfNotRendered(float Dt);
+	bool PauseIfNotRendered(float Dt, float RealDt);
 	bool IsTargetSkinned() const;
 	/** attente de la tâche, puis fin de l'évaluation, écriture des instances et des matériaux */
 	void FinishAsync();
@@ -550,8 +550,10 @@ private:
 	int32 Lod = 0;
 	double StatPxPerMm = 0;
 	bool bPaused = false;
-	/** maillage support déjà vu dessiné depuis BeginPlay (la suspension n'agit qu'ensuite) */
+	/** maillage support déjà vu dessiné depuis BeginPlay ; sinon, la suspension attend UnseenGraceSeconds */
 	bool bSeenRendered = false;
+	float UnseenSeconds = 0;
+	static constexpr float UnseenGraceSeconds = 0.5f;
 	/** instances déjà vidées (niveau 2) : rien à réécrire */
 	bool bInstancesEmpty = false;
 };

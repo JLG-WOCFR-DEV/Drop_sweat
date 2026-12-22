@@ -142,6 +142,8 @@ void UDropSweatComponent::BeginPlay()
 		PrimaryComponentTick.AddPrerequisite(Mesh, Mesh->PrimaryComponentTick);
 	}
 	bHasPrev = false;
+	bSeenRendered = false;
+	UnseenSeconds = 0;
 	if (bPrewarmFrost) PrepareFrost();
 	Refresh();
 }
@@ -182,7 +184,7 @@ void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	// suspendue au lancement, ou déjà conclue par Seek ou Refresh : le temps a avancé
 	if (State != EAsyncState::Idle) return;
 	const float Dt = bAutoPlay ? DeltaTime : 0.f;
-	if (PauseIfNotRendered(Dt)) return;
+	if (PauseIfNotRendered(Dt, DeltaTime)) return;
 	bPaused = false;
 	// le gel avance au temps réel, même boucle en pause (captures figées, ralenti)
 	FrostDeltaSeconds = DeltaTime;
@@ -193,7 +195,7 @@ void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	StatAsyncMs = 0;
 }
 
-bool UDropSweatComponent::PauseIfNotRendered(float Dt)
+bool UDropSweatComponent::PauseIfNotRendered(float Dt, float RealDt)
 {
 	const UWorld* World = GetWorld();
 	const UMeshComponent* Mesh = GetTargetMeshComponent();
@@ -201,7 +203,13 @@ bool UDropSweatComponent::PauseIfNotRendered(float Dt)
 	// hors champ ou caché : le temps avance, rien n'est évalué ni réécrit (reprise sans rafale d'impacts)
 	const bool bRendered = Mesh->WasRecentlyRendered(0.25f);
 	bSeenRendered |= bRendered;
-	if (!bSeenRendered || bRendered) return false;
+	if (bRendered) return false;
+	if (!bSeenRendered)
+	{
+		// jamais vu : quelques images pour que les gouttes soient en place si le support apparaît, puis suspendu aussi
+		UnseenSeconds += RealDt;
+		if (UnseenSeconds < UnseenGraceSeconds) return false;
+	}
 	AdvanceTime(Dt);
 	bHasPrev = false;
 	const bool bWasPaused = bPaused;
@@ -276,7 +284,7 @@ void UDropSweatComponent::KickAsync(float DeltaTime)
 	if (PrimaryComponentTick.TickInterval > 0.f) return;
 	const double T0 = FPlatformTime::Seconds();
 	const float Dt = bAutoPlay ? DeltaTime : 0.f;
-	if (PauseIfNotRendered(Dt))
+	if (PauseIfNotRendered(Dt, DeltaTime))
 	{
 		AsyncState = EAsyncState::Paused;
 		return;

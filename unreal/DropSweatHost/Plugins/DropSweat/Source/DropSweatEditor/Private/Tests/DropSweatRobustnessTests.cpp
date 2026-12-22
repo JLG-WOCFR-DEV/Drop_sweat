@@ -219,6 +219,7 @@ bool FDropSweatRobustPauseTest::RunTest(const FString& Parameters)
 {
 	FLedgeScene S;
 	if (!S.Init(*this)) return false;
+	S.Drops->bPauseWhenNotRendered = true;
 	S.World->TimeSeconds = 100.0;
 	S.Actor->GetStaticMeshComponent()->SetLastRenderTime(100.f);
 	S.Drops->Seek(0.5f * S.Asset->LoopDuration);
@@ -235,6 +236,38 @@ bool FDropSweatRobustPauseTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("suspension : sans impacts (le pont Niagara garderait les derniers)"), Impacts, 0);
 	TestEqual(TEXT("suspension : gouttes conservées"), LastNum, Drops);
 	TestEqual(TEXT("suspension : plus d'impacts dans la trame lue par le jeu"), S.Frame().Impacts.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatRobustUnseenTest, "DropSweat.Robust.NeverRendered", TestFlags)
+bool FDropSweatRobustUnseenTest::RunTest(const FString& Parameters)
+{
+	// lot 6.5c : support jamais dessiné, suspendu après 0,5 s ; à son apparition, la trame est celle d'un support toujours évalué
+	FLedgeScene S, Ref;
+	if (!S.Init(*this) || !Ref.Init(*this)) return false;
+	S.Drops->bPauseWhenNotRendered = true;
+	S.World->TimeSeconds = 100.0;
+	S.Drops->Seek(1.f);
+	Ref.Drops->Seek(1.f);
+	int32 Evaluated = 0, Impacts = 0;
+	S.Drops->OnEvaluated.AddLambda([&](const FDropSweatFrame& Fr) { Impacts += S.Drops->IsPaused() ? Fr.Impacts.Num() : 0; });
+	for (int32 I = 0; I < 120; ++I)
+	{
+		S.Tick(1 / 60.f);
+		Ref.Tick(1 / 60.f);
+		Evaluated += S.Drops->IsPaused() ? 0 : 1;
+	}
+	TestTrue(FString::Printf(TEXT("jamais dessiné : %d images évaluées sur 120"), Evaluated), Evaluated >= 28 && Evaluated <= 31);
+	TestEqual(TEXT("jamais dessiné : aucun impact une fois suspendu"), Impacts, 0);
+	S.Actor->GetStaticMeshComponent()->SetLastRenderTime(100.f);
+	S.Tick(1 / 60.f);
+	Ref.Tick(1 / 60.f);
+	TestFalse(TEXT("première apparition : reprise"), S.Drops->IsPaused());
+	TestEqual(TEXT("première apparition : même horloge"), S.Drops->LoopTime, Ref.Drops->LoopTime);
+	if (!TestEqual(TEXT("première apparition : mêmes gouttes"), S.Frame().Num, Ref.Frame().Num)) return false;
+	double Gap = 0;
+	for (int32 I = 0; I < S.Frame().Num; ++I) Gap = FMath::Max(Gap, double((FVector4f(S.Frame().PosRadius[I]) - FVector4f(Ref.Frame().PosRadius[I])).Size()));
+	TestTrue(FString::Printf(TEXT("première apparition : écart %g"), Gap), Gap == 0);
 	return true;
 }
 

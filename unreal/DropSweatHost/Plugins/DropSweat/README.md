@@ -198,7 +198,7 @@ champ horizontal de 53,5° et 1 280 pixels de large, cela fait environ 1,27 px/m
 
 - `LodHysteresis` (0,15) : marge relative entre l'entrée et la sortie d'un niveau, pour éviter le battement.
 - `ForcedLod` : impose un niveau (−1 = calculé).
-- `bPauseWhenNotRendered` : hors champ, le temps de boucle avance mais rien n'est évalué. Au retour dans le champ,
+- `bPauseWhenNotRendered` : hors champ, ou jamais apparu après 0,5 s, le temps de boucle avance mais rien n'est évalué. Au retour dans le champ,
   la trame est juste, puisque la lecture est déterministe.
 
 Exemple mesuré sur le personnage, en 1 280 × 800 (`build.ps1 -Shots -LodSweep -Scene character`) :
