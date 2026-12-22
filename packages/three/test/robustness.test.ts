@@ -1,7 +1,7 @@
 // Bilan du 22 décembre 2026 : défauts trouvés à la relecture, un test par défaut (échec constaté avant correction).
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { BufferGeometry, BufferAttribute, Mesh, MeshStandardMaterial, MeshPhysicalMaterial, PerspectiveCamera, SphereGeometry, Texture, DoubleSide, type MeshPhysicalNodeMaterial } from 'three/webgpu';
+import { type Box3, BufferGeometry, BufferAttribute, Frustum, Group, Matrix4, Vector3, Mesh, MeshStandardMaterial, MeshPhysicalMaterial, PerspectiveCamera, SphereGeometry, Texture, DoubleSide, type MeshPhysicalNodeMaterial } from 'three/webgpu';
 import { DropSweatLive, DropSweatPlayer, applyWetness, bindProxyToHost, fakeWetTexture, parseDropSweat } from '../src/index.ts';
 
 const bytes = new Uint8Array(readFileSync(new URL('../../../tools/golden/sphere-sweat.dsweat', import.meta.url)));
@@ -135,5 +135,120 @@ describe('matériau de l\'hôte sous l\'humidité', () => {
   it('tableau de matériaux : refusé avec un message clair, au lieu d\'un support blanc', () => {
     const host = new Mesh(new SphereGeometry(0.05, 8, 6), [new MeshStandardMaterial(), new MeshStandardMaterial()]);
     expect(() => applyWetness(host, fakeWetTexture(16))).toThrow(/matériaux/);
+  });
+});
+
+// lot 6.5a : un support que la caméra ne voit pas n'est pas évalué
+describe('support hors champ (lot 6.5a)', () => {
+  /** même boucle, chutes de `ticks` (120 par seconde) dans le vide */
+  const falling = (ticks: number) => { const a = parseDropSweat(bytes); a.file.arcs.duration.fill(ticks); return a; };
+  const make = (opts = {}, a = asset) => {
+    const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
+    host.updateMatrixWorld();
+    return { host, p: new DropSweatPlayer(a, host, { wetness: false, renderer, lod: { force: 0 }, ...opts }) };
+  };
+  const away = () => { const c = camAt(1.2); c.lookAt(0, 0, 10); c.updateMatrixWorld(); return c; };
+
+  it('caméra détournée : évaluation sautée, horloge continue, aucun impact ; au retour, la même image sans rafale', () => {
+    const a = make().p, ref = make({ pauseOffscreen: false }).p;
+    const front = camAt(1.2), back = away();
+    let seenOff = 0, seenRef = 0;
+    for (let i = 0; i < 400; i++) {
+      const off = i >= 100 && i < 300;
+      a.update(1 / 60, off ? back : front); ref.update(1 / 60, off ? back : front);
+      expect(a.stats.offscreen).toBe(off);
+      expect(a.time).toBe(ref.time);
+      if (off) { expect(a.impacts).toHaveLength(0); expect(a.stats.instances).toBe(0); seenOff++; continue; }
+      seenRef += ref.impacts.length;
+      expect(a.impacts.map((e) => e.id)).toEqual(ref.impacts.map((e) => e.id));
+      expect(a.stats.instances).toBe(ref.stats.instances);
+      const n = a.stats.instances * 4;
+      expect(Buffer.compare(Buffer.from(a.field.posRadius.slice(0, n).buffer), Buffer.from(ref.field.posRadius.slice(0, n).buffer))).toBe(0);
+    }
+    expect(seenOff).toBe(200);
+    expect(seenRef).toBeGreaterThan(0);
+  });
+
+  it('aucune goutte visible n\'est perdue : tant qu\'une goutte est dans le champ, le support est évalué', () => {
+    const { p } = make(), ref = make({ pauseOffscreen: false }).p;
+    const frustum = new Frustum(), m = new Matrix4(), v = new Vector3();
+    let near = 0, skipped = 0;
+    // la caméra tourne sur elle-même, dans les deux axes, à plusieurs instants de la boucle
+    for (let i = 0; i < 1500; i++) {
+      const c = camAt(0.6);
+      c.rotation.set(Math.sin(i * 0.37) * 1.4, i * 0.11, 0); c.updateMatrixWorld();
+      p.update(1 / 30, c); ref.update(1 / 30, c);
+      frustum.setFromProjectionMatrix(m.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse));
+      let inView = 0;
+      for (let k = 0; k < ref.stats.instances; k++) if (frustum.containsPoint(v.fromArray(ref.field.posRadius, k * 4))) inView++;
+      if (inView > 0) { near++; expect(p.stats.offscreen).toBe(false); }
+      if (p.stats.offscreen) skipped++;
+    }
+    expect(near).toBeGreaterThan(50);
+    expect(skipped).toBeGreaterThan(500);
+  });
+
+  it('gouttes en chute sous le support, lui-même hors champ : encore à l\'image, donc évaluées', () => {
+    const { p } = make({}, falling(40)), ref = make({ pauseOffscreen: false }, falling(40)).p;
+    // la goutte la plus basse de la boucle, visée de près par une caméra étroite
+    let low = new Vector3(0, 1, 0), at = 0;
+    for (let t = 0; t < ref.loopSeconds; t += 1 / 60) {
+      ref.seek(t); ref.update(0);
+      for (let k = 0; k < ref.stats.instances; k++) if (ref.field.posRadius[k * 4 + 1] < low.y) { low = new Vector3().fromArray(ref.field.posRadius, k * 4); at = t; }
+    }
+    const c = new PerspectiveCamera(2, 1, 0.01, 100); c.position.set(low.x, low.y - 0.01, low.z + 1); c.updateMatrixWorld();
+    p.host.geometry.computeBoundingSphere();
+    const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse));
+    expect(frustum.intersectsSphere(p.host.geometry.boundingSphere!)).toBe(false);
+    expect(frustum.containsPoint(low)).toBe(true);
+    expect(low.y).toBeLessThan(-0.4);
+    p.seek(at); p.update(0, c);
+    expect(p.stats.offscreen).toBe(false);
+  });
+
+  it('longue chute derrière une caméra inclinée : sautée même quand la boîte entière touche encore le tronc', () => {
+    const { host, p } = make({}, falling(240)), ref = make({ pauseOffscreen: false }, falling(240));
+    ref.p.seek(2); ref.p.update(0);
+    const frustum = new Frustum(), m = new Matrix4(), v = new Vector3();
+    let finer = 0, lost = 0;
+    for (let tilt = -30; tilt <= 30; tilt += 10) for (let yaw = 0; yaw < 360; yaw += 15) for (const d of [0.8, 1.7]) {
+      const c = new PerspectiveCamera(50, 1.6, 0.01, 100); c.rotation.x = (tilt * Math.PI) / 180; c.updateMatrixWorld();
+      host.position.set(d * Math.sin((yaw * Math.PI) / 180), -0.3, d * Math.cos((yaw * Math.PI) / 180)); host.updateMatrixWorld();
+      p.seek(2); p.update(0, c);
+      if (!p.stats.offscreen) continue;
+      frustum.setFromProjectionMatrix(m.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse));
+      if (frustum.intersectsBox((p as unknown as { bounds: Box3 }).bounds.clone().applyMatrix4(host.matrixWorld))) finer++;
+      for (let k = 0; k < ref.p.stats.instances; k++) if (frustum.containsPoint(v.fromArray(ref.p.field.posRadius, k * 4).applyMatrix4(host.matrixWorld))) lost++;
+    }
+    expect(lost).toBe(0);
+    expect(finer).toBeGreaterThan(0);
+  });
+
+  it('support caché (visible = false, ou un parent caché) : sauté ; hôte jamais écarté par Three.js : toujours évalué', () => {
+    const { host, p } = make(), g = new Group(), cam = camAt(1.2);
+    g.add(host); g.visible = false;
+    p.update(1 / 60, cam); expect(p.stats.offscreen).toBe(true);
+    g.visible = true;
+    p.update(1 / 60, cam); expect(p.stats.offscreen).toBe(false);
+    host.frustumCulled = false;
+    p.update(1 / 60, away()); expect(p.stats.offscreen).toBe(false);
+  });
+
+  it('hôte déplacé avant update : sa position du moment décide, pas celle de l\'image d\'avant', () => {
+    const { host, p } = make(), cam = camAt(1.2);
+    p.update(1 / 60, cam); expect(p.stats.offscreen).toBe(false);
+    host.position.x = 50; p.update(1 / 60, cam); expect(p.stats.offscreen).toBe(true);
+    host.position.x = 0; p.update(1 / 60, cam); expect(p.stats.offscreen).toBe(false);
+  });
+
+  it('givre présent : le front continue d\'avancer hors champ, le support reste évalué', () => {
+    const { p } = make();
+    p.update(1 / 60, camAt(1.2)); p.frost = 0.6;
+    p.update(1 / 60, away()); expect(p.stats.offscreen).toBe(false);
+  });
+
+  it('sans caméra, ou hors champ dès la première image : rien d\'affiché par erreur', () => {
+    const a = make().p; a.update(1 / 60); expect(a.stats.offscreen).toBe(false); expect(a.stats.instances).toBeGreaterThan(0);
+    const b = make().p; b.update(1 / 60, away()); expect(b.stats.offscreen).toBe(true); expect(b.field.visible).toBe(false);
   });
 });

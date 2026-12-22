@@ -4,7 +4,7 @@
 // (trackTimestamp, temps des passes lu après chaque image). CSV au format de 6.3d, plus upload_bytes :
 // tools/bench/out/load-<webgpu|webgl2>-<scène>-<n>-<date>.csv ; rapport commun tools/bench/load-report.mjs.
 //   node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000]
-//     [--backends webgpu,webgl2] [--skip-build]
+//     [--backends webgpu,webgl2] [--skip-build] [--no-pause]   (--no-pause : supports hors champ évalués, avant 6.5a)
 // Sans --scene : plantes 1, 10, 50 ; personnages 1, 2, 10 ; mixed.
 import { execSync, spawn } from 'node:child_process';
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -112,7 +112,7 @@ try {
         const errors = [];
         page.on('pageerror', (e) => errors.push(e.message));
         page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-        const url = `${baseUrl}load.html?scene=${scene}&count=${count}&timing=${timing}&frames=${frames}${backend === 'webgl2' ? '&webgl=1' : ''}`;
+        const url = `${baseUrl}load.html?scene=${scene}&count=${count}&timing=${timing}&frames=${frames}${args.includes('--no-pause') ? '&offscreen=0' : ''}${backend === 'webgl2' ? '&webgl=1' : ''}`;
         await page.goto(url, { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => window.__ready === true, null, { timeout: 180e3 });
         const info = await page.evaluate(() => ({ backend: window.__load.backend, supports: window.__load.supports, groups: window.__load.groups, columns: window.__load.columns }));

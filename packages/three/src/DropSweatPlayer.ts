@@ -1,4 +1,4 @@
-import { Vector2, Vector3, Vector4, Quaternion, Sphere, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
+import { Box3, Frustum, Matrix4, Vector2, Vector3, Vector4, Quaternion, Sphere, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
 import {
   decodeDsweat, parseMeta, TrackEvaluator, ProxySampler, poseClockOf, clipTimeAt, loopTimeFromClip, type PoseClock,
   type DsweatFile, type DsweatMeta, type SurfaceSampler, type InstanceBuffers, type ImpactEvent,
@@ -211,9 +211,62 @@ export interface DropSweatPlayerOptions {
   onWarning?: (msg: string) => void;
   /** pas de temps maximal (s) au-delà duquel `update()` avance l'horloge sans émettre de rafale d'impacts (défaut 0,25 s ; Infinity pour tout émettre) */
   maxImpactStepSeconds?: number;
+  /**
+   * Support que la caméra d'`update()` ne voit pas (hors du tronc de vue, ou caché) : horloge et humidité avancent,
+   * les gouttes ne sont ni évaluées ni envoyées et `impacts` reste vide (défaut `true`, comme `bPauseWhenNotRendered`
+   * du composant Unreal). Mettre `false` si une seconde caméra (miroir, écran partagé) voit ce support, ou si ses
+   * impacts servent hors champ (son).
+   */
+  pauseOffscreen?: boolean;
 }
 
 const _v2 = new Vector2(), _c = new Vector3(), _q = new Quaternion(), _s = new Sphere();
+const _frustum = new Frustum(), _pv = new Matrix4(), _box = new Box3(), _part = new Box3();
+
+/**
+ * Bornes des gouttes pendant toute la boucle (repère de l'hôte), agrandies de la plus grosse goutte étirée. Avec `rest`
+ * (support immobile) : la surface bakée et les chutes depuis leur vrai point d'accroche. Sans lui (support animé) : le
+ * seul déplacement en vol, à ajouter aux bornes de la pose. Une chute est une parabole : elle tient dans l'enveloppe
+ * de ses trois points de contrôle de Bézier.
+ */
+function dropBounds(file: DropSweatAsset['file'], tickRate: number, rest: SurfaceSampler | null): Box3 {
+  const A = file.arcs, box = new Box3(), p = new Float64Array(3);
+  if (rest) box.setFromArray(file.positions as unknown as number[]);
+  else box.expandByPoint(_c.set(0, 0, 0));
+  for (let j = 0; j < A.count; j++) {
+    const s = A.duration[j] / tickRate, o = j * 3;
+    rest?.position(A.tri[j], A.u[j], A.v[j], p);
+    const x = p[0] + A.offset[o], y = p[1] + A.offset[o + 1], z = p[2] + A.offset[o + 2], vx = A.v0[o], vy = A.v0[o + 1], vz = A.v0[o + 2];
+    box.expandByPoint(_c.set(x, y, z));
+    box.expandByPoint(_c.set(x + vx * s / 2, y + vy * s / 2, z + vz * s / 2));
+    box.expandByPoint(_c.set(x + vx * s + A.g[o] * s * s / 2, y + vy * s + A.g[o + 1] * s * s / 2, z + vz * s + A.g[o + 2] * s * s / 2));
+  }
+  let r = 0;
+  for (let k = 0; k < file.keys.radius.length; k++) r = Math.max(r, file.keys.radius[k]);
+  for (let j = 0; j < A.count; j++) r = Math.max(r, A.radius[j]);
+  // étirement codé sur 8 bits, au plus 1 + 255/64 ≈ 5
+  return box.expandByScalar(r * 5e-6);
+}
+
+/**
+ * La boîte `box` (repère de `matrix`) touche-t-elle le tronc de vue ? Les gouttes qui tombent dans le vide font des
+ * colonnes de 12 m : d'un bloc, une colonne derrière la caméra n'est écartée par aucun plan seul. Elle est testée par
+ * tronçons à peu près cubiques (16 au plus), sans jamais écarter ce qui est visible.
+ */
+function boxInFrustum(frustum: Frustum, box: Box3, matrix: Matrix4): boolean {
+  if (!frustum.intersectsBox(_part.copy(box).applyMatrix4(matrix))) return false;
+  const s = box.getSize(_c);
+  const axis = s.y >= s.x && s.y >= s.z ? 'y' : s.x >= s.z ? 'x' : 'z';
+  const side = Math.max(axis === 'x' ? 0 : s.x, axis === 'y' ? 0 : s.y, axis === 'z' ? 0 : s.z);
+  const len = s[axis], n = Math.min(16, Math.ceil(len / Math.max(side, 1e-6))), lo = box.min[axis];
+  if (n < 2) return true;
+  for (let i = 0; i < n; i++) {
+    _part.copy(box);
+    _part.min[axis] = lo + (len * i) / n; _part.max[axis] = lo + (len * (i + 1)) / n;
+    if (frustum.intersectsBox(_part.applyMatrix4(matrix))) return true;
+  }
+  return false;
+}
 
 /** Pixels d'écran par millimètre au point de l'hôte le plus proche de la caméra (sphère englobante). */
 export function hostPxPerMm(host: Mesh, camera: Camera, renderer?: DropSweatPlayerOptions['renderer']): number {
@@ -292,8 +345,8 @@ export class DropSweatPlayer {
   time = 0;
   /** impacts de la dernière mise à jour (arcs atterris), repère local de l'hôte */
   readonly impacts: ImpactEvent[] = [];
-  /** dernière mesure : niveau, instances, durée de l'évaluation (ms) */
-  readonly stats = { lod: 0, instances: 0, evalMs: 0, pxPerMm: 0 };
+  /** dernière mesure : niveau, instances, durée de l'évaluation (ms), support sauté car hors champ */
+  readonly stats = { lod: 0, instances: 0, evalMs: 0, pxPerMm: 0, offscreen: false };
 
   private readonly buf: InstanceBuffers;
   private readonly ownsField: boolean;
@@ -301,6 +354,9 @@ export class DropSweatPlayer {
   private readonly wetGain: number;
   private readonly lodOpts: Required<Omit<DropSweatLodOptions, 'force'>> & { force?: 0 | 1 | 2 };
   private readonly renderer?: DropSweatPlayerOptions['renderer'];
+  private readonly pauseOffscreen: boolean;
+  private readonly bounds: Box3;
+  private evaluatedOnce = false;
   private lod = 0;
   private skinned: SkinnedSampler | null = null;
   private rootBones: Object3D[] = [];
@@ -323,6 +379,8 @@ export class DropSweatPlayer {
     this.renderer = opts.renderer;
     this.maxImpactStepSeconds = opts.maxImpactStepSeconds ?? 0.25;
     this.wetGain = opts.wetGain ?? 1.5;
+    // champ de gouttes fourni par l'hôte (Studio) : partagé avec le direct, jamais laissé sur une image ancienne
+    this.pauseOffscreen = (opts.pauseOffscreen ?? true) && !opts.field;
     this.lodOpts = lodDefaults(opts.lod);
 
     // rattachement
@@ -341,6 +399,7 @@ export class DropSweatPlayer {
       // support statique : le proxy du fichier est l'hôte au repos (positions et normales exactes du bake)
       this.sampler = rest;
     }
+    this.bounds = dropBounds(file, this.evaluator.tickRate, this.skinned ? null : rest);
 
     // gouttes
     this.ownsField = !opts.field;
@@ -488,6 +547,34 @@ export class DropSweatPlayer {
     return camera ? nextLod(this.lod, pxPerMm, o) : 0;
   }
 
+  /**
+   * Vrai si aucune goutte de ce support ne peut être dans l'image de `camera` : mêmes règles que Three.js pour l'hôte
+   * (visibilité, `frustumCulled`), avec les bornes des gouttes, chutes comprises.
+   */
+  private isOffscreen(camera: Camera): boolean {
+    const host = this.host;
+    let o: Object3D | null = host;
+    while (o) { if (!o.visible) return true; o = o.parent; }
+    // le champ de gouttes suit l'hôte : écarté caméra par caméra (ombres et reflets compris), jamais plus tôt que ses gouttes
+    this.field.frustumCulled = host.frustumCulled;
+    if (!host.frustumCulled) return false;
+    _box.copy(this.bounds);
+    if (this.skinned) {
+      // support animé : la sphère que Three.js utilise lui-même pour écarter l'hôte
+      const sk = host as SkinnedMesh;
+      if (!sk.boundingSphere) sk.computeBoundingSphere();
+      const { center, radius } = sk.boundingSphere!;
+      _box.min.add(center).subScalar(radius); _box.max.add(center).addScalar(radius);
+    }
+    const g = this.field.geometry;
+    _box.getBoundingSphere(g.boundingSphere ??= new Sphere());
+    // matrices du moment : hôte ou caméra déplacés juste avant l'appel
+    host.updateWorldMatrix(true, false);
+    camera.updateWorldMatrix(true, false);
+    _frustum.setFromProjectionMatrix(_pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse), camera.coordinateSystem, camera.reversedDepth);
+    return !boxInFrustum(_frustum, _box, host.matrixWorld);
+  }
+
   /** maintien des gouttes gelées (givre) */
   readonly frostHold: FrostHold;
   private readonly initFrost: () => void;
@@ -545,11 +632,20 @@ export class DropSweatPlayer {
     }
     if (this.lod === 2) {
       this.field.commit(0);
+      this.stats.instances = 0; this.stats.evalMs = 0; this.stats.offscreen = false;
+      return;
+    }
+
+    // givre présent : les gouttes se figent au passage du front, image après image ; le support reste évalué
+    this.stats.offscreen = this.pauseOffscreen && !!camera && this.frostHold.frost <= 0 && this.frostHold.activeCount === 0 && this.isOffscreen(camera);
+    if (this.stats.offscreen) {
+      if (!this.evaluatedOnce) this.field.commit(0);
       this.stats.instances = 0; this.stats.evalMs = 0;
       return;
     }
 
     const t0 = performance.now();
+    this.evaluatedOnce = true;
     if (this.skinned) {
       // os à jour avant l'échantillonnage : les gouttes suivent la pose de cette image, sans retard
       for (const b of this.rootBones) b.updateWorldMatrix(true, true);

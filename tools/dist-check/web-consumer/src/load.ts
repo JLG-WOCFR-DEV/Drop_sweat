@@ -161,7 +161,7 @@ function addSupport(kind: Kind, centerUE: THREE.Vector3, group: string, index: n
     action.setLoop(THREE.LoopRepeat, Infinity);
     action.play();
   }
-  const player = new DropSweatPlayer(L.asset, mesh, { renderer, quality: 'game', wetness: { porosity: FILES[kind].porosity } });
+  const player = new DropSweatPlayer(L.asset, mesh, { renderer, quality: 'game', wetness: { porosity: FILES[kind].porosity }, pauseOffscreen: Q.get('offscreen') !== '0' });
   player.setLightDirection(sunDir);
   player.intensity = 1;
   supports.push({
@@ -286,7 +286,7 @@ async function frame(record: boolean, pair: number) {
       sp.root.updateMatrixWorld(true);
     }
   }
-  let evalMs = 0, updMs = 0, drops = 0, upload = 0;
+  let evalMs = 0, updMs = 0, drops = 0, upload = 0, paused = 0;
   const lods = [0, 0, 0];
   if (state !== 'bare') {
     for (const sp of supports) {
@@ -297,6 +297,7 @@ async function frame(record: boolean, pair: number) {
       drops += sp.player.stats.instances;
       lods[sp.player.stats.lod]++;
       // commit : 4 attributs × max(4, 4 n) flottants
+      if (sp.player.stats.offscreen) { paused++; continue; }
       upload += 4 * Math.max(4, 4 * sp.player.field.instanceCount) * 4;
     }
   }
@@ -325,7 +326,7 @@ async function frame(record: boolean, pair: number) {
     rows.push([backend, sceneName, count, pair, state, passFrame,
       v(cpu ? dtMs : null, 4), v(cpu ? t1 - start : null, 4), v(cpu ? t2 - t1 : null, 4), v(gpuMs, 4),
       v(bare || !cpu ? null : evalMs, 4), v(bare || !cpu ? null : updMs - evalMs, 4), '', '', '',
-      v(bare ? null : drops, 0), '', '', visible, '', v(bare ? null : lods[0], 0), v(bare ? null : lods[1], 0), v(bare ? null : lods[2], 0),
+      v(bare ? null : drops, 0), '', '', visible, v(bare ? null : paused, 0), v(bare ? null : lods[0], 0), v(bare ? null : lods[1], 0), v(bare ? null : lods[2], 0),
       info.render.drawCalls, Math.round(info.render.triangles), (info.memory.total / (1024 * 1024)).toFixed(1), v(bare ? null : upload, 0)].join(','));
   }
   passFrame++;

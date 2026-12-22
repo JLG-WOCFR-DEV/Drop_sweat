@@ -109,6 +109,11 @@ player.intensity = 0.6; player.dryness = 0; player.timeScale = 1;
 renderer.setAnimationLoop(() => { player.update(timer.getDelta(), camera); renderer.render(scene, camera); });
 ```
 
+Un support que `camera` ne voit pas n'est pas évalué : l'horloge avance, `player.impacts` reste vide, et au retour
+l'image est celle qu'on aurait eue (`stats.offscreen` le signale). Passer `pauseOffscreen: false` si une seconde caméra
+(miroir, écran partagé) voit ce support, ou si ses impacts servent hors champ, pour le son par exemple. Un support
+givré reste évalué.
+
 Fichier baké sur un support animé (`META.pose`) : l'animation de l'hôte doit montrer, à chaque instant de boucle, la
 pose du bake. Deux possibilités :
 - animer depuis les gouttes : `mixer.setTime(player.clipTime)` ;
