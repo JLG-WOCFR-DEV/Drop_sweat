@@ -52,6 +52,11 @@ Scène `glb` : choisir `glb`, ou glisser-déposer un fichier `.glb` sur la page.
     si la durée de boucle n'en est pas un multiple. Le panneau **Scène** l'indique.
   - Les gouttes live sont dessinées sur la pose courante. Le fichier porte `META.pose`.
 
+Le panneau montre d'abord le support, l'ambiance et le bake. Les réglages repliés sont séparés en deux : ceux qui
+demandent un nouveau bake, dans leurs unités (µm, mm³/s, mm/h), et l'aspect, immédiat. L'état du bake reste affiché en
+bas à gauche. **Taille à l'écran du jeu** : entrer la distance, le champ et l'écran du jeu donne la taille des gouttes
+en pixels, et **Voir à cette échelle** place la caméra en conséquence. Raccourcis : touche `?`.
+
 Masque d'émission (panneau **Masque** du Studio) : cocher **pinceau**, puis peindre au clic gauche. La vue tourne au
 clic droit et zoome à la molette. Le rayon et la force se règlent, le mode efface au besoin. L'affichage colore le
 support en bleu là où il émet et en rouge ailleurs.

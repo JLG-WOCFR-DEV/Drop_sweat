@@ -26,11 +26,14 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a) |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 162 au 22 décembre). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a) |
+| Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle) |
+| Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (20 contrôles, 1 min) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
+| Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -40,10 +43,10 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre` ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
 | Découper un glb exporté d'Unreal | `pnpm bake-cli:cut <in.glb> <out.glb> [--prim 1] [--box-ue x0,y0,z0,x1,y1,z1]` |
 | Banc de charge UE (6.3d) | `unreal/build.ps1 -Load plant\|character\|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights]` ; CSV et rapport dans `tools/bench/out/load-ue-*` ; matériaux secs par `-Content` |
-| Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build]` ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
+| Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build] [--no-pause]` (`--no-pause` : supports hors champ évalués, pour comparer) ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
 | Rapport de charge (UE et Web) | `node tools/bench/load-report.mjs <a.csv> [b.csv …] --out <base> [--seuil plant=1,character=1.5]` |
 | Cycles et contrôles Web (6.3f) | `node tools/dist-check/run-cycles.mjs [--cycles 10] [--backends webgpu,webgl2] [--skip-build]` ; rapport `tools/bench/out/cycles-web-*.md` et `.json` ; contrôles unitaires dans `packages/three/test/cycles.test.ts` |
-| Cycles et contrôles UE (6.3f) | `unreal/build.ps1 -Cycles` (hors écran, environ 45 s) ; verdicts `LogDropSweatCycles`, rapport `tools/bench/out/cycles-ue-*.json` ; tests `DropSweat.Cycles.*` dans `-Test` |
+| Cycles et contrôles UE (6.3f) | `unreal/build.ps1 -Cycles [-CycleCount 40]` (hors écran, environ 30 s ; à lancer seul, 40 cycles pour départager chauffe et fuite) ; verdicts `LogDropSweatCycles`, rapport `tools/bench/out/cycles-ue-*.json` ; tests `DropSweat.Cycles.*` dans `-Test` |
 
 **Contrôles communs avant commit**
 
@@ -105,6 +108,12 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Mesures GPU partagées avec une autre séance | Un processus lancé **pendant** un passage double le GPU par blocs. Le rapport liste les passages perturbés ; prévenir l'autre séance et relancer |
 | `UMaterialExpressionComponentMask` créé en C++ | En UE 5.9, `R` et `G` valent `1` par défaut : toujours mettre explicitement les 4 drapeaux `R, G, B, A` (sinon `Frozen->G = true` laisse `R = true` et lit `Rim` sur `.x`) |
 | `SpawnActor<ADirectionalLight>(Zero, Rot)` | Le CDO de `ADirectionalLight` porte `-46°` de tangage, composé par `SpawnActor` : appeler `SetActorRotation` après `SetMobility(Movable)` |
+| `sed -i` sous Git Bash sur un fichier CRLF | Convertit tout le fichier en LF : éditer par Python en binaire, puis contrôler avec `file` |
+| Test Unreal dans un monde sans rendu | Le support n'est jamais dessiné, donc suspendu après 0,5 s : `bPauseWhenNotRendered = false` (fait par `FLedgeScene`) |
+| Boîte de gouttes d'un seul bloc contre le tronc de vue | Les chutes dans le vide font 12 m : la boîte n'est presque jamais écartée. `boxInFrustum` la découpe |
+| Verdict sur l'écart maximal entre deux captures | Un seul pixel bruité décide (6 à 15 sur 255 d'un lancement à l'autre) : juger sur la moyenne, garder le maximum en garde-fou |
+| Listes du panneau du Studio dans un test | Leur valeur dans la page est le texte affiché (« rosée »), pas le nom du solveur (`dew`) |
+| Contrat formel sur une copie du code | Ne prouve rien du vrai code : le relier par une comparaison (`formal/link-contracts.ts`), et vérifier qu'une altération du code le fait échouer |
 
 ## 5. Avancement
 
@@ -120,10 +129,18 @@ Cocher ici, détailler dans le journal.
 | 6.3f Cycles et contrôles fonctionnels | fait (17 décembre) |
 | 6.3g Décision A | fait (17 décembre) : démonstrateurs validés, copie de Raider à corriger (image) |
 | 6.4a Lumière sur la goutte | fait (21 décembre) : caustique liée au fond, `directLight` / `bAutoDirectLight`, bord directionnel + vue, correctif `ComponentMask` |
-| 6.4b Pierre, peau et mouillé à distance | à faire (après 6.4a, avant 6.5) |
-| 6.5 Performance (lots ouverts : a, b, c, d, e Web, f) | à faire (après 6.4b, avant tout nouvel effet) |
-| 6.4c à 6.4f Effets optionnels | selon décision après 6.5 |
-| 6.6a à 6.6c | à faire |
+| Bilan et corrections (Web, Unreal, Studio) | fait (22 décembre) : défauts et preuves au journal, invariants au §9 |
+| 6.5a Web, supports hors champ | fait (22 décembre) : 50 plantes, évaluation 8,1 → 4,4 ms |
+| 6.5b Web, envoi des instances | fermé, non nécessaire : 76 Mo/s à 60 images/s après 6.5a (seuil 100), écriture 4 % du lecteur |
+| 6.5c Unreal, objet jamais vu | fait (22 décembre) |
+| 6.6d Interface du Studio | fait (22 décembre), sauf « Matière du support » (vient avec 6.4b) |
+| **6.4b Pierre, peau et mouillé à distance** | **à faire, lot suivant** |
+| 6.5h Web, évaluation des supports visibles | à faire : 4,9 ms au p95 pour 35 plantes visibles, objectif 2 ms |
+| 6.5f GPU, gouttes | à faire : commencer par expliquer WebGPU 5,5 ms contre WebGL2 2,8 ms |
+| 6.5d Unreal, pose ; 6.5e Web, humidité | à faire, dans cet ordre, après 6.5f |
+| 6.6a Projet enregistré | à faire : passe avant les effets optionnels (réglages perdus à chaque fermeture) |
+| 6.4c à 6.4f Effets optionnels | selon décision après 6.4b |
+| 6.6b, 6.6c | à faire |
 | 6.7 | à faire |
 
 ## 6. Modèle d'entrée de journal
@@ -197,3 +214,30 @@ Les gouttes de moins de 1,5 px s'effacent (`DropMinPixels`). Sous 0,5 px/mm, le 
 - `Visual->SetActorHiddenInGame` cache l'acteur du personnage : créer le composant dans cet acteur, sinon les gouttes restent en l'air.
 - Image : Lumen, DLSS à 66,7 %, sortie HDR possible. Mesures existantes dans `Audit/performance_analysis.md` : 8,94 ms de GPU sous la pluie en 2560 × 1440, 5,17 ms de fil de jeu.
 - Le lanceur `launch_player.py` cherche le moteur dans `C:\Program Files\Epic Games\UE_5.9`, qui n'existe plus sur ce poste. Utiliser `H:\Unreal_Engine_5.8\UE_5.9`.
+
+## 9. Invariants à garder
+
+Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un relance son test ; un défaut nouveau ajoute une ligne. Pour savoir si un test protège vraiment, retirer la correction et le voir échouer.
+
+| Invariant | Test |
+|---|---|
+| Humidité nulle = matériau d'origine de l'hôte | `run-material.mjs`, `DropSweat.Robust.HostMaterial` |
+| Un fichier accepté se joue sans blocage ni accès hors bornes, sinon il est refusé avec un message | `packages/format/test`, `DropSweat.Robust.Format` |
+| Le contrat et le code acceptent et refusent les mêmes entrées | `formal/link-contracts.ts` |
+| Un support invisible ne coûte rien, n'émet rien, et revient avec la même image | `robustness.test.ts` (6.5a), `DropSweat.Robust.Pause`, `NeverRendered` |
+| Aucune goutte visible n'est sautée | `robustness.test.ts` : 1 500 orientations de caméra |
+| Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
+| Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |
+| Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |
+| Après n reconstructions, autant de textures et d'objets qu'avant | `run-studio.mjs`, `run-cycles.mjs`, `-Cycles` |
+| Remettre un réglage à sa valeur redonne la même empreinte de bake | `controls.test.ts`, `run-studio.mjs` |
+| TypeScript et Rust identiques au bit près | `pnpm validate:physics` |
+
+**Ce que Rattle apporte ici.** Les contrats (`formal/contracts.rt`) portent sur des entiers `u32`. Leurs préconditions sont contrôlées à la compilation et à l'exécution, et le code réel leur est comparé. La preuve formelle (AnTT) n'est pas lancée : l'outil n'est pas installé. Les nombres à virgule du solveur restent hors de portée ; pour eux, la parité au bit près et les bilans de `validate:physics` font foi.
+
+## 10. Limites connues, non planifiées
+
+- Unreal en écran partagé : la vue du premier joueur choisit le niveau de détail.
+- Unreal n'a pas d'équivalent de `maxImpactStepSeconds` (Web, 0,25 s) : un pas de plusieurs secondes remonte tous ses impacts.
+- Web : un support givré reste évalué hors champ, car le gel dépend du chemin suivi.
+- Au premier affichage après une pause Unreal, une image montre encore les gouttes d'avant.

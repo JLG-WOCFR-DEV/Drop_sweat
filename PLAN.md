@@ -896,7 +896,9 @@ Pour la chute, distinguer la géométrie physique du filé artistique. Un allong
 
 ### 14.7 Jalon 6.5 — Optimiser selon le résultat du banc
 
-Aucun travail par principe : chaque lot a un seuil d'ouverture chiffré dans [6.5-performance.md](docs/etape6/6.5-performance.md). Les pistes connues sont les supports Web hors champ, l'envoi des instances Web, les objets Unreal jamais vus, la pose des personnages, le coût GPU de l'humidité puis des gouttes, et la mémoire.
+**Révision du 22 décembre 2026.** Ordre retenu : 6.4b, puis 6.5h, 6.5f, 6.5d, 6.5e, puis 6.6a. Faits : 6.5a, 6.5c, 6.6d. Fermé sans code : 6.5b, son seuil n'est plus atteint. Nouveau : 6.5h, l'évaluation des supports visibles sur le Web, premier facteur limitant mesuré. Les invariants à garder sont au §9 du [guide](docs/etape6/GUIDE.md).
+
+Aucun travail par principe : chaque lot a un seuil d'ouverture chiffré dans [6.5-performance.md](docs/etape6/6.5-performance.md). Les pistes connues sont l'évaluation des supports visibles sur le Web, la pose des personnages, le coût GPU de l'humidité puis des gouttes, et la mémoire.
 
 Conserver un changement si son gain dépasse la dispersion des passages, sans hausse du p99, de la mémoire ou du coût sur l'autre moteur. Si tout passe en 6.3, terminer ce jalon avec les mesures seules.
 

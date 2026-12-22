@@ -3320,3 +3320,67 @@ Reste ouvert : lot suivant **`6.4b`** (pierre, peau et mouillé à distance).
   version sans contrôle et une copie témoin de celle-ci : `sweat` +0,8 % et +1,5 % (témoin +0,8 % et −0,9 %), `dew` +1,3 %,
   `storm` +0,5 %, `lightRain` +2,0 % et +0,2 %, `condensation` −0,1 %, `viscous` −0,2 %, `leafRain` −0,7 %. États finaux
   identiques au bit près sur les 7 presets. Non mesuré : navigateurs, natif.
+
+## 2026-12-22 — Bilan, corrections, performances et interface
+
+Demande : bilan du projet, chasse aux bugs dans l'esprit de Rattle (invariants et preuves), puis feuille de route,
+performances et interface. Méthode : relecture par partie, un test par défaut, échec constaté avant correction.
+
+**Défauts corrigés** (les plus gênants pour le jeu en premier)
+
+- Unreal (`14ae258`) : lecture arrière avec 1 440 impacts en 120 images ; support laissé mouillé ou givré après le
+  retrait du composant ; tick espacé de 0,1 s jouant 1,17 s au lieu de 2 ; fondu nul sur un support agrandi ; préparation
+  du givre perdue au démarrage ; saut accepté hors de la boucle ; fichiers abîmés acceptés.
+- Web et format (`f5812a2`) : le matériau de l'hôte perdait des propriétés à humidité nulle (18 contrôles sur 20 en échec,
+  20 sur 20 après, écart 0,12/255 au plus) ; rattachement figeant la page sur un hôte à une autre échelle (93 ms par
+  sommet) ; pas de temps non fini rendant l'horloge inutilisable ; fichiers abîmés bloquant la lecture.
+- Studio (`19ac925`) : un glb absent tuait la page sans message ; textures jamais rendues (9 → 30, maintenant 9 → 10) ;
+  lumière fausse sur un nœud tourné ; chargements concurrents mélangés.
+- Contrôle `-Cycles` : le verdict du séchage dépendait d'un seul pixel bruité (échec obtenu : 14 contre 12). Il juge
+  maintenant l'écart moyen, stable (0,102 à 0,106 ; mouillé : 0,52).
+
+**Performances**
+
+| Lot | Avant | Après |
+| --- | --- | --- |
+| Studio, panneau 5 fois par seconde (corniche sous l'orage) | 7,9 % du fil principal | 0,3 % |
+| 6.5a, 50 plantes dont 15 derrière la caméra, WebGPU, évaluation moyenne | 8,1 ms | 4,4 ms |
+| 6.5a, même scène, WebGL2 | 6,0 ms | 4,2 ms |
+| 6.5a, envoi par image | 1,81 Mo | 1,26 Mo |
+
+- 6.5a, essais successifs : sphère de l'hôte agrandie des chutes, 7 supports sautés sur 15 ; boîte découpée en tronçons,
+  9 sur 15 ; bornes exactes depuis les vrais points d'accroche, 15 sur 15. Les chutes dans le vide descendent à 12 m.
+- Une partie du gain WebGPU tient au bruit du premier passage (7,3 à 9,0 ms selon la paire). WebGL2, plus stable, donne
+  30 %, la part des supports hors champ.
+- 6.5b fermé sans code : 76 Mo/s à 60 images/s, sous le seuil de 100.
+- 6.5c : un support Unreal jamais dessiné s'arrête après 0,5 s (30 images évaluées sur 120 dans le test, contre 120).
+  Gain en jeu non mesuré.
+
+**Interface du Studio (6.6d)** : panneau réordonné, bake visible à 1 280 × 720 sans défiler, noms français, unités lisibles
+(« film 8 µm » au lieu de `filmThicknes 0.00000`), réglages séparés entre « nouveau bake » et « immédiat », contrôles sans
+objet cachés, état du bake en bas à gauche, zone de dépôt, raccourcis clavier, taille des gouttes à l'écran du jeu.
+
+**Rattle** : les trois contrats étaient des copies jamais comparées au code. `formal/link-contracts.ts` les relie au lecteur,
+à l'évaluateur et à la grille d'humidité (952 354 comparaisons), avec un quatrième contrat, `copy_slot`. Trois altérations
+du code sur quatre sont refusées ; la quatrième est équivalente. La preuve formelle (AnTT) n'est pas lancée : outil non
+installé.
+
+| Contrôle | Résultat |
+| --- | --- |
+| `pnpm typecheck`, `lint`, `verify:rattle`, `verify:rust` | réussi |
+| `pnpm test` | 162/162 (123 au 21 décembre) |
+| `pnpm validate:physics`, `pnpm golden` | 41/41, parité TS/WASM exacte, références inchangées |
+| `unreal/build.ps1 -Build -Test` | 38/38 (27 au 21 décembre) |
+| `-Cycles` | réussi ; 40 cycles : mémoire en plateau dès le 13e, pas de fuite |
+| Capture Unreal du rebord contre 6.4a | écart moyen 0,26/255, 0,016 % de pixels au-delà de 8 |
+| `run-web.mjs`, `run-material.mjs`, `run-studio.mjs`, `test-studio-61a.mjs` | réussis |
+| Paquet Shipping et témoins (avant 6.5c) | réussis ; retard au squelette 0,37 à 1,02 cm selon le lancement, même binaire |
+
+Échecs et incidents : `test-studio-61a.mjs` échoue si on le lance avec un autre serveur Studio (démarrage trop lent), il
+passe seul. Trois versions du test des longues chutes étaient fausses ; la bonne échoue bien sans le découpage.
+
+Non mesuré : paquet Shipping refait après 6.5c, 6.5a sur des personnages, `run-pipeline.mjs`, `run-cycles.mjs` en WebGL2,
+Raider, Unreal sans Niagara.
+
+Reste ouvert : 6.4b (pierre, peau, mouillé à distance), puis 6.5h (évaluation Web des supports visibles). Ordre complet et
+invariants dans `docs/etape6/GUIDE.md`, §5 et §9.
