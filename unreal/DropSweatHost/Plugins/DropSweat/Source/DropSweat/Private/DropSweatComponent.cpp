@@ -68,14 +68,15 @@ namespace
 	// paramètres DropSweat_* des matériaux pilotés : indices de FMaterialCache::Scalars et noms, construits une fois
 	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, DirectLightS, CausticGainS, RimSideS, RimViewS,
 		LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,
-		FrostS, CondensationS, FogAgeS, MicroMask, WetOverride, NumScalars };
+		FrostS, CondensationS, FogAgeS, MicroMask, WetOverride, AbsorbMinS, NumScalars };
 	const FName& ScalarName(int32 Index)
 	{
 		static const FName Names[NumScalars] = { TEXT("DropSweat_ContactAngle"), TEXT("DropSweat_DrawnContact"), TEXT("DropSweat_CapillaryLength"),
 			TEXT("DropSweat_Sag"), TEXT("DropSweat_DirectLight"), TEXT("DropSweat_CausticGain"), TEXT("DropSweat_RimSide"), TEXT("DropSweat_RimView"),
 			TEXT("DropSweat_LoopTime"), TEXT("DropSweat_LoopSeconds"), TEXT("DropSweat_DryTime"), TEXT("DropSweat_MetersPerUV"),
 			TEXT("DropSweat_UVChannel"), TEXT("DropSweat_Intensity"), TEXT("DropSweat_Dryness"), TEXT("DropSweat_Frost"), TEXT("DropSweat_Condensation"),
-			TEXT("DropSweat_FogAge"), TEXT("DropSweat_MicroMask"), TEXT("DropSweat_WetOverride") };
+			TEXT("DropSweat_FogAge"), TEXT("DropSweat_MicroMask"), TEXT("DropSweat_WetOverride"),
+			TEXT("DropSweat_AbsorbMin") };
 		return Names[Index];
 	}
 
@@ -690,6 +691,7 @@ void UDropSweatComponent::UpdateMaterials()
 			C.ParentFrostSeed = nullptr;
 			C.ParentMicroMask = 1.f;
 			C.ParentWetOverride = -1.f;
+			C.ParentAbsorbMin = 0.f;
 			if (Mid->Parent)
 			{
 				auto Read = [Mid](const FName& Name)
@@ -703,6 +705,7 @@ void UDropSweatComponent::UpdateMaterials()
 				C.ParentFrostSeed = Read(FrostSeedName);
 				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(ScalarName(MicroMask)), C.ParentMicroMask);
 				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(ScalarName(WetOverride)), C.ParentWetOverride);
+				Mid->Parent->GetScalarParameterValue(FHashedMaterialParameterInfo(ScalarName(AbsorbMinS)), C.ParentAbsorbMin);
 			}
 		}
 		// textures absentes de cet asset : celles du parent, jamais celles de l'asset précédent
@@ -721,10 +724,11 @@ void UDropSweatComponent::UpdateMaterials()
 		Scalar(C, FrostS, FMath::Clamp(Frost, 0.f, 1.f));
 		Scalar(C, CondensationS, FMath::Clamp(Condensation, 0.f, 1.f));
 		Scalar(C, FogAgeS, FogAge);
-		// niveaux de détail : micro-condensation au seul niveau 0, humidité moyenne imposée au niveau 2 ; ailleurs, la
-		// valeur du parent (réglage de l'artiste) est rendue
+		Scalar(C, AbsorbMinS, FMath::Max(C.ParentAbsorbMin, FMath::Clamp(AbsorbMin, 0.f, 1.f)));
+		// niveaux de détail : micro-condensation au seul niveau 0, humidité moyenne imposée au niveau 2 (sauf
+		// bWetMapAtLod2, lot 6.4b) ; ailleurs, la valeur du parent (réglage de l'artiste) est rendue
 		Scalar(C, MicroMask, Lod == 0 ? C.ParentMicroMask : 0.f);
-		Scalar(C, WetOverride, Lod == 2 ? float(Meta.WetMean) : C.ParentWetOverride);
+		Scalar(C, WetOverride, Lod == 2 && !bWetMapAtLod2 ? float(Meta.WetMean) : C.ParentWetOverride);
 	}
 }
 

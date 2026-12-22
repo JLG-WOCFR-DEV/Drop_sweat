@@ -79,6 +79,13 @@ public:
 	float Dryness = 0.f;
 
 	/**
+	 * 0..1 : plancher de l'eau absorbée par le support (assombrissement seul), partout sur le maillage : pierre restée
+	 * humide entre deux averses. Le réglage du matériau (DropSweat_AbsorbMin) l'emporte s'il est plus grand
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat", meta = (ClampMin = "0", ClampMax = "1"))
+	float AbsorbMin = 0.f;
+
+	/**
 	 * distance de disparition des gouttes (cm, 0 = sans limite) : au-delà, entre la vue et la sphère englobante du
 	 * support, le composant passe au niveau 2 (plus aucune évaluation)
 	 */
@@ -102,6 +109,13 @@ public:
 	/** diamètre à l'écran (pixels) sous lequel une goutte fond au niveau 1 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail", meta = (ClampMin = "0"))
 	float DropMinPixels = 1.5f;
+
+	/**
+	 * au niveau 2, garder la carte d'humidité au lieu de sa moyenne : les traînées restent visibles de loin, sans
+	 * saute au changement de niveau ; toujours aucune goutte évaluée
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail")
+	bool bWetMapAtLod2 = false;
 
 	/** marge relative entre l'entrée et la sortie d'un niveau (évite le battement) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Détail", meta = (ClampMin = "0"))
@@ -485,6 +499,7 @@ private:
 		TWeakObjectPtr<UTexture> ParentFrostSeed;
 		float ParentMicroMask = 1.f;
 		float ParentWetOverride = -1.f;
+		float ParentAbsorbMin = 0.f;
 	};
 	TArray<FMaterialCache> MaterialCaches;
 	FMaterialCache& CacheFor(UMaterialInstanceDynamic* Mid);

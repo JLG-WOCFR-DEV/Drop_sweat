@@ -491,6 +491,10 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	auto* FogScale = P(TEXT("DropSweat_FogScale"), 1.f);
 	auto* FogVeil = P(TEXT("DropSweat_FogVeil"), 1.f);
 	auto* Frost = P(TEXT("DropSweat_Frost"), 0.f);
+	// matière du support (lot 6.4b) : 1, 0 et 0,4 redonnent une horloge unique
+	auto* Absorb = P(TEXT("DropSweat_Absorb"), 1.f);
+	auto* AbsorbMin = P(TEXT("DropSweat_AbsorbMin"), 0.f);
+	auto* FilmCoat = P(TEXT("DropSweat_FilmCoat"), 0.4f);
 
 	// masque d'émission (bloc MASK, étape 4.1) : lu à l'UV du support, filtré, il multiplie la micro-condensation
 	// (PLAN §5.3.4 : présence = intensité × masque × repousse). Défaut : texture pleine.
@@ -532,14 +536,17 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 		  { TEXT("MetersPerUV"), FPin(Mpu) }, { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MicroMask"), FPin(MaskMap, 1) },
 		  { TEXT("LodMask"), FPin(MicroMask) }, { TEXT("RegrowTime"), FPin(Regrow) }, { TEXT("WetOverride"), FPin(Override) },
 		  { TEXT("Condensation"), FPin(Condensation) }, { TEXT("FogAge"), FPin(FogAge) }, { TEXT("FogScale"), FPin(FogScale) },
-		  { TEXT("FogVeil"), FPin(FogVeil) }, { TEXT("Frost"), FPin(Frost) } },
-		{ { TEXT("WetNormal"), CMOT_Float3 }, { TEXT("FrostOut"), CMOT_Float4 }, { TEXT("Sparkle"), CMOT_Float1 } }, -1200, 0);
+		  { TEXT("FogVeil"), FPin(FogVeil) }, { TEXT("Frost"), FPin(Frost) },
+		  { TEXT("Absorb"), FPin(Absorb) }, { TEXT("AbsorbMin"), FPin(AbsorbMin) } },
+		{ { TEXT("WetNormal"), CMOT_Float3 }, { TEXT("FrostOut"), CMOT_Float4 }, { TEXT("Sparkle"), CMOT_Float1 },
+		  { TEXT("Absorbed"), CMOT_Float1 } }, -1200, 0);
 
 	auto* Apply = Custom(F, TEXT("DropSweatWetApply"), DropSweatMaterialCode::WetApply, CMOT_Float3,
-		{ { TEXT("Sample"), FPin(Wet) }, { TEXT("FrostS"), FPin(Wet, 2) }, { TEXT("Sparkle"), FPin(Wet, 3) },
+		{ { TEXT("Sample"), FPin(Wet) }, { TEXT("FrostS"), FPin(Wet, 2) }, { TEXT("Sparkle"), FPin(Wet, 3) }, { TEXT("Absorbed"), FPin(Wet, 4) },
 		  { TEXT("BaseColor"), FPin(InColor) }, { TEXT("Roughness"), FPin(InRough) },
 		  { TEXT("ClearCoat"), FPin(InCoat) }, { TEXT("ClearCoatRoughness"), FPin(InCoatRough) }, { TEXT("Darken"), FPin(Darken) },
-		  { TEXT("Porosity"), FPin(Porosity) }, { TEXT("WetRoughness"), FPin(WetRough) }, { TEXT("Intensity"), FPin(Intensity) } },
+		  { TEXT("Porosity"), FPin(Porosity) }, { TEXT("WetRoughness"), FPin(WetRough) }, { TEXT("Intensity"), FPin(Intensity) },
+		  { TEXT("FilmCoat"), FPin(FilmCoat) } },
 		{ { TEXT("OutRoughness"), CMOT_Float1 }, { TEXT("OutClearCoat"), CMOT_Float1 }, { TEXT("OutClearCoatRoughness"), CMOT_Float1 },
 		  { TEXT("OutEmissive"), CMOT_Float3 } }, -800, -300);
 

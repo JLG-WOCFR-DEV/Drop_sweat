@@ -173,6 +173,18 @@ try {
         return { report: s.gameView.report, ratio: here / game };
       });
       check('taille à l\'écran : bilan et vue à la même échelle que le jeu', /px/.test(scale.report) && Math.abs(scale.ratio - 1) < 0.01, scale.report.split('\n').join(' ; '));
+      // matière du support : préréglage appliqué au matériau, gardé après une reconstruction, puis rendu au support
+      await page.locator('.tp-fldv_t', { hasText: 'Aspect (immédiat)' }).click();
+      const matiere = page.locator('.tp-lblv', { hasText: 'matière' }).locator('select').first();
+      const look = () => page.evaluate(() => window.__studio.getMaterialUniforms().host);
+      const before = await look();
+      await matiere.selectOption({ label: 'pierre calcaire' });
+      const stone = await look();
+      await page.evaluate(() => window.__studio.rebuildScene());
+      await page.waitForFunction(() => window.__studio.getMaterialUniforms().host, null, { timeout: 20e3 });
+      const kept = await look();
+      await matiere.selectOption({ label: 'celle du support' });
+      check('matière du support : appliquée, gardée après reconstruction, rendue', stone === '0.85 0.55 4 0.15' && kept === stone && (await look()) === before, `${before} → ${stone} → ${await look()}`);
       check('panneau : aucune erreur de page', errors.length === 0, errors[0]);
       await page.close();
     })(),

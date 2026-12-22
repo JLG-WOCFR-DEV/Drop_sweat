@@ -119,6 +119,18 @@ l'image est celle qu'on aurait eue (`stats.offscreen` le signale). Passer `pause
 (miroir, écran partagé) voit ce support, ou si ses impacts servent hors champ, pour le son par exemple. Un support
 givré reste évalué.
 
+Matière du support : un passage laisse un film brillant, vite sec, et de l'eau absorbée qui assombrit plus longtemps.
+`HOST_MATERIALS` donne quatre points de départ (`limestone`, `plaster`, `skin`, `waxyLeaf`), réglables dans le Studio sous
+« Matière du support » :
+
+```ts
+new DropSweatPlayer(asset, mesh, { renderer, wetness: { ...HOST_MATERIALS.limestone }, wetMapAtLod2: true });
+```
+
+`wetMapAtLod2` garde les traînées de loin, sans évaluer de gouttes (par défaut, le support prend son humidité moyenne).
+`player.wet.uniforms.absorbMin` (0 à 1) garde un support sombre entre deux averses. `player.dryness` retire d'abord le film,
+puis la teinte. Sans ces réglages, l'image est celle d'avant.
+
 Fichier baké sur un support animé (`META.pose`) : l'animation de l'hôte doit montrer, à chaque instant de boucle, la
 pose du bake. Deux possibilités :
 - animer depuis les gouttes : `mixer.setTime(player.clipTime)` ;

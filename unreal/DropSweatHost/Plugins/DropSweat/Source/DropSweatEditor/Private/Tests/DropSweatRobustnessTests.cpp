@@ -374,6 +374,37 @@ bool FDropSweatRobustHostTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// lot 6.4b : carte gardée au niveau 2, plancher de l'eau absorbée
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatFarWetnessTest, "DropSweat.Robust.FarWetness", TestFlags)
+bool FDropSweatFarWetnessTest::RunTest(const FString& Parameters)
+{
+	const TCHAR* Override = TEXT("DropSweat_WetOverride");
+	const TCHAR* Floor = TEXT("DropSweat_AbsorbMin");
+	FLedgeScene S;
+	if (!S.Init(*this)) return false;
+	S.Drops->ForcedLod = 2;
+	S.Tick(1 / 60.f);
+	const float Mean = float(S.Drops->Asset->GetFile().Meta.WetMean);
+	TestEqual(TEXT("niveau 2 : humidité moyenne par défaut"), HostScalar(HostMid(S), Override), Mean);
+	S.Drops->bWetMapAtLod2 = true;
+	S.Tick(1 / 60.f);
+	TestEqual(TEXT("niveau 2, carte gardée : pas d'humidité imposée"), HostScalar(HostMid(S), Override), -1.f);
+	TestEqual(TEXT("niveau 2, carte gardée : la carte suit la boucle"), HostScalar(HostMid(S), TEXT("DropSweat_LoopTime")), S.Drops->LoopTime);
+	TestEqual(TEXT("niveau 2, carte gardée : aucune goutte"), S.Drops->GetCurrentFrame().Num, 0);
+
+	// plancher : le plus grand du composant et du matériau, réglages du support laissés au matériau
+	TestEqual(TEXT("plancher nul par défaut"), HostScalar(HostMid(S), Floor), 0.f);
+	S.Drops->AbsorbMin = 0.6f;
+	S.Tick(1 / 60.f);
+	TestEqual(TEXT("plancher du composant"), HostScalar(HostMid(S), Floor), 0.6f);
+	S.Drops->AbsorbMin = 3.f;
+	S.Tick(1 / 60.f);
+	TestEqual(TEXT("plancher borné à 1"), HostScalar(HostMid(S), Floor), 1.f);
+	TestEqual(TEXT("fonction d'humidité : absorption d'une seule horloge par défaut"), HostScalar(HostMid(S), TEXT("DropSweat_Absorb")), 1.f);
+	TestEqual(TEXT("fonction d'humidité : vernis du film par défaut"), HostScalar(HostMid(S), TEXT("DropSweat_FilmCoat")), 0.4f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatRobustSunTest, "DropSweat.Robust.SunComponent", TestFlags)
 bool FDropSweatRobustSunTest::RunTest(const FString& Parameters)
 {

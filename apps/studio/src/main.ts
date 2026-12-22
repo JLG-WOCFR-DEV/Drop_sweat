@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
+import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, HOST_MATERIALS, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
 import { PRESETS, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
 import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
@@ -105,6 +105,10 @@ const state = {
   glbInfo: '',
   /** givre 0..1 (PLAN §13.4) ; ?frost=x */
   frost: qn('frost', 0),
+  /** matière du support pour l'humidité (HOST_MATERIALS) ; scene = réglages du support ; ?support=limestone */
+  support: qs('support', 'scene'),
+  /** séchage forcé du support, comme l'abri dans le jeu ; ?dry=x */
+  dryness: qn('dry', 0),
   /** vitesse de montée du givre (par seconde, négative pour le dégel) ; ?frostrate=x */
   frostRate: qn('frostrate', 0),
 };
@@ -118,6 +122,9 @@ const aspect = {
   rimDark: 0.7,
   darken: 0.6,
   porosity: 0.12,
+  absorb: 1,
+  absorbMin: qn('absorbmin', 0),
+  filmCoat: 0.4,
   filmHeight: 1,
   microDensity: qn('micro', 0.12),
   regrowTime: qn('regrow', 6),
@@ -177,6 +184,14 @@ const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, 
 const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0, leafRain: 0, dew: 0.35 };
 aspect.microDensity = qn('micro', MICRO[state.preset] ?? 0);
 
+/** réglages d'humidité de la matière choisie ; `scene` : ceux d'avant le lot 6.4b, porosité du support de la scène */
+function applySupport() {
+  const preset = (HOST_MATERIALS as Record<string, Partial<typeof aspect>>)[state.support];
+  Object.assign(aspect, preset ?? { porosity: POROSITY[ts.material] ?? 0.12, darken: 0.6, absorb: 1, filmCoat: 0.4 });
+  syncAspect();
+  pane?.refresh();
+}
+
 function syncAspect() {
   if (field) {
     const du = field.material.dropUniforms;
@@ -197,6 +212,9 @@ function syncAspect() {
     wu.metersPerUV.value = ts.metersPerUV;
     wu.darken.value = aspect.darken;
     wu.porosity.value = aspect.porosity;
+    wu.absorb.value = aspect.absorb;
+    wu.absorbMin.value = aspect.absorbMin;
+    wu.filmCoat.value = aspect.filmCoat;
     wu.filmHeight.value = aspect.filmHeight;
     wu.microDensity.value = aspect.microDensity;
     wu.regrowTime.value = aspect.regrowTime;
@@ -292,7 +310,8 @@ async function rebuildScene() {
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
   if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
-  aspect.porosity = POROSITY[ts.material] ?? 0.12;
+  if (state.support in HOST_MATERIALS) Object.assign(aspect, HOST_MATERIALS[state.support as keyof typeof HOST_MATERIALS]);
+  else aspect.porosity = POROSITY[ts.material] ?? 0.12;
   const mat = supportMaterial(ts.material);
   if (glb) {
     host = glb.mesh;
@@ -440,7 +459,7 @@ if (!shot) {
   pane = buildPanel({
     state, params, aspect, sun: sun.position, view: gameView, scenes: SCENES,
     actions: {
-      rebuildScene: () => { void rebuildScene(); }, rebuildSim, exportGlb: () => { void downloadGlb(); }, setCam: () => setCam(state.cam), applyPreset, syncAspect,
+      rebuildScene: () => { void rebuildScene(); }, rebuildSim, exportGlb: () => { void downloadGlb(); }, setCam: () => setCam(state.cam), applyPreset, syncAspect, applySupport,
       setSeed: () => { params.seed = state.seed; rebuildSim(); }, paramChanged,
       refog: () => { fogStart = live ? live.sim.tick * DT : 0; }, gameView: viewLikeGame,
       setPaintMode, showMask: () => { maskOverlay.value = state.showMask ? 1 : 0; },
@@ -832,6 +851,7 @@ async function downloadGlb() {
     porosity: wet?.uniforms.porosity.value ?? null,
     microDensity: wet?.uniforms.microDensity.value ?? null,
     dryTime: wet?.uniforms.dryTime.value ?? null,
+    host: wet ? [wet.uniforms.porosity, wet.uniforms.darken, wet.uniforms.absorb, wet.uniforms.filmCoat].map((x) => +x.value.toFixed(4)).join(' ') : null,
     directLight: (field?.material.dropUniforms as any)?.directLight?.value ?? defaultDirectLight,
   }),
   /** Projette les plus grosses gouttes posées visibles en coordonnées écran (pour tools/shots/light-check.mjs). */
@@ -937,10 +957,11 @@ renderer.setAnimationLoop(() => {
     if (state.source === 'file' && player) {
       // même instant que le live, sans déclencher de réinitialisation du givre à chaque image (6.1b.4)
       player.intensity = state.intensity;
+      player.dryness = state.dryness;
       player.syncTime((sim.tick - bakeStart) / 120, dt, camera);
       evalMs = evalMs * 0.9 + player.stats.evalMs * 0.1;
     } else {
-      let n = fillFromSim(sim, field, state.intensity, posed, live.blend, liveAnchors);
+      let n = fillFromSim(sim, field, state.intensity * (1 - state.dryness), posed, live.blend, liveAnchors);
       if (frostHold && (state.frost > 0 || frostHold.activeCount > 0)) {
         frostHold.frost = state.frost;
         const seeds = liveFrostSeeds, px = live.proxy;
@@ -958,6 +979,7 @@ renderer.setAnimationLoop(() => {
     }
     if (state.frostRate) state.frost = Math.min(1, Math.max(0, state.frost + state.frostRate * dt));
     wet.uniforms.frost.value = state.frost;
+    wet.uniforms.dryness.value = state.dryness;
     if (player) player.frost = state.frost;
     // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant), nœuds du glb compris
     const ld = field.material.dropUniforms.lightDir.value;

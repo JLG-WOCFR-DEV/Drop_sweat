@@ -2,7 +2,7 @@
 // solveur (unités lisibles, nouveau bake), l'aspect (immédiat), le masque, la taille à l'écran du jeu, le diagnostic.
 import { Pane } from 'tweakpane';
 import { PRESET_NAMES, type DropParams } from '@drop-sweat/core';
-import { CAM_LABELS, LOOP_CONTROL, PARAM_GROUPS, PRESET_LABELS, SCENE_LABELS, displayProxy, optionsOf, type ParamControl } from './controls.ts';
+import { CAM_LABELS, HOST_MATERIAL_LABELS, LOOP_CONTROL, PARAM_GROUPS, PRESET_LABELS, SCENE_LABELS, displayProxy, optionsOf, type ParamControl } from './controls.ts';
 import type { GameView } from './screenSize.ts';
 
 export interface PanelContext {
@@ -15,7 +15,7 @@ export interface PanelContext {
   scenes: readonly string[];
   actions: {
     rebuildScene(): void; rebuildSim(): void; exportGlb(): void; setCam(): void; applyPreset(name: string): void; setSeed(): void;
-    paramChanged(key: keyof DropParams, rebuild: boolean): void; syncAspect(): void; refog(): void; gameView(): void;
+    paramChanged(key: keyof DropParams, rebuild: boolean): void; syncAspect(): void; applySupport(): void; refog(): void; gameView(): void;
     setPaintMode(): void; showMask(): void; fillMask(v: number): void; invertMask(): void;
     startBake(): void; cancelBake(): void; downloadBake(): void; refreshBakeStatus(): void; applyWetSource(): void;
   };
@@ -82,7 +82,12 @@ export function buildPanel({ state, params, aspect, sun, view, scenes, actions: 
   look('sag', 'affaissement', 0, 3);
   const mm = { get capillary() { return +(aspect.capillaryLength * 1e3).toPrecision(9); }, set capillary(v: number) { aspect.capillaryLength = +(v / 1e3).toPrecision(12); } };
   fA.addBinding(mm, 'capillary', { min: 0.5, max: 10, step: 0.1, label: 'capillarité (mm)' }).on('change', () => a.syncAspect());
-  look('darken', 'assombrit', 0, 1); look('porosity', 'porosité', 0, 1); look('filmHeight', 'relief du film', 0, 5);
+  const fHost = fA.addFolder({ title: 'Matière du support' });
+  fHost.addBinding(state, 'support', { options: optionsOf(Object.keys(HOST_MATERIAL_LABELS), HOST_MATERIAL_LABELS), label: 'matière' }).on('change', () => a.applySupport());
+  const host = (k: string, label: string, min: number, max: number, step = 0.01) => fHost.addBinding(aspect, k, { min, max, step, label }).on('change', () => a.syncAspect());
+  host('darken', 'teinte mouillée', 0, 1); host('porosity', 'porosité', 0, 1); host('absorb', 'reste sombre ×', 1, 10, 0.1);
+  host('absorbMin', 'toujours humide', 0, 1); host('filmCoat', 'éclat du film', 0, 1); host('filmHeight', 'relief du film', 0, 5);
+  fHost.addBinding(state, 'dryness', { min: 0, max: 1, step: 0.01, label: 'séchage (abri)' });
   look('microDensity', 'micro-gouttes', 0, 1); look('regrowTime', 'repousse (s)', 0.5, 30, 0.5);
   look('condensation', 'buée', 0, 1); look('fogScale', 'grain de buée', 0.3, 3); look('fogVeil', 'voile', 0, 2);
   fA.addButton({ title: 'Rembuer' }).on('click', () => a.refog());

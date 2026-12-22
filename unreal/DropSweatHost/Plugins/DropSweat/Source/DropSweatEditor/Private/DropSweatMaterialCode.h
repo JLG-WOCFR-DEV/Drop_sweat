@@ -68,6 +68,9 @@ int2 C0 = clamp(int2(I0), int2(0, 0), Hi);
 int2 C1 = clamp(int2(I0) + 1, int2(0, 0), Hi);
 float W[4];
 float Sn[4];
+// eau absorbée (lot 6.4b) : même carte, séchage Absorb fois plus long que le film, jamais plus court (wetClocks)
+float Ab[4];
+float Slow = max(Absorb, 1.0);
 float Cap = max(RegrowTime, 1e-3) * 4.0;
 [unroll] for (int S = 0; S < 4; ++S)
 {
@@ -79,6 +82,7 @@ float Cap = max(RegrowTime, 1e-3) * 4.0;
 	float W1 = T.b * saturate(1.0 - Age.x / DryTime);
 	float W2 = T.a * saturate(1.0 - Age.y / DryTime);
 	W[S] = max(W1, W2);
+	Ab[S] = max(T.b * saturate(1.0 - Age.x / (DryTime * Slow)), T.a * saturate(1.0 - Age.y / (DryTime * Slow)));
 	Sn[S] = min(Cap, min(T.b > 0 ? Age.x : 1e6, T.a > 0 ? Age.y : 1e6));
 }
 float Wl = lerp(lerp(W[0], W[1], F.x), lerp(W[2], W[3], F.x), F.y);
@@ -86,10 +90,25 @@ float Wl = lerp(lerp(W[0], W[1], F.x), lerp(W[2], W[3], F.x), F.y);
 float2 G = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
 float Wh = lerp(lerp(W[0], W[1], G.x), lerp(W[2], W[3], G.x), G.y);
 float Since = lerp(lerp(Sn[0], Sn[1], G.x), lerp(Sn[2], Sn[3], G.x), G.y);
-if (WetOverride >= 0) { Wl = WetOverride; Wh = 0; }
+float Al = lerp(lerp(Ab[0], Ab[1], F.x), lerp(Ab[2], Ab[3], F.x), F.y);
+if (WetOverride >= 0)
+{
+	Wl = WetOverride; Wh = 0; Al = WetOverride;
+	// moyenne de l'eau absorbée : rapport des moyennes des deux horloges sur la boucle (absorbedMean)
+	if (Loop > 0)
+	{
+		float2 U = DryTime / Loop * float2(Slow, 1.0);
+		float2 Mean = float2(U.x <= 1.0 ? U.x * 0.5 : 1.0 - 0.5 / U.x, U.y <= 1.0 ? U.y * 0.5 : 1.0 - 0.5 / U.y);
+		Al = min(WetOverride * (Mean.x / Mean.y), 1.0);
+	}
+}
 float Wet = Wl * K;
 float WetH = Wh * K;
+// séchage par le jeu retardé comme l'absorption : le film part d'abord (absorbedStrength)
+Absorbed = max(Al, AbsorbMin) * Intensity * saturate((1.0 - Dryness) * Slow);
 
+)HLSL" // coupure : MSVC refuse une chaîne littérale de plus de 16 Ko (C2026) ; les deux morceaux sont accolés
+R"HLSL(
 // buée (figures de souffle, PLAN §13.3) : trois octaves de cellules (1,4, 0,6 et 0,25 mm × FogScale) ; une gouttelette
 // au plus par cellule, qui grossit en √âge ; les grosses n'apparaissent qu'après un temps plus long ; zone sèche de
 // 1,3 r autour d'une gouttelette pour les octaves plus petites ; sous ~3 à 8 pixels par cellule, la gouttelette fond
@@ -177,11 +196,11 @@ float Wet = Sample.x, Cover = Sample.y, Rim = Sample.z, Veil = Sample.w;
 float Amt = FrostS.x, Frozen = FrostS.y, Glaze = FrostS.w;
 float R = lerp(lerp(lerp(Roughness, WetRoughness, Wet), 0.55, Veil), 0.03, Cover);
 OutRoughness = lerp(lerp(R, 0.75, Amt), 0.06, Glaze * 0.8);
-float Coat = max(ClearCoat, Wet * 0.4) * (1.0 - Veil * 0.85);
+float Coat = max(ClearCoat, Wet * FilmCoat) * (1.0 - Veil * 0.85);
 OutClearCoat = max(Coat * (1.0 - Amt), Glaze);
 OutClearCoatRoughness = lerp(ClearCoatRoughness, 0.05, Wet);
 OutEmissive = float3(1.4, 1.45, 1.6) * Sparkle * Intensity;
-float3 C = BaseColor * lerp(1.0, Darken, Wet * Porosity);
+float3 C = BaseColor * lerp(1.0, Darken, Absorbed * Porosity);
 C = lerp(C, float3(0.62, 0.64, 0.66), Veil * 0.32) * lerp(1.0, lerp(1.18, 0.5, Rim), Cover);
 C = lerp(lerp(C, float3(0.9, 0.93, 0.97), Frozen * Cover * 0.3 * (1.0 - Amt)), float3(0.84, 0.88, 0.93), Amt * 0.7) + Glaze * 0.06;
 return C;

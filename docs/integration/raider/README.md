@@ -12,7 +12,7 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
 ## Ce qu'ils font
 
 - `URaiderDropSweatWeather` (composant) pilote les `UDropSweatComponent` de son acteur depuis `AV17Weather` :
-  `Intensity = Rain × RainToIntensity` ; `Dryness` monte en `DryUnderShelterSeconds` (6 s) sous abri, en
+  `Intensity = Rain × RainToIntensity`, gardée tant que la surface sèche (6.4b) ; `Dryness` monte en `DryUnderShelterSeconds` (6 s) sous abri, en
   `DryAfterRainSeconds` (30 s) quand la pluie passe sous `RainThreshold`, et redescend en `WetSeconds` (1,5 s).
   L'abri est `AV17Weather::IsSheltered`, interrogé toutes les 0,5 s au-dessus des bornes du support, décalé de
   `ShelterProbeOffset`.
@@ -27,7 +27,10 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
 - **Abri des façades.** `IsSheltered` trace 30 m à la verticale. Devant la fenêtre F32, le tracé touche le cadre du
   vantail (0 cm), le porche (30 cm), puis l'avant-toit à 5,5 m (60 cm) ; le ciel n'est libre qu'à 110 cm devant la vitre
   et 60 cm devant l'appui. Sans `ShelterProbeOffset`, toute façade sous l'avant-toit sèche aussitôt.
-- **Fin de la pluie.** `Intensity = 0` efface toutes les gouttes d'un coup : l'éclaircie ne laisse rien couler.
+- **Fin de la pluie.** Jusqu'à 6.4b, `Intensity` suivait la pluie du moment et effaçait tout d'un coup. La force de la
+  dernière pluie est maintenant gardée pendant `DryAfterRainSeconds` : gouttes et film partent, puis la teinte.
+- **Pierre.** `tools/raider-trial/materiau_pierre.py` duplique le matériau de façade et y insère `MF_DropSweat_Wetness` :
+  c'est le modèle à suivre pour un vrai support, à la place du film translucide.
 - **Vitrages.** Les vitres de Raider sont des plans à une face tournés vers l'intérieur, en matériau opaque (invisibles
   depuis la cour). Un bake du vitrage pose les gouttes côté intérieur : retourner le porteur (échelle Y −1, le plan
   étant à y = 0 dans le repère du vantail).

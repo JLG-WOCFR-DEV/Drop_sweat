@@ -262,6 +262,20 @@ void ADropSweatShotMode::StartPlay()
 		if (UMaterialInstanceDynamic* Mid = HostMesh->CreateAndSetMaterialInstanceDynamic(0)) Mid->SetScalarParameterValue(TEXT("DropSweat_MicroDensity"), Micro);
 		Prefix += FString::Printf(TEXT("-micro%02d"), FMath::RoundToInt(Micro * 100.f));
 	}
+	// -DropSweatHostScalars=Nom:valeur,… (lot 6.4b) : paramètres DropSweat_* du support (Absorb:4,FilmCoat:0.15,…)
+	FString HostScalars;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatHostScalars="), HostScalars, false))
+	{
+		TArray<FString> Pairs;
+		HostScalars.ParseIntoArray(Pairs, TEXT(","));
+		UMaterialInstanceDynamic* Mid = HostMesh->CreateAndSetMaterialInstanceDynamic(0);
+		for (const FString& Pair : Pairs)
+		{
+			FString Name, Value;
+			if (Mid && Pair.Split(TEXT(":"), &Name, &Value)) Mid->SetScalarParameterValue(FName(*(TEXT("DropSweat_") + Name)), FCString::Atof(*Value));
+		}
+	}
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatDryness="), Drops->Dryness);
 	// -DropSweatFrost=x, -DropSweatCondensation=x, -DropSweatFogAge=s (étape 5) : givre et buée du composant ; le gel
 	// progresse au temps réel pendant l'attente de la capture (0,4 s par goutte, largement couvert)
 	float FrostArg = -1.f, CondArg = -1.f, FogAgeArg = -1.f;

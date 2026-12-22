@@ -3387,3 +3387,66 @@ Raider, Unreal sans Niagara.
 
 Reste ouvert : 6.4b (pierre, peau, mouillé à distance), puis 6.5h (évaluation Web des supports visibles). Ordre complet et
 invariants dans `docs/etape6/GUIDE.md`, §5 et §9.
+
+## 2026-12-22 — Lot 6.4b : pierre, peau et mouillé à distance
+
+Fait : la carte d'humidité porte deux horloges. Le film donne l'éclat et sèche en `dryTime` ; l'eau absorbée donne la
+teinte sombre et sèche `absorb` fois plus lentement. Même formule en TypeScript (`wetClocks`), TSL et HLSL. Réglages prêts
+pour le calcaire, l'enduit, la peau et la feuille (`HOST_MATERIALS`, Studio « Matière du support », paramètres
+`DropSweat_Absorb`, `_AbsorbMin`, `_FilmCoat`). Au niveau 2, la carte peut rester lue (`wetMapAtLod2`, `bWetMapAtLod2`,
+faux par défaut), toujours sans évaluer de goutte.
+
+Ajouts à la fiche, chacun parce que l'image de Raider était fausse sans lui :
+
+- `Dryness` retirait la teinte aussi vite que l'éclat. L'eau absorbée a maintenant son propre retard (`absorbedStrength`).
+- Le raccord de Raider copiait la pluie dans `Intensity` : tout disparaissait à la dernière goutte. La force de la dernière
+  pluie est gardée pendant le séchage (`WetIntensity`).
+- L'humidité moyenne du niveau 2 éclaircissait la pierre : la teinte a sa propre moyenne (`absorbedMean`).
+
+Essayé et retiré : la normale de l'hôte aplatie sous le film (`filmFlat`). Aucune différence visible dans Raider au même
+instant, et le relief était déjà lisible en lumière rasante.
+
+**Raider** (appui de fenêtre, vrai matériau de façade, boucle figée ; part des pixels de l'appui assombris de plus de 8 %
+par rapport à la même vue sans DropSweat)
+
+| Vue | Une horloge (avant) | Calcaire (après) |
+| --- | --- | --- |
+| orage, 0,6 m | 3,8 % | 17,8 % |
+| après la pluie, 0,6 m | 3,4 % | 18,7 % |
+| orage, 3,5 m | 6,3 % | 14,7 % |
+| après la pluie, 3,5 m | 0,1 % | 3,6 % |
+
+À 0,6 m, les coulures restent nettes après la pluie. À 3,5 m, elles restent discrètes sur ce granit moucheté.
+Passage du niveau 1 au niveau 2 à 3,5 m, écart moyen : 0,329 avec la carte gardée, 0,864 avec la moyenne, bruit 0,316.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Shader Web contre référence TypeScript | réussi | 144 valeurs, écart max 4,3e-4, WebGPU et WebGL2 |
+| Réglages par défaut contre témoin, Web | réussi | 5 scènes, écart max 1/255 (témoin contre témoin : 1/255) |
+| Réglages par défaut contre témoin, Unreal | réussi | écart moyen 0,135 à 0,137, comme témoin contre témoin |
+| `pnpm typecheck`, `lint` | réussi | |
+| `pnpm test` | 171/171, en deux fois | voir incidents |
+| `run-material.mjs`, `run-studio.mjs`, `test-studio-61a.mjs` | réussi | 20/20 et formule ; 21/21 ; tous |
+| `unreal/build.ps1 -Test` | réussi | 39/39 |
+| `run-cycles.mjs`, `-Cycles` | réussi | séchage 1 = support sec |
+| Surcoût GPU Web, 50 plantes | réussi | humidité +1,054 → +1,065 ms, soit +0,011 (budget 0,05) |
+| Surcoût GPU Unreal, 1 plante | réussi, au percentile 2 | humidité 0,150, 0,139, 0,150 → 0,149, 0,147, 0,140 ms : écart sous 0,01 |
+
+Méthode du coût Unreal : poste occupé par Chrome, les moyennes GPU ne permettent pas de conclure. Avant : +0,24, −0,09,
++0,28 ms ; après : +0,09, +0,62, +0,76 ms, les deux dernières pendant des passages ralentis dans leur ensemble (8 à 11 ms par
+image au lieu de 4 à 6). Le verdict vient du percentile 2 des temps par image. Cet estimateur a été choisi après avoir vu
+les premières moyennes, puis fixé d'avance pour une dernière paire, qui confirme (0,150 → 0,140). À 50 plantes, même ce
+percentile ne conclut pas. À refaire sur un poste calme si le budget devient serré.
+
+Incidents :
+
+- Un test de parité a dépassé son délai (66 s pour 60) pendant que les tests Unreal tournaient ; relancé seul, il passe
+  en 45 s.
+- Une capture Unreal s'est écartée du témoin (moyenne 0,26, maximum 64). Trois captures refaites, ancienne et nouvelle version
+  croisées, sont au bruit habituel. Cause non établie.
+- À 7 h et 17 h, l'exposition de Raider dérive entre deux captures : ces pourcentages ont été écartés.
+
+Non mesuré : travelling continu (saute jugée à caméra fixe, niveau imposé), saute au changement de niveau sur le Web, peau
+et enduit dans Raider, paquet Shipping, `run-pipeline.mjs`. Solveur inchangé : `golden` et `validate:physics` non relancés.
+
+Reste ouvert : arrêt obligatoire du §14.6, choix de la suite par l'utilisateur. Ordre prévu : 6.5h.

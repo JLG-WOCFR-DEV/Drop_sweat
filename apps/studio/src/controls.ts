@@ -79,5 +79,9 @@ export const SCENE_LABELS: Record<string, string> = {
 export const CAM_LABELS: Record<string, string> = {
   front: 'face', close: 'près', side: 'côté', under: 'dessous', seam: 'couture UV', pole: 'pôle', top: 'dessus',
 };
+/** matières du support (HOST_MATERIALS de @drop-sweat/three), et « scene » : réglages propres au support affiché */
+export const HOST_MATERIAL_LABELS: Record<string, string> = {
+  scene: 'celle du support', limestone: 'pierre calcaire', plaster: 'enduit', skin: 'peau', waxyLeaf: 'feuille cireuse',
+};
 /** options d'une liste Tweakpane : texte affiché → valeur */
 export const optionsOf = (keys: readonly string[], labels: Record<string, string>): Record<string, string> => Object.fromEntries(keys.map((k) => [labels[k] ?? k, k]));

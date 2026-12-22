@@ -38,7 +38,12 @@ void URaiderDropSweatWeather::TickComponent(float Dt,ELevelTick TickType,FActorC
  const float Seconds=bDry?(bSheltered?DryUnderShelterSeconds:DryAfterRainSeconds):WetSeconds;
  Dryness=FMath::FInterpConstantTo(Dryness,bDry?1.f:0.f,Dt,1.f/FMath::Max(Seconds,.01f));
  if(!bFollowRain)return;
- for(UDropSweatComponent* C:Comps){C->Intensity=FMath::Clamp(Rain*RainToIntensity,0.f,1.f);C->Dryness=Dryness;}
+ // lot 6.4b : la surface garde la force de la dernière pluie pendant qu'elle sèche (Dryness), sinon la pierre
+ // s'éclaircirait dès la dernière goutte ; sous une pluie plus faible, elle redescend au rythme du séchage
+ const float Target=FMath::Clamp(Rain*RainToIntensity,0.f,1.f);
+ if(Target>WetIntensity||Dryness>=1.f)WetIntensity=Target;
+ else if(!bDry)WetIntensity=FMath::FInterpConstantTo(WetIntensity,Target,Dt,1.f/FMath::Max(DryAfterRainSeconds,.01f));
+ for(UDropSweatComponent* C:Comps){C->Intensity=WetIntensity;C->Dryness=Dryness;}
 }
 
 UDropSweatComponent* URaiderDropSweatWeather::AddDropsTo(UMeshComponent* Mesh,UDropSweatAsset* Asset,UDropSweatBinding* Binding,bool bRain){

@@ -4,7 +4,7 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { applyWetness, fakeWetTexture } from '@drop-sweat/three';
+import { absorbedMean, absorbedStrength, applyWetness, fakeWetTexture, wetClocks, wetSourceFromImage } from '@drop-sweat/three';
 
 const forceWebGL = new URLSearchParams(location.search).get('webgl') === '1';
 const W = 256, H = 256;
@@ -86,4 +86,50 @@ async function run() {
   }
   return out;
 }
-Object.assign(window, { __material: { backend, run }, __ready: true });
+/**
+ * Lot 6.4b : film et eau absorbée du shader comparés à la référence TypeScript. Carte 4 × 1 de quatre texels sur un
+ * plan qui remplit l'image, lue au centre de chaque texel ; diagnostic `debugView = 2` (rouge = film, vert = absorbé).
+ */
+async function clocks() {
+  const L = 20, texels = [[0.1, 0, 1, 0], [0.9, 0.45, 0.6, 0.3], [0.5, 0.55, 1, 0.2], [0, 0, 0, 0]];
+  const map = Uint8Array.from(texels.flat(), (v) => Math.round(v * 255));
+  const { source } = wetSourceFromImage(map, 4, 1, L);
+  const flat = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicNodeMaterial({ color: 0 }));
+  const wet = applyWetness(flat, source, { dryTime: 8 });
+  const view = new THREE.OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0.01, 10);
+  // demi-pixel de décalage : un centre de pixel tombe exactement au centre de chaque texel, sans mélange
+  view.position.set(0.5 / W, 0, 1);
+  const only = new THREE.Scene();
+  only.add(flat);
+  const u = wet.uniforms;
+  u.debugView.value = 2;
+  let max = 0, checks = 0, worst = '';
+  const cases: { time: number; absorb: number; absorbMin?: number; dryness?: number; intensity?: number; override?: number }[] = [
+    ...[0, 3, 9.5, 11, 19.99].flatMap((time) => [1, 4].map((absorb) => ({ time, absorb }))),
+    { time: 12, absorb: 6, dryness: 0.5 }, { time: 12, absorb: 4, dryness: 0.9, intensity: 0.7 }, { time: 12, absorb: 4, dryness: 1 },
+    { time: 12, absorb: 4, absorbMin: 0.8 }, { time: 12, absorb: 4, intensity: 0, absorbMin: 0.8 },
+    { time: 12, absorb: 4, override: 0.13 }, { time: 12, absorb: 1, override: 0.13 }, { time: 12, absorb: 6, override: 0.5, dryness: 0.2 },
+  ];
+  for (const c of cases) {
+    const intensity = c.intensity ?? 1, dryness = c.dryness ?? 0, override = c.override ?? -1, o = { dryTime: 8, loop: L, absorb: c.absorb };
+    u.time.value = c.time; u.absorb.value = c.absorb; u.absorbMin.value = c.absorbMin ?? 0;
+    u.dryness.value = dryness; u.intensity.value = intensity; u.wetOverride.value = override;
+    renderer.setRenderTarget(rt);
+    renderer.render(only, view);
+    renderer.setRenderTarget(null);
+    const px = (await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H)) as Uint16Array;
+    for (let i = 0; i < 4; i++) {
+      const t = [0, 1, 2, 3].map((k) => map[i * 4 + k] / 255 * (k < 2 ? L : 1));
+      const r = override >= 0 ? { film: override, absorbed: absorbedMean(override, o) } : wetClocks(t, c.time, o);
+      const film = r.film * intensity * (1 - dryness), absorbed = Math.max(r.absorbed, c.absorbMin ?? 0) * absorbedStrength(intensity, dryness, c.absorb);
+      const at = (H / 2 * W + W / 8 * (2 * i + 1) - 1) * 4;
+      [film, absorbed].forEach((v, k) => {
+        const got = THREE.DataUtils.fromHalfFloat(px[at + k]), d = Math.abs(got - v);
+        checks++;
+        if (d > max) { max = d; worst = `${JSON.stringify(c)} texel ${i} ${k ? 'absorbé' : 'film'} : ${got.toFixed(4)} au lieu de ${v.toFixed(4)}`; }
+      });
+    }
+  }
+  return { max, checks, worst };
+}
+Object.assign(window, { __material: { backend, run, clocks }, __ready: true });

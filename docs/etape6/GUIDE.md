@@ -26,21 +26,21 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
-| Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle) |
-| Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (20 contrôles, 1 min) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
+| Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs) |
+| Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (21 contrôles, 1 min) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre) |
-| Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b) |
+| Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
 | Lier une boucle à un maillage | `unreal/build.ps1 -Bind -Dsweat <f.dsweat> -Glb <f.glb> -Mesh /Game/…/SM_X [-Report f.json]` |
 | Capturer une liaison quelconque | `unreal/build.ps1 -Shots -Binding /Game/…/DSB_X` |
 | Parcours glb → Studio → Unreal → Web | `node tools/dist-check/run-pipeline.mjs` (19 contrôles, une dizaine de minutes) |
-| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre` ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
+| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre\|pierre` (`pierre` : après `tools/raider-trial/materiau_pierre.py`, lancé avec `-AllowCommandletRendering`) ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
 | Découper un glb exporté d'Unreal | `pnpm bake-cli:cut <in.glb> <out.glb> [--prim 1] [--box-ue x0,y0,z0,x1,y1,z1]` |
 | Banc de charge UE (6.3d) | `unreal/build.ps1 -Load plant\|character\|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights]` ; CSV et rapport dans `tools/bench/out/load-ue-*` ; matériaux secs par `-Content` |
 | Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build] [--no-pause]` (`--no-pause` : supports hors champ évalués, pour comparer) ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
@@ -113,6 +113,12 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Boîte de gouttes d'un seul bloc contre le tronc de vue | Les chutes dans le vide font 12 m : la boîte n'est presque jamais écartée. `boxInFrustum` la découpe |
 | Verdict sur l'écart maximal entre deux captures | Un seul pixel bruité décide (6 à 15 sur 255 d'un lancement à l'autre) : juger sur la moyenne, garder le maximum en garde-fou |
 | Listes du panneau du Studio dans un test | Leur valeur dans la page est le texte affiché (« rosée »), pas le nom du solveur (`dew`) |
+| Chaîne HLSL de plus de 16 Ko dans `DropSweatMaterialCode.h` | MSVC C2026 : couper en deux chaînes brutes qui se suivent |
+| Compiler un matériau avec `-nullrhi` | Impossible : `-AllowCommandletRendering` |
+| Pluie du jeu copiée dans `Intensity` | À la fin de la pluie, l'intensité tombe à 0 et tout le mouillé avec elle : garder l'intensité et faire monter `Dryness` |
+| Captures Unreal comparées à un témoin | Une seule à la fois. Un lancement isolé peut s'écarter (moyenne 0,26 au lieu de 0,14, cause non établie) : refaire trois captures, ancienne et nouvelle version croisées, avant de conclure |
+| Coût GPU Unreal sur le poste occupé | Les moyennes ne concluent pas : comparer le percentile 2 de `gpu_ms` par paire dans les CSV de `-Load`, ancien et nouveau contenu en alternance |
+| Captures de Raider à 7 h et 17 h | L'exposition dérive d'une capture à l'autre : comparer à 12 h ou 19 h |
 | Contrat formel sur une copie du code | Ne prouve rien du vrai code : le relier par une comparaison (`formal/link-contracts.ts`), et vérifier qu'une altération du code le fait échouer |
 
 ## 5. Avancement
@@ -133,9 +139,9 @@ Cocher ici, détailler dans le journal.
 | 6.5a Web, supports hors champ | fait (22 décembre) : 50 plantes, évaluation 8,1 → 4,4 ms |
 | 6.5b Web, envoi des instances | fermé, non nécessaire : 76 Mo/s à 60 images/s après 6.5a (seuil 100), écriture 4 % du lecteur |
 | 6.5c Unreal, objet jamais vu | fait (22 décembre) |
-| 6.6d Interface du Studio | fait (22 décembre), sauf « Matière du support » (vient avec 6.4b) |
-| **6.4b Pierre, peau et mouillé à distance** | **à faire, lot suivant** |
-| 6.5h Web, évaluation des supports visibles | à faire : 4,9 ms au p95 pour 35 plantes visibles, objectif 2 ms |
+| 6.6d Interface du Studio | fait (22 décembre), « Matière du support » comprise |
+| 6.4b Pierre, peau et mouillé à distance | fait (22 décembre) : arrêt obligatoire, captures envoyées |
+| **6.5h Web, évaluation des supports visibles** | **à faire, lot suivant** (sauf autre choix après 6.4b) : 4,9 ms au p95 pour 35 plantes visibles, objectif 2 ms |
 | 6.5f GPU, gouttes | à faire : commencer par expliquer WebGPU 5,5 ms contre WebGL2 2,8 ms |
 | 6.5d Unreal, pose ; 6.5e Web, humidité | à faire, dans cet ordre, après 6.5f |
 | 6.6a Projet enregistré | à faire : passe avant les effets optionnels (réglages perdus à chaque fermeture) |
@@ -222,6 +228,10 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Invariant | Test |
 |---|---|
 | Humidité nulle = matériau d'origine de l'hôte | `run-material.mjs`, `DropSweat.Robust.HostMaterial` |
+| Réglages de matière par défaut = image d'avant 6.4b | `wetness.test.ts`, captures contre un témoin |
+| Shader d'humidité = référence TypeScript, raccord de boucle compris | `run-material.mjs` (`clocks`) |
+| Au séchage, l'éclat part avant la teinte ; sec = matériau d'origine | `wetness.test.ts`, `run-material.mjs` |
+| Niveau 2 avec carte gardée : aucune goutte, traînées présentes | `player.test.ts`, `DropSweat.Robust.FarWetness` |
 | Un fichier accepté se joue sans blocage ni accès hors bornes, sinon il est refusé avec un message | `packages/format/test`, `DropSweat.Robust.Format` |
 | Le contrat et le code acceptent et refusent les mêmes entrées | `formal/link-contracts.ts` |
 | Un support invisible ne coûte rien, n'émet rien, et revient avec la même image | `robustness.test.ts` (6.5a), `DropSweat.Robust.Pause`, `NeverRendered` |

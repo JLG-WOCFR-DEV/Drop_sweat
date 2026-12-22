@@ -320,7 +320,68 @@ def vitre():
     note('releve', releve())
 
 
-MODES = {'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Lot 6.4b : la pierre de l'appui avec son vrai matériau (materiau_pierre.py), sous l'orage puis en train de sécher.
+# « avant » : une seule horloge et la moyenne au niveau 2 ; « apres » : calcaire de HOST_MATERIALS et carte gardée de loin.
+VUES_PIERRE = {
+    '0.6m': dict(x=480, y=515, z=152, value=-90, pitch=-37),
+    'rasant': dict(x=405, y=492, z=127, value=-12, pitch=-9),
+    '3.5m': dict(x=480, y=812, z=190, value=-90, pitch=-13),
+}
+MATIERES = {
+    'avant': dict(Porosity=.85, Darken=.55, Absorb=1, FilmCoat=.4),
+    'apres': dict(Porosity=.85, Darken=.55, Absorb=4, FilmCoat=.15),
+}
+
+
+def pierre():
+    yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '12'))); yield from cmd('weather', preset='orage', transition=0)
+    w = S['world']; s = SUPPORTS['appui']
+    a = unreal.RaiderDropSweatSupport.spawn_support(w, unreal.Transform(unreal.Vector(*s['loc'])), charger(s['mesh']), charger(s['asset']), charger(s['binding']), charger('MI_EssaiPierre'))
+    lien, porteur, gouttes = (a.get_editor_property(k) for k in ('weather_link', 'carrier', 'drops'))
+    lien.set_editor_property('shelter_probe_offset', unreal.Vector(*s['abri']))
+    lien.set_editor_property('dry_after_rain_seconds', 10.0)
+    yield from wait(12)
+
+    def matiere(nom):
+        mid = porteur.get_material(0)
+        for k, v in MATIERES[nom].items(): mid.set_scalar_parameter_value('DropSweat_' + k, v)
+        gouttes.set_editor_property('wet_map_at_lod2', nom != 'avant')
+
+    def serie(cond, noms):
+        gouttes.set_editor_property('time_scale', 0.0)  # boucle figée : toutes les matières au même instant
+        for vue, p in VUES_PIERRE.items():
+            yield from cmd('flyto', **p); yield from wait(3)
+            porteur.set_visibility(False, False); unreal.RaiderDropSweatWeather.set_drops_visible(w, False)
+            yield from wait(.4); yield from capture(f'{cond}-{vue}-sans')
+            porteur.set_visibility(True, False); unreal.RaiderDropSweatWeather.set_drops_visible(w, True)
+            for nom in noms:
+                matiere(nom); yield from wait(.6); yield from capture(f'{cond}-{vue}-{nom}')
+            R['releves'].setdefault('pierre', []).append({'cond': cond, 'vue': vue, 'gouttes': releve()}); save()
+        gouttes.set_editor_property('time_scale', 1.0)
+
+    yield from serie('orage', ('avant', 'apres'))
+    # raccord météo : la pluie s'arrête, la force du mouillé est gardée pendant que la surface sèche
+    yield from cmd('weather', preset='clair', transition=0); suivi = []
+    for _ in range(4): suivi.append([round(gouttes.get_editor_property(k), 3) for k in ('intensity', 'dryness')]); yield from wait(1.5)
+    note('sechage_intensity_dryness', suivi)
+    # instant figé : film à 25 %, pour comparer les matières au même moment
+    lien.set_editor_property('follow_rain', False)
+    gouttes.set_editor_property('intensity', 1.0); gouttes.set_editor_property('dryness', .75)
+    yield from serie('apres-pluie', ('avant', 'apres'))
+    # saute au passage du niveau 1 au niveau 2 : même caméra, même instant, niveau imposé, moyenne puis carte
+    gouttes.set_editor_property('dryness', 0.0); gouttes.set_editor_property('time_scale', 0.0)
+    yield from cmd('flyto', **VUES_PIERRE['3.5m']); yield from wait(3); matiere('apres')
+    for nom, niveau, carte in (('niveau1', 1, True), ('niveau2-moyenne', 2, False), ('niveau2-carte', 2, True), ('niveau1-bis', 1, True)):
+        gouttes.set_editor_property('forced_lod', niveau); gouttes.set_editor_property('wet_map_at_lod2', carte)
+        yield from wait(.8); yield from capture('saute-' + nom)
+        R['releves'].setdefault('saute', []).append({'nom': nom, 'gouttes': releve()})
+    gouttes.set_editor_property('forced_lod', -1); gouttes.set_editor_property('time_scale', 1.0)
+    # façade au soleil, encore mouillée : lisibilité du relief sous le film
+    for h in os.environ.get('ESSAI_HEURES', '').split(','):
+        if h: yield from cmd('hour', value=float(h)); yield from wait(3); yield from serie(f'soleil{h}', ('avant', 'apres'))
+
+
+MODES = {'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

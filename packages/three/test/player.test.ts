@@ -240,6 +240,14 @@ describe('DropSweatPlayer', () => {
     expect(at(0.5)).toBe(0);
     expect(p.stats.instances).toBeGreaterThan(0);
     expect(p.field.visible).toBe(true);
+    // lot 6.4b : carte gardée de loin, sans aucune goutte évaluée ; réglable en cours de lecture
+    p.wetMapAtLod2 = true;
+    p.forceLod = 2;
+    at(0.5);
+    expect(p.wet!.uniforms.wetOverride.value).toBe(-1);
+    expect(p.wet!.uniforms.time.value).toBe(p.time);
+    expect(p.stats.instances).toBe(0);
+    expect(p.field.visible).toBe(false);
   });
 
   it('intensité et sécheresse : part des gouttes et force de l\'humidité', () => {

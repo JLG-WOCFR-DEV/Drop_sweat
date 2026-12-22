@@ -37,12 +37,80 @@ export function createLiveWetTexture(size: number): { source: WetSource; data: F
   return { source: { texture: tex, width: size, height: size, timeDecode: 1, loop: 0 }, data, texture: tex };
 }
 
+/**
+ * Réglages des deux horloges de la carte (lot 6.4b). Un passage laisse un film brillant, sec en `dryTime`, et de l'eau
+ * absorbée, partie en `dryTime × absorb` : la pierre perd son éclat bien avant de s'éclaircir.
+ */
+export interface WetClockOptions {
+  dryTime: number;
+  /** durée de boucle (s), 0 = pas de boucle */
+  loop: number;
+  /** durée de l'absorption relative à celle du film ; sous 1, traité comme 1 */
+  absorb: number;
+}
+
+/**
+ * Référence du calcul par texel, portée à l'identique dans le shader TSL ci-dessous et dans `Wetness` de
+ * DropSweatMaterialCode.h. `texel` : (t1, t2, force1, force2), instants en secondes. L'âge est pris modulo la boucle :
+ * au-delà de sa durée, allonger l'absorption ne fait que relever son minimum (pour un support toujours humide,
+ * `absorbMin`).
+ */
+export function wetClocks(texel: ArrayLike<number>, time: number, o: WetClockOptions): { film: number; absorbed: number } {
+  const slow = o.dryTime * Math.max(o.absorb, 1);
+  let film = 0, absorbed = 0;
+  for (let k = 0; k < 2; k++) {
+    let age = time - texel[k];
+    if (o.loop > 0) age -= o.loop * Math.floor(age / o.loop);
+    film = Math.max(film, texel[k + 2] * Math.min(1, Math.max(0, 1 - age / o.dryTime)));
+    absorbed = Math.max(absorbed, texel[k + 2] * Math.min(1, Math.max(0, 1 - age / slow)));
+  }
+  return { film, absorbed };
+}
+
+/**
+ * Facteur de l'eau absorbée quand le jeu sèche le support (`dryness`) : retardé comme l'absorption elle-même, pour que
+ * le film parte d'abord. Vaut 0 à `dryness = 1` ; à `absorb = 1`, c'est le facteur du film, `intensity × (1 − dryness)`.
+ */
+export function absorbedStrength(intensity: number, dryness: number, absorb: number): number {
+  return intensity * Math.min(1, Math.max(0, (1 - dryness) * Math.max(absorb, 1)));
+}
+
+/**
+ * Eau absorbée moyenne quand la carte est remplacée par l'humidité moyenne `wetMean` (niveau de détail 2) : rapport des
+ * moyennes des deux horloges sur la boucle, exact pour un seul passage par texel.
+ */
+export function absorbedMean(wetMean: number, o: WetClockOptions): number {
+  if (!(o.loop > 0)) return wetMean;
+  const mean = (d: number) => (d <= 1 ? d / 2 : 1 - 1 / (2 * d));
+  const d = o.dryTime / o.loop;
+  return Math.min(1, wetMean * (mean(d * Math.max(o.absorb, 1)) / mean(d)));
+}
+
+/** Matières du support : points de départ à passer dans `wetness` (`{ ...HOST_MATERIALS.limestone }`). */
+export const HOST_MATERIALS = {
+  /** pierre calcaire : boit, reste sombre longtemps, brille peu */
+  limestone: { porosity: 0.85, darken: 0.55, absorb: 4, filmCoat: 0.15 },
+  /** enduit : boit encore plus, presque pas de film */
+  plaster: { porosity: 0.9, darken: 0.6, absorb: 6, filmCoat: 0.05 },
+  /** peau : n'absorbe presque rien, le film fait l'effet */
+  skin: { porosity: 0.1, darken: 0.8, absorb: 1, filmCoat: 0.6 },
+  /** feuille cireuse : film seul, l'eau reste en gouttes */
+  waxyLeaf: { porosity: 0.12, darken: 0.6, absorb: 1, filmCoat: 0.4 },
+} as const satisfies Record<string, WetnessOptions>;
+export type HostMaterialName = keyof typeof HOST_MATERIALS;
+
 export interface WetnessOptions {
   uvChannel?: 0 | 1;
   /** facteur d'assombrissement de l'albédo mouillé */
   darken?: number;
   /** 0 métal, ~0.3 peau, 1 pierre/tissu */
   porosity?: number;
+  /** durée de l'eau absorbée (assombrissement) relative à celle du film : 1 = même durée, 4 = pierre calcaire */
+  absorb?: number;
+  /** plancher de l'eau absorbée, 0..1 : support constamment humide */
+  absorbMin?: number;
+  /** vernis ajouté par le film à pleine humidité, 0..1 */
+  filmCoat?: number;
   wetRoughness?: number;
   /** relief des traînées (unités de hauteur arbitraires du bump) */
   filmHeight?: number;
@@ -111,6 +179,12 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     size: uniform(vec2(source.width, source.height) as any),
     darken: uniform(opts.darken ?? 0.6),
     porosity: uniform(opts.porosity ?? 0.5),
+    /** durée de l'absorption relative à celle du film (≥ 1) */
+    absorb: uniform(opts.absorb ?? 1),
+    /** plancher de l'eau absorbée 0..1, pilotable par le jeu (pierre qui ne sèche pas entre deux averses) */
+    absorbMin: uniform(opts.absorbMin ?? 0),
+    /** vernis du film à pleine humidité */
+    filmCoat: uniform(opts.filmCoat ?? 0.4),
     wetRoughness: uniform(opts.wetRoughness ?? 0.08),
     filmHeight: uniform(opts.filmHeight ?? 1),
     metersPerUV: uniform(opts.metersPerUV ?? 1),
@@ -129,7 +203,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     frost: uniform(0),
     /** force du voile entre les gouttelettes */
     fogVeil: uniform(opts.fogVeil ?? 1),
-    /** diagnostic : 1 = affiche (humidité, hauteur du film, couverture micro) en RVB à la place du rendu */
+    /** diagnostic, en RVB à la place du rendu : 1 = (humidité, voile de buée, givre) ; 2 = (film, eau absorbée, 0) */
     debugView: uniform(0),
     /** humidité constante (≥ 0) à la place de la carte, sans relief : niveau de détail lointain. −1 = carte */
     wetOverride: uniform(-1),
@@ -141,7 +215,10 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   // masque d'émission (bloc MASK, R8 filtré) : là où rien ne transpire, pas de micro-condensation. Blanc = partout.
   const maskTex = texture(whiteMask(), uvNode);
 
-  /** humidité et ancienneté d'un texel */
+  // jamais plus courte que le film ; mêmes formules que wetClocks, absorbedStrength et absorbedMean
+  const absorb = max(u.absorb, 1);
+
+  /** film, ancienneté et eau absorbée d'un texel */
   const texelWet = Fn(([ix, iy]: any[]) => {
     const t = wetTex.load(ivec2(ix, iy));
     const t1 = t.r.mul(u.timeDecode), t2 = t.g.mul(u.timeDecode);
@@ -152,8 +229,11 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     age2.assign(looped.select(age2.sub(u.loop.mul(floor(age2.div(u.loop)))), age2));
     const w1 = t.b.mul(saturate(float(1).sub(age1.div(u.dryTime))));
     const w2 = t.a.mul(saturate(float(1).sub(age2.div(u.dryTime))));
+    const slow = u.dryTime.mul(absorb);
+    const a1 = t.b.mul(saturate(float(1).sub(age1.div(slow))));
+    const a2 = t.a.mul(saturate(float(1).sub(age2.div(slow))));
     const since = min(t.b.greaterThan(0).select(age1, 1e6), t.a.greaterThan(0).select(age2, 1e6));
-    return vec2(max(w1, w2), since);
+    return vec3(max(w1, w2), since, max(a1, a2));
   });
 
   const wetSample = Fn(() => {
@@ -164,6 +244,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     const x1 = clamp(i0.x.add(1), 0, maxI.x).toInt(), y1 = clamp(i0.y.add(1), 0, maxI.y).toInt();
     const a = texelWet(x0, y0), b = texelWet(x1, y0), c = texelWet(x0, y1), d = texelWet(x1, y1);
     const w = mix(mix(a.x, b.x, f.x), mix(c.x, d.x, f.x), f.y);
+    const wa = mix(mix(a.z, b.z, f.x), mix(c.z, d.z, f.x), f.y);
     // relief : poids quintiques (dérivée continue d'un texel à l'autre). Avec les poids linéaires, la pente de la
     // hauteur est constante par texel et le reflet du relief apparaît en blocs.
     const g = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10));
@@ -174,22 +255,27 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     const since = mix(mix(min(a.y, cap), min(b.y, cap), g.x), mix(min(c.y, cap), min(d.y, cap), g.x), g.y);
     const k = u.intensity.mul(float(1).sub(u.dryness));
     const ov = u.wetOverride.greaterThanEqual(0);
-    return vec3(ov.select(u.wetOverride, w).mul(k), since, ov.select(float(0), wh).mul(k));
+    const mean = (x: any) => x.lessThanEqual(1).select(x.mul(0.5), float(1).sub(float(0.5).div(x)));
+    const dl = u.dryTime.div(max(u.loop, 1e-3));
+    const far = u.loop.greaterThan(0).select(min(u.wetOverride.mul(mean(dl.mul(absorb)).div(mean(dl))), 1), u.wetOverride);
+    const kAbs = u.intensity.mul(saturate(float(1).sub(u.dryness).mul(absorb)));
+    return vec4(ov.select(u.wetOverride, w).mul(k), since, ov.select(float(0), wh).mul(k), max(ov.select(far, wa), u.absorbMin).mul(kAbs));
   });
 
   const ws = wetSample().toVar('dsWet');
   const wet = ws.x;
   const wetH = ws.z;
+  const absorbed = ws.w;
 
   // l'alpha de la couleur (texture à découpe : feuillage, grillage) est remis à la fin, le reste du calcul est en RVB
   const baseRGBA = vec4((mat.colorNode as any) ?? materialColor);
   const baseColor = baseRGBA.rgb;
   const baseRough = (mat.roughnessNode as any) ?? materialRoughness;
-  mat.colorNode = baseColor.mul(mix(float(1), u.darken, wet.mul(u.porosity)));
+  mat.colorNode = baseColor.mul(mix(float(1), u.darken, absorbed.mul(u.porosity)));
   // le film d'eau ajoute un vernis lisse, sans effacer celui du matériau hôte
   const baseCoat = (mat.clearcoatNode as any) ?? materialClearcoat;
   const baseCoatRough = (mat.clearcoatRoughnessNode as any) ?? materialClearcoatRoughness;
-  mat.clearcoatNode = max(baseCoat, wet.mul(0.4));
+  mat.clearcoatNode = max(baseCoat, wet.mul(u.filmCoat));
   mat.clearcoatRoughnessNode = mix(baseCoatRough, float(0.05), wet);
 
   // Condensation (PLAN §13.3, remplace la micro-condensation du §5.3.4) : buée de figures de souffle en trois octaves de
@@ -295,7 +381,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   mat.normalNode = perturbed();
   const dbg = u.debugView.greaterThan(0.5);
   mat.colorNode = vec4(dbg.select(vec3(0), mat.colorNode as any), baseRGBA.a);
-  mat.emissiveNode = dbg.select(vec3(wet, mc.w, frostAmt), ((mat.emissiveNode as any) ?? materialEmissive).add(frostGlow));
+  mat.emissiveNode = dbg.select(u.debugView.greaterThan(1.5).select(vec3(wet, absorbed, 0), vec3(wet, mc.w, frostAmt)), ((mat.emissiveNode as any) ?? materialEmissive).add(frostGlow));
   mat.needsUpdate = true;
 
   return {

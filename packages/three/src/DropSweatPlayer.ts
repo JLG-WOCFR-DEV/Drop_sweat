@@ -180,7 +180,8 @@ export class SkinnedSampler implements SurfaceSampler {
  * - 0 : gouttes + humidité + micro-condensation ;
  * - 1 (sous `lod1PxPerMm`) : sans micro-condensation, les gouttes dont le diamètre à l'écran passe sous
  *   `dropMinPixels` fondent (les plus petites d'abord) ;
- * - 2 (sous `lod2PxPerMm`) : plus aucune évaluation de piste, humidité constante (`META.wetMean`).
+ * - 2 (sous `lod2PxPerMm`) : plus aucune évaluation de piste, humidité constante (`META.wetMean`), ou carte toujours lue
+ *   avec `wetMapAtLod2`.
  */
 export interface DropSweatLodOptions {
   lod1PxPerMm?: number;
@@ -204,6 +205,8 @@ export interface DropSweatPlayerOptions {
   /** force de l'humidité relative à l'intensité des gouttes : uniforme = min(1, intensity × wetGain) */
   wetGain?: number;
   lod?: DropSweatLodOptions;
+  /** voir `DropSweatPlayer.wetMapAtLod2` */
+  wetMapAtLod2?: boolean;
   /** reprend un champ de gouttes et un matériau mouillé existants (Studio : bascule live / fichier) */
   field?: DropField;
   wet?: ReturnType<typeof applyWetness>;
@@ -338,9 +341,15 @@ export class DropSweatPlayer {
   maxImpactStepSeconds: number;
   /**
    * Niveau de détail imposé (0, 1 ou 2), comme `ForcedLod` du composant Unreal ; `undefined` : `lod.force` du
-   * constructeur, sinon choisi par la caméra. Au niveau 2, aucune goutte, humidité moyenne du fichier.
+   * constructeur, sinon choisi par la caméra. Au niveau 2, aucune goutte, humidité moyenne du fichier (ou carte,
+   * voir `wetMapAtLod2`).
    */
   forceLod: 0 | 1 | 2 | undefined = undefined;
+  /**
+   * Au niveau 2, garder la carte d'humidité au lieu de sa moyenne (défaut `false`, comme `bWetMapAtLod2` du composant
+   * Unreal) : les traînées restent visibles de loin, sans saute au changement de niveau. Toujours aucune goutte évaluée.
+   */
+  wetMapAtLod2 = false;
   /** instant dans la boucle (s), dans [0, loopSeconds) */
   time = 0;
   /** impacts de la dernière mise à jour (arcs atterris), repère local de l'hôte */
@@ -379,6 +388,7 @@ export class DropSweatPlayer {
     this.renderer = opts.renderer;
     this.maxImpactStepSeconds = opts.maxImpactStepSeconds ?? 0.25;
     this.wetGain = opts.wetGain ?? 1.5;
+    this.wetMapAtLod2 = opts.wetMapAtLod2 ?? false;
     // champ de gouttes fourni par l'hôte (Studio) : partagé avec le direct, jamais laissé sur une image ancienne
     this.pauseOffscreen = (opts.pauseOffscreen ?? true) && !opts.field;
     this.lodOpts = lodDefaults(opts.lod);
@@ -630,7 +640,7 @@ export class DropSweatPlayer {
       u.intensity.value = Math.min(1, intensity * this.wetGain);
       u.dryness.value = dry;
       u.microMask.value = this.lod === 0 ? 1 : 0;
-      u.wetOverride.value = this.lod === 2 ? this.asset.meta.wetMean : -1;
+      u.wetOverride.value = this.lod === 2 && !this.wetMapAtLod2 ? this.asset.meta.wetMean : -1;
     }
     if (this.lod === 2) {
       this.field.commit(0);

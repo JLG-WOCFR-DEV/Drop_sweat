@@ -169,7 +169,8 @@ journal donne aussi le retard des gouttes au squelette, mesuré après les ticks
 | Propriété | Défaut | Effet |
 | --- | --- | --- |
 | `Intensity` | 1 | Part des gouttes visibles, choisie par rang : à 0,3, seules les pistes de rang < 0,3 sont évaluées. Pilote aussi la force de l'humidité (`DropSweat_Intensity`). Les gouttes entrent et sortent en fondu de rang : pas d'apparition brutale. |
-| `Dryness` | 0 | Séchage forcé (abri, sortie de la pluie). Intensité effective des gouttes = `Intensity × (1 − Dryness)`. Le matériau atténue l'humidité du même facteur. |
+| `Dryness` | 0 | Séchage forcé (abri, sortie de la pluie). Intensité effective des gouttes = `Intensity × (1 − Dryness)`. Le matériau atténue le film d'eau du même facteur ; l'eau absorbée suit avec retard, selon `DropSweat_Absorb` du matériau. |
+| `AbsorbMin` | 0 | Plancher de l'eau absorbée, 0 à 1, partout sur le maillage : assombrit sans faire briller (pierre restée humide entre deux averses). Le plus grand de cette valeur et de `DropSweat_AbsorbMin` du matériau l'emporte. |
 | `TimeScale` | 1 | Vitesse de lecture de la boucle. |
 | `MaxDrawDistance` | 0 | Distance (cm) au-delà de laquelle le composant passe au niveau 2. Règle aussi la distance de disparition des instances. |
 | `bRenderWithInstancedMesh` | vrai | Faux pour un rendu par Niagara seul. |
@@ -194,9 +195,11 @@ champ horizontal de 53,5° et 1 280 pixels de large, cela fait environ 1,27 px/m
 | --- | --- | --- |
 | 0 | au-dessus de `Lod1PxPerMm` (4) | gouttes, humidité, micro-condensation |
 | 1 | sous `Lod1PxPerMm` | Sans micro-condensation (`DropSweat_MicroMask` = 0). Les gouttes dont le diamètre à l'écran passe sous `DropMinPixels` (1,5 px) fondent, les plus petites d'abord. |
-| 2 | sous `Lod2PxPerMm` (0,5) | Plus aucune évaluation ni instance. Humidité constante, égale à la moyenne du bake (`DropSweat_WetOverride`). |
+| 2 | sous `Lod2PxPerMm` (0,5) | Plus aucune évaluation ni instance. Humidité constante, égale à la moyenne du bake (`DropSweat_WetOverride`), ou carte toujours lue avec `bWetMapAtLod2`. |
 
 - `LodHysteresis` (0,15) : marge relative entre l'entrée et la sortie d'un niveau, pour éviter le battement.
+- `bWetMapAtLod2` (faux) : au niveau 2, garder la carte d'humidité. Les traînées restent visibles de loin et ne
+  disparaissent pas d'un coup ; toujours aucune goutte évaluée. À cocher pour une pierre vue à la caméra du jeu.
 - `ForcedLod` : impose un niveau (−1 = calculé).
 - `bPauseWhenNotRendered` : hors champ, ou jamais apparu après 0,5 s, le temps de boucle avance mais rien n'est évalué. Au retour dans le champ,
   la trame est juste, puisque la lecture est déterministe.
@@ -414,6 +417,22 @@ elle est multipliée par `DropSweat_MaskMap`, lu à l'UV du support ; `DropSweat
 viennent du composant), givre (`DropSweat_Frost` et `DropSweat_FrostSeed`, écrits par le composant ; l'entrée
 `LocalPosition` de la fonction suppose un maillage statique ou la pose de repos d'un squelettique) et
 `DropSweat_WetOverride` (−1 : carte ; 0 à 1 : humidité imposée, pour régler le rendu).
+
+**Matière du support** (lot 6.4b). Un passage laisse deux choses : un film brillant, sec en `DropSweat_DryTime`, et de
+l'eau absorbée, qui assombrit et part en `DropSweat_DryTime × DropSweat_Absorb`. Une pierre perd donc son éclat bien avant
+de s'éclaircir. Points de départ, les mêmes que `HOST_MATERIALS` côté Three.js :
+
+| Support | `Porosity` | `Darken` | `Absorb` | `FilmCoat` |
+| --- | --- | --- | --- | --- |
+| défaut (une seule horloge) | 0,5 | 0,6 | 1 | 0,4 |
+| pierre calcaire | 0,85 | 0,55 | 4 | 0,15 |
+| enduit | 0,9 | 0,6 | 6 | 0,05 |
+| peau | 0,1 | 0,8 | 1 | 0,6 |
+| feuille cireuse | 0,12 | 0,6 | 1 | 0,4 |
+
+`FilmCoat` est le vernis ajouté par le film : sans effet si la sortie `ClearCoat` n'est pas branchée. L'âge d'un passage est
+compté modulo la boucle : au-delà de sa durée, augmenter `Absorb` ne fait que relever le minimum. Pour un support qui ne
+sèche jamais tout à fait, utiliser `AbsorbMin`.
 
 ## Matériau des gouttes
 

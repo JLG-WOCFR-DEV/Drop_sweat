@@ -9,7 +9,7 @@ class AV17Weather;class UDropSweatComponent;class UDropSweatAsset;class UDropSwe
 class UStaticMesh;class UStaticMeshComponent;class UMeshComponent;class UMaterialInterface;
 
 // Pilote les UDropSweatComponent de son acteur depuis le directeur météo AV17Weather :
-// Intensity suit State().Rain ; Dryness monte en quelques secondes sous abri (IsSheltered), plus lentement quand la
+// Intensity suit State().Rain, gardée pendant le séchage ; Dryness monte en quelques secondes sous abri (IsSheltered), plus lentement quand la
 // pluie s'arrête, et redescend vite quand la pluie revient.
 UCLASS(ClassGroup=(DropSweat),meta=(BlueprintSpawnableComponent))
 class KERGDEMO_API URaiderDropSweatWeather : public UActorComponent {
@@ -37,6 +37,7 @@ public:
  UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") float Rain=0;
  UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") bool bSheltered=false;
  UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") float Dryness=0;
+ UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") float WetIntensity=0;
  UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") bool bWeatherFound=false;
 
  // Ajoute des gouttes sur un maillage déjà dans le monde (visage, mains) et ce raccord sur son acteur.
