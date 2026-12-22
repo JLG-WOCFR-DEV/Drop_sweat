@@ -26,7 +26,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 162 au 22 décembre). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |

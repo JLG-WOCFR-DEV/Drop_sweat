@@ -556,18 +556,20 @@ export class DropSweatPlayer {
     let o: Object3D | null = host;
     while (o) { if (!o.visible) return true; o = o.parent; }
     // le champ de gouttes suit l'hôte : écarté caméra par caméra (ombres et reflets compris), jamais plus tôt que ses gouttes
-    this.field.frustumCulled = host.frustumCulled;
+    this.field.frustumCulled = false;
     if (!host.frustumCulled) return false;
     _box.copy(this.bounds);
     if (this.skinned) {
       // support animé : la sphère que Three.js utilise lui-même pour écarter l'hôte
       const sk = host as SkinnedMesh;
-      if (!sk.boundingSphere) sk.computeBoundingSphere();
-      const { center, radius } = sk.boundingSphere!;
+      // pas encore calculée (premier rendu à venir) : os peut-être pas à jour, et Three.js garderait une sphère fausse
+      if (!sk.boundingSphere) return false;
+      const { center, radius } = sk.boundingSphere;
       _box.min.add(center).subScalar(radius); _box.max.add(center).addScalar(radius);
     }
     const g = this.field.geometry;
     _box.getBoundingSphere(g.boundingSphere ??= new Sphere());
+    this.field.frustumCulled = true;
     // matrices du moment : hôte ou caméra déplacés juste avant l'appel
     host.updateWorldMatrix(true, false);
     camera.updateWorldMatrix(true, false);

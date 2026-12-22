@@ -3368,7 +3368,7 @@ installé.
 | Contrôle | Résultat |
 | --- | --- |
 | `pnpm typecheck`, `lint`, `verify:rattle`, `verify:rust` | réussi |
-| `pnpm test` | 162/162 (123 au 21 décembre) |
+| `pnpm test` | 163/163 (123 au 21 décembre) |
 | `pnpm validate:physics`, `pnpm golden` | 41/41, parité TS/WASM exacte, références inchangées |
 | `unreal/build.ps1 -Build -Test` | 38/38 (27 au 21 décembre) |
 | `-Cycles` | réussi ; 40 cycles : mémoire en plateau dès le 13e, pas de fuite |
@@ -3376,10 +3376,13 @@ installé.
 | `run-web.mjs`, `run-material.mjs`, `run-studio.mjs`, `test-studio-61a.mjs` | réussis |
 | Paquet Shipping et témoins (avant 6.5c) | réussis ; retard au squelette 0,37 à 1,02 cm selon le lancement, même binaire |
 
+Relecture de 6.5a : sur un personnage, le lecteur calculait la sphère du maillage avant la mise à jour des os, et Three.js
+l'aurait gardée pour écarter le personnage à tort. Il attend maintenant celle de Three.js (test ajouté, 163 au total).
+
 Échecs et incidents : `test-studio-61a.mjs` échoue si on le lance avec un autre serveur Studio (démarrage trop lent), il
 passe seul. Trois versions du test des longues chutes étaient fausses ; la bonne échoue bien sans le découpage.
 
-Non mesuré : paquet Shipping refait après 6.5c, 6.5a sur des personnages, `run-pipeline.mjs`, `run-cycles.mjs` en WebGL2,
+Non mesuré : paquet Shipping refait après 6.5c, 6.5a sur des personnages, `run-pipeline.mjs`,
 Raider, Unreal sans Niagara.
 
 Reste ouvert : 6.4b (pierre, peau, mouillé à distance), puis 6.5h (évaluation Web des supports visibles). Ordre complet et

@@ -186,6 +186,28 @@ describe('DropSweatPlayer', () => {
     expect(worstN).toBeLessThan(1e-5);
   });
 
+  it('SkinnedMesh hors champ : la sphère de Three.js décide, jamais calculée à sa place avant la mise à jour des os', () => {
+    const g = hostGeometry(), nV = g.getAttribute('position').count;
+    g.setAttribute('skinIndex', new BufferAttribute(new Uint16Array(nV * 4), 4));
+    const w = new Float32Array(nV * 4); for (let i = 0; i < nV; i++) w[i * 4] = 1;
+    g.setAttribute('skinWeight', new BufferAttribute(w, 4));
+    const bone = new Bone(), sk = new SkinnedMesh(g, new MeshStandardMaterial());
+    sk.add(bone); sk.bind(new Skeleton([bone]));
+    const p = new DropSweatPlayer(asset, sk, { wetness: false, lod: { force: 0 } });
+    // pose décalée de 2 m par l'os, pas encore reportée dans ses matrices (première image)
+    bone.position.set(2, 0, 0);
+    const cam = new PerspectiveCamera(35, 1.6, 0.01, 100); cam.position.set(2, 0, 1.2);
+    p.update(1 / 60, cam);
+    expect(p.stats.offscreen).toBe(false);
+    expect(sk.boundingSphere).toBeNull();
+    // premier rendu de Three.js : sphère de la pose
+    sk.updateMatrixWorld(true); sk.computeBoundingSphere();
+    expect(sk.boundingSphere!.center.x).toBeCloseTo(2, 2);
+    p.update(1 / 60, cam); expect(p.stats.offscreen).toBe(false);
+    cam.lookAt(2, 0, 10);
+    p.update(1 / 60, cam); expect(p.stats.offscreen).toBe(true);
+  });
+
   it('niveaux de détail : seuils, hystérésis, humidité constante au loin', () => {
     const host = new Mesh(hostGeometry(), new MeshStandardMaterial());
     host.updateMatrixWorld();
