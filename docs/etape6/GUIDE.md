@@ -26,7 +26,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -144,8 +144,8 @@ Cocher ici, détailler dans le journal.
 | 6.4b Pierre, peau et mouillé à distance | fait (22 décembre) : arrêt obligatoire, captures envoyées |
 | 6.4g Pierre assombrie selon la météo | fait (22 décembre) dans la copie de Raider : teinte 0,70 conseillée, à reporter dans le vrai projet |
 | 6.4h Sol mouillé de Raider | fait (22 décembre) dans la copie : `materiau_sol.py`, installation à lancer dans le vrai projet |
-| **6.5h Web, évaluation des supports visibles** | **à faire, lot suivant** : 4,9 ms au p95 pour 35 plantes visibles, objectif 2 ms |
-| 6.5f GPU, gouttes | à faire : commencer par expliquer WebGPU 5,5 ms contre WebGL2 2,8 ms |
+| 6.5h Web, évaluation des supports visibles | fait : 5,1 → 1,9 ms au p95 pour 35 plantes visibles, sortie identique au bit près |
+| **6.5f GPU, gouttes** | **à faire, lot suivant** : commencer par expliquer WebGPU 5,5 ms contre WebGL2 2,8 ms |
 | 6.5d Unreal, pose ; 6.5e Web, humidité | à faire, dans cet ordre, après 6.5f |
 | 6.6a Projet enregistré | à faire : passe avant les effets optionnels (réglages perdus à chaque fermeture) |
 | 6.4c à 6.4f Effets optionnels | selon décision après 6.4b |
@@ -238,6 +238,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Un fichier accepté se joue sans blocage ni accès hors bornes, sinon il est refusé avec un message | `packages/format/test`, `DropSweat.Robust.Format` |
 | Le contrat et le code acceptent et refusent les mêmes entrées | `formal/link-contracts.ts` |
 | Un support invisible ne coûte rien, n'émet rien, et revient avec la même image | `robustness.test.ts` (6.5a), `DropSweat.Robust.Pause`, `NeverRendered` |
+| Un évaluateur déjà utilisé donne la même image qu'un neuf (surfaces gardées, 6.5h) | `packages/format/test/robustness.test.ts`, `cycles.test.ts` |
 | Aucune goutte visible n'est sautée | `robustness.test.ts` : 1 500 orientations de caméra |
 | Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |

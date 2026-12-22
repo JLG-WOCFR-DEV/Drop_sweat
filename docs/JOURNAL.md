@@ -3524,3 +3524,52 @@ Non traité : pelouses et herbe, flaques, endroits abrités (l'humidité est la 
 séchage, autres heures que midi, vrai projet Raider. La copie de Raider a été rétablie après l'essai d'installation.
 
 Reste ouvert : lancer l'installation dans le vrai projet, à la main de l'utilisateur. Lot suivant : 6.5h.
+
+## 2026-12-22 — Lot 6.5h : évaluation des supports visibles sur le Web
+
+Fait : l'évaluateur TypeScript coûte 2,6 à 3 fois moins, et sa sortie est identique au bit près. Trois changements : un index
+par seconde évite de parcourir les 4 151 pistes de chaque plante ; le segment courant de chaque goutte est rangé dans une
+place à elle ; la surface sous une goutte posée est calculée une fois par segment. L'index et l'échantillonneur au repos sont
+partagés entre les lecteurs d'un même fichier.
+
+Constaté : la fiche proposait d'évaluer une image sur deux. Le profil a montré mieux : 95 % des gouttes affichées de la plante
+et 93 % de celles du personnage sont posées, et tout était recalculé à chaque image. Ni saut d'image, ni WebAssembly.
+
+50 plantes, 35 visibles, 19 900 gouttes, 2 560 × 1 440, passages avant et après alternés, poste calme :
+
+| Mesure | Avant | Après |
+| --- | --- | --- |
+| Évaluation moyenne, WebGPU | 4,6 à 5,0 ms | 1,6 à 1,7 ms |
+| Évaluation moyenne, WebGL2 | 4,6 à 4,7 ms | 1,5 à 1,6 ms |
+| p95, WebGPU | 5,1 à 7,9 ms | 1,9 à 2,0 ms |
+| p95, WebGL2 | 5,0 à 5,2 ms | 1,7 à 1,9 ms |
+| p99, WebGL2 | 5,5 à 6,9 ms | 1,9 à 2,1 ms |
+
+Passages mis à part : par moments le fil entier tourne environ 1,7 fois plus lentement, et le rendu de three.js ralentit en même
+temps. Vu une fois avant (7,8 ms de moyenne) et deux fois après (2,7 ms, p95 de 3,2 et 3,4 ms). Cause non établie.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Ancien et nouveau évaluateur, 9 fichiers | réussi | 21 600 images, 40 millions de gouttes, 0 écart ; sauts, lecture arrière, support animé, tampon trop petit |
+| Fichiers altérés au hasard, jusqu'à 16 copies | réussi | 2 508 fichiers joués, 0 écart ; boucles de plus de 256 s : 539, 0 écart |
+| `load-report.mjs`, WebGL2, 3 paires | seuil du fil de jeu non tenu | +1,9 ms au p95 pour un seuil de 1,0 ms |
+| `load-report.mjs`, WebGPU, 3 paires | indéterminé | +2,6 ms [2,0 ; 3,6], première paire ralentie |
+| Tests, Rattle, `run-web`, `run-cycles`, `run-material` | réussi | 172 tests, 952 354 comparaisons |
+| 10 personnages animés | gain non établi | médianes de 8,6 à 13,3 ms avant, 7,4 à 12,2 ms après ; dans Node, −28 % |
+
+L'objectif de la fiche (2 ms) est tenu. Le budget de 1 ms du §11 ne l'est pas pour 50 plantes : la règle « réussi, non
+indéterminé » n'est donc pas remplie à la lettre. Le changement est gardé, car les plages avant et après ne se touchent pas,
+le p99 baisse, et l'image est la même.
+
+Mémoire : un lecteur de plante prend 92 Kio de plus dans l'évaluateur et 183 Kio de moins pour l'échantillonneur, maintenant
+partagé. Pour un personnage seul, environ 1,5 Mio de plus, pour un fichier de 24 Mo. Premier lecteur d'un fichier : 1 à 5 ms
+de préparation pour la plante, 9 à 17 ms pour le personnage ; les suivants, moins de 1 ms.
+
+Échecs en route : une première table à adresses partagées ne gagnait que 10 à 25 %, car des gouttes s'y chassaient l'une
+l'autre. Le premier index triait avec un comparateur : 46 à 72 ms au chargement du personnage. Le test de robustesse lisait un
+champ privé supprimé ; il contrôle maintenant les positions. Deux gardes du nouveau cache n'avaient aucun test : un test ajouté.
+
+Non mesuré : scène mixte avec la version finale, effet sur un processeur plus modeste. Lecteur C++ d'Unreal inchangé, tests
+Unreal non relancés.
+
+Reste ouvert : la pose des personnages sur le Web (environ 7,5 ms pour 10). Lot suivant : 6.5f.

@@ -17,6 +17,8 @@ export interface SurfaceSampler {
   normal(tri: number, u: number, v: number, out: Float64Array): void;
 }
 
+const samplers = new WeakMap<DsweatFile, ProxySampler>();
+
 /**
  * Échantillonneur au repos sur le proxy du fichier. Normales de sommets = somme des normales de faces pondérées
  * par l'aire, normalisée (comme le solveur), interpolées puis normalisées.
@@ -42,7 +44,12 @@ export class ProxySampler implements SurfaceSampler {
     }
     this.vn = N;
   }
-  static fromFile(f: DsweatFile): ProxySampler { return new ProxySampler(f.positions, f.indices); }
+  /** Un seul échantillonneur par fichier, partagé par ses lecteurs : ses tableaux ne changent jamais. */
+  static fromFile(f: DsweatFile): ProxySampler {
+    let s = samplers.get(f);
+    if (!s) samplers.set(f, s = new ProxySampler(f.positions, f.indices));
+    return s;
+  }
   position(tri: number, u: number, v: number, out: Float64Array): void {
     const P = this.pos, a = this.idx[tri * 3] * 3, b = this.idx[tri * 3 + 1] * 3, c = this.idx[tri * 3 + 2] * 3, w = 1 - u - v;
     out[0] = w * P[a] + u * P[b] + v * P[c]; out[1] = w * P[a + 1] + u * P[b + 1] + v * P[c + 1]; out[2] = w * P[a + 2] + u * P[b + 2] + v * P[c + 2];
@@ -95,6 +102,15 @@ export interface ImpactEvent {
 export const RANK_FADE = 0.05;
 export const CUT_FADE_SECONDS = 0.3;
 const RUNNING = 2;
+/**
+ * Un segment va d'une clé à la suivante. Partie commune, `SEG` flottants simples, donc deux lignes de cache par goutte :
+ * 0 point, 3 direction d'écoulement, 6 normale (valables seulement pour une goutte posée) ; 9 à 16 rang, rayon, étirement et
+ * pendance, chacun suivi de son écart jusqu'à la clé suivante ; 17 tick, 18 tick suivant (infini après la dernière clé),
+ * 19 graine, 20 asymétrie permise, 21 goutte en mouvement, 22 u, 23 v.
+ * Partie des gouttes en mouvement, `MOVE` flottants doubles : 0 point, 3 écart, 6 normale, 9 écart, 12 u1, v1, u2, v2.
+ * Une goutte est posée quand point et normale sont égaux aux deux clés : c'est le cas de 19 gouttes sur 20.
+ */
+const SEG = 24, MOVE = 16;
 
 /** Hachage entier identique à `hash32` du solveur (graine de forme d'une goutte). */
 function splitmix32(a: number): number {
@@ -114,14 +130,72 @@ export function shapeSeed(id: number): number {
 /** Recale sur le tick entier un temps qui en est à 1e-6 près (τ·tickRate n'est pas exact en flottant). */
 function snapTick(t: number): number { const r = Math.floor(t + 0.5); return Math.abs(t - r) < 1e-6 ? r : t; }
 
+interface TrackIndex {
+  /** pistes visibles à un moment de chaque tranche de `width` ticks, par indice croissant : `track[start[b] … start[b + 1]]` */
+  width: number; start: Uint32Array; track: Uint32Array;
+  /** place de chaque (piste, copie) : deux gouttes visibles en même temps n'ont jamais la même */
+  seat: Uint32Array; seats: number;
+}
+/** un seul index par fichier, partagé par tous ses lecteurs */
+const indexes = new WeakMap<DsweatFile, TrackIndex>();
+
+function trackIndex(f: DsweatFile, L: number, rate: number, copies: number): TrackIndex {
+  const known = indexes.get(f);
+  if (known) return known;
+  // une tranche par seconde, 256 au plus
+  const T = f.tracks, width = Math.max(rate, L / 256), buckets = Math.ceil(L / width), start = new Uint32Array(buckets + 1), last = new Int32Array(buckets);
+  const visit = (put: (b: number, j: number) => void): void => {
+    last.fill(-1);
+    for (let j = 0; j < T.count; j++) {
+      // un tick de marge : `tt + c·L` est arrondi
+      for (let from = T.t0[j] - 1, to = T.t1[j]; to >= 0; from -= L, to -= L) {
+        const b1 = Math.min(buckets - 1, Math.floor(to / width));
+        for (let b = Math.max(0, Math.floor(from / width)); b <= b1; b++) if (last[b] !== j) { last[b] = j; put(b, j); }
+      }
+    }
+  };
+  visit((b) => { start[b + 1]++; });
+  for (let b = 0; b < buckets; b++) start[b + 1] += start[b];
+  const track = new Uint32Array(start[buckets]), next = start.slice();
+  visit((b, j) => { track[next[b]++] = j; });
+  // places : les copies passent par ordre d'arrivée, chacune reprend la place d'une copie déjà finie s'il y en a une
+  const slots = T.count * copies, seat = new Uint32Array(slots), free: number[] = [];
+  // tri numérique natif : tick × slots + emplacement (exact jusqu'à 2^53 ; au-delà deux gouttes peuvent partager une place, `segTag` le voit)
+  const arrive = new Float64Array(slots), leave = new Float64Array(slots);
+  let m = 0;
+  for (let j = 0, s = 0; j < T.count; j++) {
+    for (let c = 0; c < copies; c++, s++) {
+      const to = T.t1[j] - c * L;
+      if (to <= 0) continue; // cette copie n'existe jamais
+      arrive[m] = Math.max(0, T.t0[j] - c * L) * slots + s; leave[m++] = Math.min(to, L) * slots + s;
+    }
+  }
+  arrive.subarray(0, m).sort(); leave.subarray(0, m).sort();
+  let seats = 0, done = 0;
+  for (let i = 0; i < m; i++) {
+    const at = Math.floor(arrive[i] / slots);
+    while (Math.floor(leave[done] / slots) <= at) free.push(seat[leave[done++] % slots]);
+    seat[arrive[i] % slots] = free.pop() ?? seats++;
+  }
+  const index = { width, start, track, seat, seats };
+  indexes.set(f, index);
+  return index;
+}
+
 export class TrackEvaluator {
   readonly file: DsweatFile;
   readonly tickRate: number;
   readonly loopTicks: number;
   /** copies simultanées possibles d'une même piste */
   readonly copies: number;
-  private cursor: Int32Array;
   private lastDir: Float32Array;
+  private readonly index: TrackIndex;
+  /** segment courant (entre deux clés) de chaque place : `segTag` dit à quelle (piste, copie) il est, `segKey` sa clé */
+  private readonly segTag: Int32Array;
+  private readonly segKey: Int32Array;
+  private readonly seg: Float32Array;
+  private readonly move: Float64Array;
+  private segSampler: SurfaceSampler | null = null;
   /** compteur de tours de boucle pour stabiliser l'identité des copies au raccord (6.1b) */
   private wrapCount = 0;
   private prevTt = NaN;
@@ -137,7 +211,12 @@ export class TrackEvaluator {
     this.loopTicks = meta.loopTicks;
     const T = file.tracks;
     this.copies = copiesOf(file, this.loopTicks);
-    this.cursor = new Int32Array(T.count * this.copies);
+    this.index = trackIndex(file, this.loopTicks, this.tickRate, this.copies);
+    const size = this.index.seats;
+    this.segTag = new Int32Array(size).fill(-1);
+    this.segKey = new Int32Array(size);
+    this.seg = new Float32Array(size * SEG);
+    this.move = new Float64Array(size * MOVE);
     this.lastDir = new Float32Array(T.count * this.copies * 3).fill(NaN);
   }
 
@@ -146,6 +225,7 @@ export class TrackEvaluator {
     this.prevTt = NaN;
     this.wrapCount = 0;
     this.lastDir.fill(NaN);
+    this.segTag.fill(-1); // les gouttes posées gardent leur direction dans leur segment
   }
 
   /** Borne supérieure des indices `out.source`. */
@@ -184,12 +264,11 @@ export class TrackEvaluator {
     return m < 0 ? m + this.copies : m;
   }
 
-  /** Indice de la clé active (dernière clé de tick ≤ rel) ; curseur amorti, dichotomie après un saut. */
-  private keyAt(j: number, c: number, rel: number): number {
+  /** Indice de la clé active (dernière clé de tick ≤ rel), cherché depuis `hint` ; dichotomie après un saut. */
+  private keyAt(j: number, hint: number, rel: number): number {
     const T = this.file.tracks, K = this.file.keys.tick;
     const k0 = T.keyStart[j], k1 = k0 + T.keyCount[j];
-    const slot = j * this.copies + c;
-    let k = this.cursor[slot];
+    let k = hint;
     if (k < k0 || k >= k1 || K[k] > rel || (k + 8 < k1 && K[k + 8] <= rel)) {
       let lo = k0, hi = k1 - 1;
       while (lo < hi) { const m = (lo + hi + 1) >> 1; if (K[m] <= rel) lo = m; else hi = m - 1; }
@@ -197,59 +276,112 @@ export class TrackEvaluator {
     } else {
       while (k + 1 < k1 && K[k + 1] <= rel) k++;
     }
-    this.cursor[slot] = k;
     return k;
   }
 
+  /** Range à la place `e` les valeurs des clés du segment qui part de `k` (disposition : SEG et MOVE). */
+  private loadKeys(j: number, k: number, e: number): void {
+    const T = this.file.tracks, K = this.file.keys, S = this.seg, V = this.move, o = e * SEG, m = e * MOVE;
+    const k2 = k < T.keyStart[j] + T.keyCount[j] - 1 ? k + 1 : k;
+    let u1 = K.u[k] / 65535, v1 = K.v[k] / 65535, u2 = K.u[k2] / 65535, v2 = K.v[k2] / 65535;
+    if (u1 + v1 > 1) { const s = 1 / (u1 + v1); u1 *= s; v1 *= s; }
+    if (u2 + v2 > 1) { const s = 1 / (u2 + v2); u2 *= s; v2 *= s; }
+    S[o + 9] = K.rank[k]; S[o + 10] = K.rank[k2] - K.rank[k];
+    S[o + 11] = K.radius[k]; S[o + 12] = K.radius[k2] - K.radius[k];
+    S[o + 13] = K.stretch[k]; S[o + 14] = K.stretch[k2] - K.stretch[k];
+    S[o + 15] = K.pend[k]; S[o + 16] = K.pend[k2] - K.pend[k];
+    S[o + 17] = K.tick[k]; S[o + 18] = k2 === k ? Infinity : K.tick[k2];
+    S[o + 19] = shapeSeed(T.id[j]); S[o + 20] = K.state[k] === RUNNING ? 1 : 0;
+    S[o + 21] = K.tri[k] === K.tri[k2] && u1 === u2 && v1 === v2 ? 0 : 1;
+    S[o + 22] = u1; S[o + 23] = v1;
+    V[m + 12] = u1; V[m + 13] = v1; V[m + 14] = u2; V[m + 15] = v2;
+  }
+
+  /** Range à la place `e` la surface sous le segment qui part de `k` : aux deux clés, ou une seule fois si la goutte est posée. */
+  private loadSurface(k: number, slot: number, e: number, sampler: SurfaceSampler): void {
+    const tri = this.file.keys.tri, S = this.seg, V = this.move, o = e * SEG, m = e * MOVE, p1 = this.p1, n1 = this.n1;
+    sampler.position(tri[k], V[m + 12], V[m + 13], p1); sampler.normal(tri[k], V[m + 12], V[m + 13], n1);
+    if (S[o + 21] === 0) {
+      const D = this.lastDir, ds = slot * 3, known = D[ds] === D[ds];
+      const nl = Math.sqrt(n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]) || 1;
+      // + 0 : jamais de zéro négatif, comme dans l'interpolation
+      S[o] = p1[0] + 0; S[o + 1] = p1[1] + 0; S[o + 2] = p1[2] + 0;
+      S[o + 3] = known ? D[ds] : 0; S[o + 4] = known ? D[ds + 1] : -1; S[o + 5] = known ? D[ds + 2] : 0;
+      S[o + 6] = (n1[0] + 0) / nl; S[o + 7] = (n1[1] + 0) / nl; S[o + 8] = (n1[2] + 0) / nl;
+      return;
+    }
+    const p2 = this.p2, n2 = this.n2, k2 = k + 1; // une goutte en mouvement a toujours une clé suivante
+    sampler.position(tri[k2], V[m + 14], V[m + 15], p2); sampler.normal(tri[k2], V[m + 14], V[m + 15], n2);
+    for (let i = 0; i < 3; i++) {
+      V[m + i] = p1[i]; V[m + 3 + i] = p2[i] - p1[i]; V[m + 6 + i] = n1[i]; V[m + 9 + i] = n2[i] - n1[i];
+    }
+  }
+
   private evalTracks(tt: number, intensity: number, sampler: SurfaceSampler, out: InstanceBuffers, n: number): number {
-    const L = this.loopTicks, rate = this.tickRate;
-    const T = this.file.tracks, K = this.file.keys;
-    const p1 = this.p1, p2 = this.p2, n1 = this.n1, n2 = this.n2;
+    const L = this.loopTicks, rate = this.tickRate, copies = this.copies, cap = out.capacity;
+    const { t0: T0, t1: T1, flags: trackFlags, id: trackId } = this.file.tracks, D = this.lastDir;
+    const { posRadius: PR, normalStretch: NS, dirPend: DP, misc: M, id: ids, kind, time, source, anchorTri, anchorUV } = out;
     const cutTicks = CUT_FADE_SECONDS * rate;
-    for (let j = 0; j < T.count && n < out.capacity; j++) {
-      const t0 = T.t0[j], t1 = T.t1[j];
+    // support immobile : la surface d'un segment reste valable d'une image à l'autre ; support animé : elle est relue à chaque image
+    const fixed = sampler instanceof ProxySampler;
+    if (this.segSampler !== sampler) { this.segSampler = sampler; this.segTag.fill(-1); }
+    const K = this.file.keys, S = this.seg, V = this.move, tag = this.segTag, key = this.segKey;
+    const { width, start, track, seat } = this.index, b = Math.floor(tt / width);
+    for (let q = start[b], end = start[b + 1]; q < end && n < cap; q++) {
+      const j = track[q], t0 = T0[j], t1 = T1[j];
       let c = tt >= t0 ? 0 : Math.ceil((t0 - tt) / L);
-      for (let tk = tt + c * L; tk < t1 && n < out.capacity; c++, tk += L) {
-        const rel = tk - t0;
-        const k = this.keyAt(j, c, rel);
-        const last = T.keyStart[j] + T.keyCount[j] - 1;
-        const k2 = k < last ? k + 1 : k;
-        const f = k2 === k ? 0 : (rel - K.tick[k]) / (K.tick[k2] - K.tick[k]);
-        const rank = (K.rank[k] + (K.rank[k2] - K.rank[k]) * f) / 255;
+      for (let tk = tt + c * L; tk < t1 && n < cap; c++, tk += L) {
+        const rel = tk - t0, slot = j * copies + c, e = seat[slot], o = e * SEG;
+        if (tag[e] !== slot || rel < S[o + 17] || rel >= S[o + 18]) {
+          key[e] = this.keyAt(j, key[e], rel); tag[e] = slot;
+          this.loadKeys(j, key[e], e);
+          if (fixed) this.loadSurface(key[e], slot, e, sampler);
+        }
+        const ka = S[o + 17], f = (rel - ka) / (S[o + 18] - ka);
+        const rank = (S[o + 9] + S[o + 10] * f) / 255;
         if (rank >= intensity) continue;
-        let u1 = K.u[k] / 65535, v1 = K.v[k] / 65535, u2 = K.u[k2] / 65535, v2 = K.v[k2] / 65535;
-        if (u1 + v1 > 1) { const s = 1 / (u1 + v1); u1 *= s; v1 *= s; }
-        if (u2 + v2 > 1) { const s = 1 / (u2 + v2); u2 *= s; v2 *= s; }
-        sampler.position(K.tri[k], u1, v1, p1); sampler.normal(K.tri[k], u1, v1, n1);
-        sampler.position(K.tri[k2], u2, v2, p2); sampler.normal(K.tri[k2], u2, v2, n2);
-        const x = p1[0] + (p2[0] - p1[0]) * f, y = p1[1] + (p2[1] - p1[1]) * f, z = p1[2] + (p2[2] - p1[2]) * f;
-        let nx = n1[0] + (n2[0] - n1[0]) * f, ny = n1[1] + (n2[1] - n1[1]) * f, nz = n1[2] + (n2[2] - n1[2]) * f;
-        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
-        let radius = ((K.radius[k] + (K.radius[k2] - K.radius[k]) * f) * 1e-6);
-        const stretch = 1 + (K.stretch[k] + (K.stretch[k2] - K.stretch[k]) * f) / 64;
-        const pend = (K.pend[k] + (K.pend[k2] - K.pend[k]) * f) / 255;
-        const state = K.state[k];
-        // direction : du point de la clé vers celui de la suivante, dans le plan tangent ; sinon la précédente
-        const source = j * this.copies + this.stableCopySlot(c);
-        const ds = j * this.copies * 3 + c * 3;
-        let dx = p2[0] - p1[0], dy = p2[1] - p1[1], dz = p2[2] - p1[2];
-        const dn = dx * nx + dy * ny + dz * nz;
-        dx -= dn * nx; dy -= dn * ny; dz -= dn * nz;
-        const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        const D = this.lastDir;
-        if (dl > 1e-9) { dx /= dl; dy /= dl; dz /= dl; D[ds] = dx; D[ds + 1] = dy; D[ds + 2] = dz; }
-        else if (D[ds] === D[ds]) { dx = D[ds]; dy = D[ds + 1]; dz = D[ds + 2]; }
-        else { dx = 0; dy = -1; dz = 0; }
-        let fade = Math.min(1, (intensity - rank) / RANK_FADE);
-        if ((T.flags[j] & TRACK_CUT) !== 0) radius *= Math.min(1, (t1 - tk) / cutTicks);
-        if ((T.flags[j] & TRACK_FADE_IN) !== 0) radius *= Math.min(1, (tk - t0 + 1) / cutTicks);
-        const asym = state === RUNNING ? Math.min(0.45, 0.24 * (stretch - 1)) : 0;
-        if (fade > 1) fade = 1;
-        const sameTri = K.tri[k] === K.tri[k2];
-        const aTri = sameTri || f < 0.5 ? K.tri[k] : K.tri[k2];
-        const aU = sameTri ? u1 + (u2 - u1) * f : (f < 0.5 ? u1 : u2);
-        const aV = sameTri ? v1 + (v2 - v1) * f : (f < 0.5 ? v1 : v2);
-        this.write(out, n++, x, y, z, radius, nx, ny, nz, stretch, dx, dy, dz, pend, fade, 0, shapeSeed(T.id[j]), asym, T.id[j], 0, tk, source, aTri, aU, aV);
+        if (!fixed) this.loadSurface(key[e], slot, e, sampler);
+        let radius = ((S[o + 11] + S[o + 12] * f) * 1e-6);
+        const stretch = 1 + (S[o + 13] + S[o + 14] * f) / 64;
+        const pend = (S[o + 15] + S[o + 16] * f) / 255;
+        const i = n++, w = i * 4;
+        if (S[o + 21] === 0) {
+          PR[w] = S[o]; PR[w + 1] = S[o + 1]; PR[w + 2] = S[o + 2];
+          DP[w] = S[o + 3]; DP[w + 1] = S[o + 4]; DP[w + 2] = S[o + 5];
+          NS[w] = S[o + 6]; NS[w + 1] = S[o + 7]; NS[w + 2] = S[o + 8];
+          if (anchorTri) anchorTri[i] = K.tri[key[e]];
+          if (anchorUV) { anchorUV[i * 2] = S[o + 22]; anchorUV[i * 2 + 1] = S[o + 23]; }
+        } else {
+          const m = e * MOVE, ex = V[m + 3], ey = V[m + 4], ez = V[m + 5];
+          let nx = V[m + 6] + V[m + 9] * f, ny = V[m + 7] + V[m + 10] * f, nz = V[m + 8] + V[m + 11] * f;
+          const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+          // direction : du point de la clé vers celui de la suivante, dans le plan tangent ; sinon la précédente
+          const ds = slot * 3, dn = ex * nx + ey * ny + ez * nz;
+          let dx = ex - dn * nx, dy = ey - dn * ny, dz = ez - dn * nz;
+          const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (dl > 1e-9) { dx /= dl; dy /= dl; dz /= dl; D[ds] = dx; D[ds + 1] = dy; D[ds + 2] = dz; }
+          else if (D[ds] === D[ds]) { dx = D[ds]; dy = D[ds + 1]; dz = D[ds + 2]; }
+          else { dx = 0; dy = -1; dz = 0; }
+          PR[w] = V[m] + ex * f; PR[w + 1] = V[m + 1] + ey * f; PR[w + 2] = V[m + 2] + ez * f;
+          DP[w] = dx; DP[w + 1] = dy; DP[w + 2] = dz;
+          NS[w] = nx; NS[w + 1] = ny; NS[w + 2] = nz;
+          // point d'appui : interpolé dans un même triangle, sinon celui de la clé la plus proche
+          const k = key[e], tri1 = K.tri[k], tri2 = K.tri[k + 1], sameTri = tri1 === tri2, first = f < 0.5;
+          if (anchorTri) anchorTri[i] = sameTri || first ? tri1 : tri2;
+          if (anchorUV) {
+            const u1 = V[m + 12], v1 = V[m + 13], u2 = V[m + 14], v2 = V[m + 15];
+            anchorUV[i * 2] = sameTri ? u1 + (u2 - u1) * f : (first ? u1 : u2);
+            anchorUV[i * 2 + 1] = sameTri ? v1 + (v2 - v1) * f : (first ? v1 : v2);
+          }
+        }
+        const flags = trackFlags[j];
+        if ((flags & TRACK_CUT) !== 0) radius *= Math.min(1, (t1 - tk) / cutTicks);
+        if ((flags & TRACK_FADE_IN) !== 0) radius *= Math.min(1, (tk - t0 + 1) / cutTicks);
+        PR[w + 3] = radius; NS[w + 3] = stretch; DP[w + 3] = pend;
+        M[w] = Math.min(1, (intensity - rank) / RANK_FADE); M[w + 1] = 0; M[w + 2] = S[o + 19];
+        M[w + 3] = S[o + 20] === 0 ? 0 : Math.min(0.45, 0.24 * (stretch - 1));
+        ids[i] = trackId[j]; kind[i] = 0; time[i] = tk;
+        if (source) source[i] = j * copies + this.stableCopySlot(c);
       }
     }
     return n;

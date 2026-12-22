@@ -66,15 +66,32 @@ describe('propriété : tout fichier accepté se joue sans blocage ni accès hor
         } catch (e) { expect(e).toBeInstanceOf(DsweatError); return; }
         accepted++;
         const ev = new TrackEvaluator(g), s = ProxySampler.fromFile(g), out = createInstanceBuffers(256), hits: ImpactEvent[] = [];
-        const cursor = (ev as unknown as { cursor: Int32Array }).cursor.length;
         for (const tau of [0, 0.37, ev.loopTicks / ev.tickRate - 1e-7, ev.loopTicks / ev.tickRate]) {
           const n = ev.evaluate(tau, 1, s, out, Math.max(0, tau - 0.1), hits);
           expect(n).toBeLessThanOrEqual(256);
           for (let i = 0; i < n; i++) { expect(out.source![i]).toBeGreaterThanOrEqual(0); expect(out.source![i]).toBeLessThan(ev.sourceCount); }
+          // une lecture hors bornes donne NaN (les octets altérés peuvent en contenir eux-mêmes)
+          if (kind !== 'octets') expect(out.posRadius.subarray(0, n * 4).every(Number.isFinite)).toBe(true);
         }
-        // le curseur est un tableau ordinaire si une écriture hors bornes a créé une propriété
-        expect(Object.keys((ev as unknown as { cursor: Int32Array }).cursor).length).toBe(cursor);
       }), { numRuns: 150 });
     expect(accepted).toBeGreaterThan(20);
   });
+});
+
+// lot 6.5h : la surface sous les gouttes posées est gardée d'une image à l'autre
+it('évaluateur déjà utilisé : après un redémarrage ou un changement de support, même image qu\'un évaluateur neuf', () => {
+  const g = fresh(), used = new TrackEvaluator(g), rest = ProxySampler.fromFile(g);
+  const moved = new ProxySampler(g.positions.map((x) => x + 0.5), g.indices);
+  const image = (ev: TrackEvaluator, s: ProxySampler, tau: number): Float32Array[] => {
+    const out = createInstanceBuffers(4096), n = ev.evaluate(tau, 1, s, out);
+    expect(n).toBeGreaterThan(100);
+    return [out.posRadius, out.normalStretch, out.dirPend];
+  };
+  for (let i = 0; i < 60; i++) image(used, rest, 2 + i / 60);
+  used.resetPlayback();
+  expect(image(used, rest, 3)).toEqual(image(new TrackEvaluator(g), rest, 3));
+  used.resetPlayback();
+  image(used, rest, 3);
+  // la direction vient de l'historique : seuls les points et les normales se comparent sans redémarrage
+  expect(image(used, moved, 3).slice(0, 2)).toEqual(image(new TrackEvaluator(g), moved, 3).slice(0, 2));
 });
