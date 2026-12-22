@@ -9,7 +9,10 @@
   html, body { margin: 0; height: 100%; background: #101214; color: #ddd; font: 12px/1.4 system-ui, sans-serif; overflow: hidden; }
   #view { position: fixed; inset: 0; }
   #hud { position: fixed; left: 8px; bottom: 8px; padding: 4px 8px; background: #0008; border-radius: 4px; pointer-events: none; white-space: pre; font-family: ui-monospace, monospace; }
-  body.shot #hud, body.shot .tp-dfwv { display: none !important; }
+  #notice { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(620px, 60vw); padding: 8px 14px; border-radius: 6px; background: #22282e; border: 1px solid #3b4650; color: #e8eaed; font-size: 13px; cursor: pointer; }
+  #notice[data-kind="error"] { background: #40181a; border-color: #a2484c; }
+  #notice[data-kind="busy"] { cursor: progress; }
+  body.shot #hud, body.shot #notice, body.shot .tp-dfwv { display: none !important; }
 </style>
 </head>
 <body>

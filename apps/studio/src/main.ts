@@ -2,14 +2,15 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Pane } from 'tweakpane';
-import { DropField, DropSweatPlayer, FrostHold, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
-import { decodeDsweat, parseMeta } from '@drop-sweat/format';
+import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
 import { PRESETS, PRESET_NAMES, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
 import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
 import { MaskPainter } from './maskPaint.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, PosedProxy, type LiveSim } from './simBridge.ts';
 import { loadGlbScene, sampleSkinPose, type GlbScene } from './glbScene.ts';
+import { kindOfFile, supportMismatch } from './loopFile.ts';
+import { notify, clearNotice, reasonOf } from './notice.ts';
 import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSnapshot, type BakeStatus } from './bakeState.ts';
 
 const Q = new URLSearchParams(location.search);
@@ -145,6 +146,8 @@ let bakeRevision = 0;
 let inFlightBake: BakeSnapshot | null = null;
 let bakedSnapshot: BakeSnapshot | null = null;
 let bakeDone = !Q.has('bake');
+/** panneau Tweakpane, construit après la première scène (null d'ici là, et toujours en mode capture) */
+let pane: any = null;
 let downloadBtn: any = null;
 let cancelBakeBtn: any = null;
 let evalMs = 0;
@@ -157,7 +160,11 @@ let liveFrostSeeds: Float32Array | null = null;
 const liveAnchors = { tri: new Int32Array(12000), uv: new Float32Array(24000) };
 /** scène glb chargée, contenu d'un fichier glissé-déposé (remplace l'url) */
 let glb: GlbScene | null = null;
-let dropped: { name: string; data: ArrayBuffer } | null = null;
+interface DroppedFile { name: string; data: ArrayBuffer }
+let dropped: DroppedFile | null = null;
+/** support affiché : rétabli dans le panneau si un chargement échoue ; numéro du dernier changement demandé */
+let shown: { scene: string; dropped: DroppedFile | null } = { scene: 'sphere', dropped: null };
+let sceneRevision = 0;
 /** support animé (étape 4.2) : matrices du clip, source de pose du live, pose affichée */
 let poseData: SkinPoseData | null = null;
 let poseSrc: SkinPose | null = null;
@@ -214,36 +221,71 @@ function objectGravity(): [number, number, number] {
 
 /** clé du masque mémorisé : scène, ou fichier pour la scène glb */
 const maskKey = () => (state.scene === 'glb' && glb ? `glb:${glb.file}` : state.scene);
-async function rebuildScene() {
-  cancelBake(false);
+/** géométries, matériaux et textures d'un fichier glb retiré de la scène */
+function disposeTree(root: THREE.Object3D) {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.geometry.dispose();
+    for (const mat of Array.isArray(m.material) ? m.material : [m.material]) {
+      for (const v of Object.values(mat)) if ((v as THREE.Texture)?.isTexture) (v as THREE.Texture).dispose();
+      mat.dispose();
+    }
+  });
+}
+/** retire le support affiché et libère tout ce qui lui appartient sur la carte graphique */
+function clearScene() {
   player?.dispose();
   player = null; baked = null; bakedSnapshot = null;
+  bakedWet?.texture.dispose();
+  bakedWet = null;
   if (host) {
     if (field) { host.remove(field); field.dispose(); }
-    if (glb && host === glb.mesh) scene.remove(glb.root); else scene.remove(host);
-    host.geometry.dispose();
-    host = null;
+    wet?.restore();
+    (host.material as THREE.Material).dispose();
+    if (glb) { glb.mesh.material = glb.sourceMaterial; scene.remove(glb.root); disposeTree(glb.root); } else { scene.remove(host); host.geometry.dispose(); }
   }
+  wetTex?.dispose();
+  painter?.dispose();
+  host = null; field = null; wet = null; wetTex = null; liveWet = null; live = null; painter = null;
   glb = null; poseData = null;
+}
+/**
+ * Affiche la scène choisie. Un glb est chargé d'abord : l'ancien support reste à l'écran jusque-là, et pour de bon si le
+ * fichier est illisible. Un changement demandé pendant le chargement l'emporte sur lui.
+ */
+async function rebuildScene() {
+  const revision = ++sceneRevision;
+  let nextGlb: GlbScene | null = null, nextPose: SkinPoseData | null = null;
   if (state.scene === 'glb') {
     const src = dropped ? dropped.data.slice(0) : state.glb;
     const name = dropped ? dropped.name : state.glb.split('/').pop()!;
-    glb = await loadGlbScene(src, name, state.clip || null, Q.has('uv') ? (Number(Q.get('uv')) ? 1 : 0) : null);
-    ts = glb;
-    poseData = sampleSkinPose(glb);
-  } else ts = buildScene(state.scene, { tilt: state.tilt });
+    notify(`Chargement de ${name}…`, 'busy');
+    try {
+      nextGlb = await loadGlbScene(src, name, state.clip || null, Q.has('uv') ? (Number(Q.get('uv')) ? 1 : 0) : null);
+      if (revision !== sceneRevision) { disposeTree(nextGlb.root); return; }
+      nextPose = sampleSkinPose(nextGlb);
+    } catch (e) {
+      if (shot) throw e; // une capture ne montre jamais un autre support que celui demandé
+      if (revision !== sceneRevision) return;
+      state.scene = shown.scene;
+      dropped = shown.dropped;
+      notify(`${name} non chargé : ${reasonOf(e)}. Glisser un .glb dans la fenêtre pour en choisir un autre.`, 'error');
+      pane?.refresh();
+      if (host) return;
+    }
+  }
+  if (nextGlb) clearNotice();
+  cancelBake(false);
+  clearScene();
+  glb = nextGlb; poseData = nextPose;
+  ts = nextGlb ?? buildScene(state.scene, { tilt: state.tilt });
+  shown = { scene: state.scene, dropped };
   // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
   painter = new MaskPainter(ts.geometry, proxyFromGeometry(ts.geometry, ts.uvChannel ?? 0));
   const maskSpec = Q.get('mask');
   if (maskSpec) painter.procedural(maskSpec); else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
   updateMaskInfo();
-  // givre (PLAN §13.4) : seuil de gel par sommet sur la géométrie de rendu, maintien des gouttes gelées
-  {
-    const grid = new ProxyVertexGrid(painter.proxy), seeds = frostSeed(painter.proxy, { up: (() => { const v = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion().setFromEuler(ts.rotation).invert()); return [v.x, v.y, v.z] as [number, number, number]; })() });
-    liveFrostSeeds = seeds;
-    setFrostSeedAttribute(ts.geometry, grid, seeds);
-    frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
-  }
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
   if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
@@ -261,9 +303,16 @@ async function rebuildScene() {
     scene.add(host);
   }
   if (glb && lightMode === 'shadow') host.receiveShadow = true;
+  // givre (PLAN §13.4) : seuil de gel par sommet sur la géométrie de rendu (haut du monde vu du support, nœuds du glb
+  // compris), maintien des gouttes gelées
+  {
+    const grid = new ProxyVertexGrid(painter.proxy), seeds = frostSeed(painter.proxy, { up: objectUp(host) });
+    liveFrostSeeds = seeds;
+    setFrostSeedAttribute(ts.geometry, grid, seeds);
+    frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
+  }
   field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000 });
   host.add(field);
-  wet = null;
   rebuildSim();
   setCam(state.cam);
 }
@@ -279,10 +328,12 @@ function rebuildSim() {
   posed = poseSrc ? new PosedProxy(proxy) : null;
   updateGlbInfo();
   const { source, texture } = wetSourceFromFloat(live.raster.data, live.raster.width, live.raster.height);
+  const previousTex = wetTex;
   wetTex = texture;
   liveWet = source;
   if (!wet) wet = applyWetness(host, source, { porosity: aspect.porosity, dryTime: params.dryTime, metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0 });
   applyWetSource();
+  previousTex?.dispose(); // 16 Mo à 1024² : une par reconstruction (curseur, trait de pinceau) sinon
   wet.setMask(painter!.isFull() ? null : painter!.updateTexture(live.raster));
   syncAspect();
   refreshBakeStatus();
@@ -340,12 +391,37 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', async (e) => {
   e.preventDefault();
   const f = e.dataTransfer?.files?.[0];
-  if (!f || !/\.(glb|gltf)$/i.test(f.name)) return;
-  dropped = { name: f.name, data: await f.arrayBuffer() };
-  state.scene = 'glb';
-  await rebuildScene();
-  pane?.refresh();
+  if (f) await openFile(f.name, await f.arrayBuffer());
 });
+/** fichier déposé : modèle affiché, ou boucle jouée sur le support courant */
+async function openFile(name: string, data: ArrayBuffer) {
+  const kind = kindOfFile(name);
+  if (kind === 'unknown') { notify(`${name} : type non pris en charge. Déposer un modèle .glb ou une boucle .dsweat.`, 'error'); return; }
+  if (kind === 'model') {
+    dropped = { name, data };
+    state.scene = 'glb';
+    await rebuildScene();
+  } else openLoop(name, new Uint8Array(data));
+  pane?.refresh();
+}
+function openLoop(name: string, bytes: Uint8Array) {
+  try {
+    cancelBake(false);
+    const { file: f, meta } = useBaked(bytes, live ? live.sim.tick : 0);
+    bakedSnapshot = null; // fichier d'ailleurs : rien à comparer aux réglages du panneau
+    state.source = 'file';
+    state.bake = `fichier ${name}\nboucle ${meta.loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
+    applyWetSource();
+    refreshBakeStatus();
+    const g = host!.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const off = supportMismatch(meta.mesh, g.boundingBox!.min.toArray(), g.boundingBox!.max.toArray());
+    if (off) notify(`${name} : ${off}. Afficher d'abord le bon modèle.`, 'error');
+    else notify(`${name} : boucle de ${meta.loopDuration} s en lecture.`);
+  } catch (e) {
+    notify(`${name} non chargé : ${reasonOf(e)}.`, 'error');
+  }
+}
 
 await rebuildScene();
 
@@ -355,7 +431,6 @@ stepSim(Math.round(qn('t', 0) / DT));
 const warmMs = performance.now() - t0;
 
 // ---------------------------------------------------------------- interface
-let pane: any = null;
 if (!shot) {
   pane = new Pane({ title: 'Drop_sweat Studio' }) as any;
   const fScene = pane.addFolder({ title: 'Scène' });
@@ -640,7 +715,7 @@ function startBake(opts?: { forceError?: string }) {
       return;
     }
     const r = m.report;
-    const f = useBaked(m.bytes, r.periods * loopTicksOf(spec.params.loopDuration));
+    const { file: f } = useBaked(m.bytes, r.periods * loopTicksOf(spec.params.loopDuration));
     bakedSnapshot = finishedSnap;
     state.bakeStatus = 'prêt';
     const kind = r.kind === 'exact' ? `exacte${r.cycle > 1 ? `, ${r.cycle} périodes` : ''}` : 'approchée';
@@ -684,20 +759,21 @@ function startBake(opts?: { forceError?: string }) {
  * `start` : tick du solveur live correspondant à τ = 0.
  */
 function useBaked(bytes: Uint8Array, start: number) {
+  // tout est lu et contrôlé avant de toucher au lecteur en place : un fichier refusé ne change rien
+  const asset = parseDropSweat(bytes), f = asset.file;
   baked = bytes;
-  const f = decodeDsweat(bytes);
   // lecteur sur le même hôte, le même champ de gouttes et le même matériau : seule la source change. L'ancien est
   // libéré d'abord (son masque d'émission, ses tampons), avant que le nouveau ne pose le sien (lot 6.3f)
   player?.dispose();
-  player = new DropSweatPlayer(parseDropSweat(bytes), host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
+  player = new DropSweatPlayer(asset, host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
   bakeStart = start;
   if (f.wetMap) {
-    const meta = parseMeta(f);
-    bakedWet?.texture.dispose();
-    bakedWet = wetSourceFromImage(f.wetMap.data, f.wetMap.width, f.wetMap.height, meta.loopDuration).source;
+    const previous = bakedWet;
+    bakedWet = wetSourceFromImage(f.wetMap.data, f.wetMap.width, f.wetMap.height, asset.meta.loopDuration).source;
     applyWetSource();
+    previous?.texture.dispose();
   }
-  return f;
+  return asset;
 }
 function downloadBake() {
   if (state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot) return;
@@ -717,9 +793,9 @@ async function exportGlb(): Promise<ArrayBuffer | null> {
   const mesh = glb.mesh, mat = mesh.material, sk = mesh as THREE.SkinnedMesh;
   if (field) mesh.remove(field);
   mesh.material = glb.sourceMaterial;
-  // affichage du masque peint : attribut propre au Studio, pas exporté
-  const dsMask = mesh.geometry.getAttribute('dsMask');
-  if (dsMask) mesh.geometry.deleteAttribute('dsMask');
+  // masque peint et seuils de givre : attributs propres au Studio, pas exportés
+  const own = ['dsMask', 'dsFrost'].flatMap((name) => { const a = mesh.geometry.getAttribute(name); return a ? [{ name, a }] : []; });
+  for (const { name } of own) mesh.geometry.deleteAttribute(name);
   if (sk.isSkinnedMesh) sk.skeleton.pose();
   glb.root.updateMatrixWorld(true);
   try {
@@ -727,7 +803,7 @@ async function exportGlb(): Promise<ArrayBuffer | null> {
     return out as ArrayBuffer;
   } finally {
     mesh.material = mat;
-    if (dsMask) mesh.geometry.setAttribute('dsMask', dsMask);
+    for (const { name, a } of own) mesh.geometry.setAttribute(name, a);
     if (field) mesh.add(field);
     applyDisplayPose();
   }
@@ -832,6 +908,18 @@ async function downloadGlb() {
     return out.slice(0, 16);
   },
   setMaskFraction: (v: number) => { if (!painter) return; painter.fill(v); commitMask(); },
+  openFile: (name: string, bytes: number[]) => openFile(name, new Uint8Array(bytes).buffer),
+  getSupport: () => ({ scene: state.scene, file: glb?.file ?? null, textures: (renderer.info.memory as { textures: number }).textures }),
+  getLightDir: () => field?.material.dropUniforms.lightDir.value.toArray() ?? null,
+  /** direction du soleil dans le repère du support, par sa matrice monde (contrôle de getLightDir) */
+  getExpectedLightDir: () => (host ? sun.position.clone().normalize().applyQuaternion(host.getWorldQuaternion(new THREE.Quaternion()).invert()).toArray() : null),
+  exportedAttributes: async () => {
+    const b = await exportGlb();
+    if (!b) return null;
+    const v = new DataView(b);
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 20, v.getUint32(12, true))));
+    return [...new Set(json.meshes.flatMap((m: any) => m.primitives.flatMap((p: any) => Object.keys(p.attributes))))];
+  },
   loadGlbBytes: async (name: string, bytes: number[]) => {
     dropped = { name, data: new Uint8Array(bytes).buffer };
     state.scene = 'glb';
@@ -843,13 +931,22 @@ if (Q.has('bake')) startBake();
 else if (Q.has('dsweat')) {
   // fichier baké ailleurs (bake en ligne de commande) : joué tel quel, τ = temps simulé (`t=` choisit l'instant)
   const url = Q.get('dsweat')!;
-  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
-  const f = useBaked(bytes, 0);
-  state.bake = `fichier ${url.split('/').pop()}\nboucle ${parseMeta(f).loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
+  const name = url.split('/').pop()!;
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url} → ${r.status}`);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    const { file: f, meta } = useBaked(bytes, 0);
+    state.bake = `fichier ${name}\nboucle ${meta.loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
+  } catch (e) {
+    if (shot) throw e;
+    notify(`${name} non chargé : ${reasonOf(e)}.`, 'error');
+  }
 }
 
 // ---------------------------------------------------------------- boucle
 const timer = new THREE.Timer();
+const hostQuat = new THREE.Quaternion();
 let acc = 0, frames = 0, lastUpload = 0, tickMs = 0;
 renderer.setAnimationLoop(() => {
   timer.update();
@@ -891,9 +988,9 @@ renderer.setAnimationLoop(() => {
     if (state.frostRate) state.frost = Math.min(1, Math.max(0, state.frost + state.frostRate * dt));
     wet.uniforms.frost.value = state.frost;
     if (player) player.frost = state.frost;
-    // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant)
+    // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant), nœuds du glb compris
     const ld = field.material.dropUniforms.lightDir.value;
-    ld.copy(sun.position).normalize().applyQuaternion(host!.quaternion.clone().invert());
+    ld.copy(sun.position).normalize().applyQuaternion(host!.getWorldQuaternion(hostQuat).invert());
     if (state.source !== 'file' || !player) {
       wet.uniforms.time.value = sim.tick * DT;
       wet.uniforms.intensity.value = Math.min(1, state.intensity * 1.5);

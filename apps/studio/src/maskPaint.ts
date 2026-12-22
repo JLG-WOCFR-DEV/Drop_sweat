@@ -131,6 +131,11 @@ export class MaskPainter {
     return this.texture;
   }
 
+  dispose(): void {
+    this.texture?.dispose();
+    this.texture = null;
+  }
+
   // ---------------------------------------------------------------- mémoire du navigateur (confort, facultatif)
   private key(scene: string): string { return `dropsweat.mask.${scene}.${this.proxy.nVerts}`; }
 
