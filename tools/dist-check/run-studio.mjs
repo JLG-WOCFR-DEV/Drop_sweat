@@ -351,6 +351,15 @@ try {
     await seed.fill('55'); await seed.press('Enter');
     bakes.push(await status()); await page.keyboard.press('Control+z'); bakes.push(await status());
     check('bake : prêt, obsolète après un réglage, prêt après annulation', bakes.join() === 'prêt,obsolète,prêt' && kept, bakes.join(', '));
+    // un fichier affiché garde son angle de contact et son séchage ; la simulation suit le panneau
+    await row('affichage').locator('select').selectOption({ label: 'fichier baké' });
+    const drop = () => page.evaluate(() => { const u = window.__studio.getMaterialUniforms(); return `${u.contactAngleDeg}/${u.dryTime}`; });
+    const own = await drop();
+    await page.evaluate(() => window.__studio.applyPreset('leafRain'));
+    const inFile = await drop();
+    await row('affichage').locator('select').selectOption({ label: 'simulation' });
+    const inLive = await drop();
+    check('fichier affiché : son angle de contact et son séchage, pas ceux du panneau', own === inFile && inLive !== own, `${own}, ${inFile}, simulation ${inLive}`);
     await page.evaluate(async () => { window.__studio.state.scene = 'sphere'; await window.__studio.rebuildScene(); });
     check('autre support : historique vidé', await page.locator('#undo').isDisabled() && await page.locator('#redo').isDisabled());
     check('historique : aucune erreur de page', errors.length === 0, errors[0]);

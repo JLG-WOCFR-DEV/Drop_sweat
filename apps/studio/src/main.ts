@@ -251,10 +251,17 @@ function applySupport() {
   pane?.refresh();
 }
 
+/** angle de contact et séchage de ce qui est affiché : ceux du fichier joué, pas ceux du panneau, qui attendent un nouveau bake */
+function shownSolver(): { contactAngle: number; dryTime: number } {
+  const own = state.source === 'file' && player ? player.asset.meta.params as Partial<DropParams> : {};
+  return { contactAngle: own.contactAngle ?? params.contactAngle, dryTime: own.dryTime ?? params.dryTime };
+}
+
 function syncAspect() {
+  const solver = shownSolver();
   if (field) {
     const du = field.material.dropUniforms;
-    du.contactAngle.value = (params.contactAngle * Math.PI) / 180;
+    du.contactAngle.value = (solver.contactAngle * Math.PI) / 180;
     du.refract.value = aspect.refract;
     du.rimDark.value = aspect.rimDark;
     du.caustic.value = aspect.caustic;
@@ -267,7 +274,7 @@ function syncAspect() {
   }
   if (wet) {
     const wu = wet.uniforms;
-    wu.dryTime.value = params.dryTime;
+    wu.dryTime.value = solver.dryTime;
     wu.metersPerUV.value = ts.metersPerUV;
     wu.darken.value = aspect.darken;
     wu.porosity.value = aspect.porosity;
@@ -674,8 +681,7 @@ async function openFromDisk() {
 function paramChanged(k: keyof DropParams, rebuild: boolean) {
   if (!live) return;
   if (rebuild) rebuildSim(); else { live.sim.p = { ...params, gravity: live.sim.p.gravity }; live.sim.applyParams(); live.sim.setGravity(...objectGravity()); refreshBakeStatus(); }
-  if (k === 'dryTime' && wet) wet.uniforms.dryTime.value = params.dryTime;
-  if (k === 'contactAngle' && field) field.material.dropUniforms.contactAngle.value = (params.contactAngle * Math.PI) / 180;
+  if (k === 'dryTime' || k === 'contactAngle') syncAspect();
 }
 /** recule la caméra, dans sa direction actuelle, jusqu'à montrer le support à la même échelle que l'écran du jeu */
 function viewLikeGame() {
@@ -784,6 +790,7 @@ function applyWetSource() {
   if (!wet) return;
   const s = (state.showBaked || (state.source === 'file' && player)) && bakedWet ? bakedWet : liveWet;
   if (s) wet.setSource(s);
+  syncAspect();
 }
 
 function currentBakeSpec(): BakeInputSpec {
@@ -977,6 +984,7 @@ function useBaked(bytes: Uint8Array, start: number) {
   player?.dispose();
   player = new DropSweatPlayer(asset, host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
   bakeStart = start;
+  syncAspect();
   if (f.wetMap) {
     const previous = bakedWet;
     bakedWet = wetSourceFromImage(f.wetMap.data, f.wetMap.width, f.wetMap.height, asset.meta.loopDuration).source;
