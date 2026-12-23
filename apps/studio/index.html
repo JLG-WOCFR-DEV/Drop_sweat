@@ -15,6 +15,9 @@
   #hud-bake[data-state="en cours"] { background: #1f4468; }
   #hud-bake[data-state="échec"] { background: #6b2326; }
   #hud-help { padding-right: 6px; color: #aab2ba; }
+  #hud button { font: inherit; padding: 2px 8px; border: 0; border-radius: 4px; background: #343b42; color: #e8eaed; cursor: pointer; pointer-events: auto; }
+  #hud button:hover:enabled { background: #46505a; }
+  #hud button:disabled { opacity: 0.45; cursor: default; }
   #help { position: fixed; left: 8px; bottom: 48px; display: grid; grid-template-columns: auto auto; gap: 6px 14px; padding: 14px 18px; background: #1b2025f2; border: 1px solid #3b4650; border-radius: 6px; font-size: 13px; cursor: pointer; }
   #help[hidden] { display: none; }
   #help kbd { font: inherit; color: #fff; }
@@ -24,7 +27,7 @@
   /* textes sur plusieurs lignes : toute la largeur du panneau, sans colonne de titre */
   .tp-lblv:has(.tp-mllv) .tp-lblv_l { display: none; }
   .tp-lblv:has(.tp-mllv) .tp-lblv_v { width: 100%; }
-  #notice { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(620px, 60vw); padding: 8px 14px; border-radius: 6px; background: #22282e; border: 1px solid #3b4650; color: #e8eaed; font-size: 13px; cursor: pointer; }
+  #notice { position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%); max-width: min(620px, 60vw); padding: 8px 14px; border-radius: 6px; background: #22282e; border: 1px solid #3b4650; color: #e8eaed; font-size: 13px; cursor: pointer; }
   #notice[data-kind="error"] { background: #40181a; border-color: #a2484c; }
   #notice[data-kind="busy"] { cursor: progress; }
   body.shot #hud, body.shot #help, body.shot #notice, body.shot .tp-dfwv { display: none !important; }
@@ -32,7 +35,7 @@
 </head>
 <body>
 <canvas id="view"></canvas>
-<div id="hud"><span id="hud-text"></span><span id="hud-bake"></span><span id="hud-help">? : raccourcis</span></div>
+<div id="hud"><span id="hud-text"></span><span id="hud-bake"></span><button id="undo" disabled>Annuler</button><button id="redo" disabled>Rétablir</button><span id="hud-help">? : raccourcis</span></div>
 <div id="drop">Déposer un projet, un modèle .glb ou une boucle .dsweat</div>
 <script type="module" src="/src/main.ts"></script>
 </body>

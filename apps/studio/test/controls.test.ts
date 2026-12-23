@@ -59,7 +59,7 @@ describe('taille à l\'écran du jeu', () => {
 });
 
 describe('raccourcis', () => {
-  const k = (key: string, o = {}) => ({ key, ctrlKey: false, altKey: false, metaKey: false, repeat: false, ...o });
+  const k = (key: string, o = {}) => ({ key, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, repeat: false, ...o });
   it('jamais pendant une saisie ni avec une touche du navigateur', () => {
     expect(actionOf(k(' '), 'none')).toBe('play');
     expect(actionOf(k('B'), 'none')).toBe('bake');
@@ -69,7 +69,9 @@ describe('raccourcis', () => {
     expect(actionOf(k('r', { ctrlKey: true }), 'none')).toBeNull();
     expect(actionOf(k('b', { repeat: true }), 'none')).toBeNull();
     expect(actionOf(k('+', { repeat: true }), 'none')).toBe('larger');
-    expect(HELP.length).toBe(10);
+    expect(HELP.length).toBe(12);
+    expect(['z', 'Z', 'y'].map((c) => actionOf(k(c, { ctrlKey: true, shiftKey: c === 'Z', repeat: true }), 'none'))).toEqual(['undo', 'redo', 'redo']);
+    expect(actionOf(k('z', { ctrlKey: true }), 'field')).toBeNull();
     expect(actionOf(k('s', { ctrlKey: true }), 'field')).toBe('save');
     expect(actionOf(k('S', { ctrlKey: true, repeat: true }), 'none')).toBeNull();
     expect(actionOf(k('s', { ctrlKey: true, altKey: true }), 'none')).toBeNull();

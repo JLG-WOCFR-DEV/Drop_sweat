@@ -3771,3 +3771,33 @@ Granularity (simulateur de grains, GPL-3.0) lu pour ses idées, sans copie de co
 d'appliquer, réécriture sans fichier à moitié écrit. Noté pour plus tard : gouttes lointaines en un triangle (`6.5-performance.md`).
 
 Lot suivant : 6.6b.
+
+## 2026-12-23 — Lot 6.6b : annuler et rétablir
+
+Fait : le Studio annule et rétablit les gestes. Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y, et deux boutons dans la barre du bas.
+
+- Un geste donne une entrée : curseur glissé, trait de pinceau, remplissage, inversion, ambiance avec tous ses paramètres.
+- Revenir aux réglages d'un bake le repasse de « obsolète » à « prêt », sans recalcul.
+- Limites : 200 entrées ou 64 Mo. Changer de modèle, de scène ou d'inclinaison vide l'historique.
+- Pendant une frappe dans un champ, Ctrl+Z reste au navigateur.
+
+Écarts avec la fiche : 200 entrées et non 100. Détail dans `6.6-studio.md`.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Tests | réussi | 181, dont 3 nouveaux ; 200 gestes au hasard avec graine, chaque état intermédiaire retrouvé |
+| `run-studio.mjs` | réussi | 38/38 deux fois, dont 4 nouveaux ; six gestes réels à la souris et au clavier, empreinte et réglages identiques |
+| `test-studio-61a.mjs`, types, lint | réussi | |
+| Barre du bas en 1280 × 720 | vue sur capture | boutons lisibles, avis au-dessus |
+
+Échecs en route :
+
+- La graine change deux champs. Un glissé donnait plusieurs entrées. Le contrôle dans le navigateur l'a trouvé, pas les tests. Un
+  geste se reconnaît maintenant à la liste de tous les champs changés.
+- « Ctrl+O rouvre le projet » a échoué deux fois, et deux passages ont dépassé leurs délais, machine chargée. Seul, Ctrl+O répond en
+  0,5 s, quatre fois sur quatre. Les contrôles du 6.6b passent donc après les autres, et le délai de Ctrl+O va de 10 à 30 s.
+
+Non vérifié : le test des 200 gestes utilise des réglages simples, pas le vrai panneau ; dans le navigateur, six gestes seulement.
+Le temps d'une annulation sur un grand maillage n'est pas mesuré.
+
+Lot suivant : 6.6c.

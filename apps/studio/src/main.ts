@@ -14,7 +14,8 @@ import { kindOfFile, supportMismatch } from './loopFile.ts';
 import { buildPanel, type Panel } from './panel.ts';
 import { describeView, distanceForScale, dropDiameters, pxPerMm } from './screenSize.ts';
 import { actionOf, focusOf, HELP } from './shortcuts.ts';
-import { PRESET_LABELS } from './controls.ts';
+import { LOOP_CONTROL, PARAM_GROUPS, PRESET_LABELS } from './controls.ts';
+import { diffMask, History, TrackedSettings } from './history.ts';
 import { notify, clearNotice, reasonOf } from './notice.ts';
 import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSnapshot, type BakeStatus } from './bakeState.ts';
 
@@ -194,6 +195,54 @@ const POROSITY: Record<string, number> = { paint: 0.12, skin: 0.35, stone: 0.9, 
 const MICRO: Record<string, number> = { sweat: 0.12, condensation: 0.6, lightRain: 0, storm: 0, viscous: 0, leafRain: 0, dew: 0.35 };
 aspect.microDensity = qn('micro', MICRO[state.preset] ?? 0);
 
+// ---------------------------------------------------------------- annuler et rétablir (lot 6.6b)
+const edits = new History();
+/** réglages annulables. La gravité est calculée, `frost` peut monter seul (`frostRate`). */
+const settings = new TrackedSettings({ state, params, aspect, sun: sun.position }, [
+  ...['preset', 'seed', 'intensity', 'animate', 'bakeRes', 'support', 'dryness', 'frost', 'frostRate'].map((k) => `state.${k}`),
+  ...Object.keys(params).filter((k) => k !== 'gravity').map((k) => `params.${k}`), ...Object.keys(aspect).map((k) => `aspect.${k}`), 'sun.x', 'sun.z',
+]);
+/** réglages du solveur que le live prend sans repartir de zéro */
+const SOFT = new Set([...PARAM_GROUPS.flatMap((g) => g.controls), LOOP_CONTROL].filter((c) => !c.rebuild).map((c) => `params.${c.key}`));
+
+function recordEdit(field: string, label: string, held: boolean) {
+  const p = settings.changes(field === 'frost' ? null : 'state.frost');
+  if (!p) return;
+  const fields = Object.keys(p.after), put = (values: Record<string, unknown>) => { settings.write(values); applyFields(fields); };
+  // la graine change deux champs : un geste se reconnaît à la liste de tous les champs changés
+  edits.push({ label, bytes: 200 * fields.length, undo: () => put(p.before), redo: () => put(p.after) }, fields.join(), held);
+  updateHud();
+}
+/** effet de réglages remis par l'historique */
+function applyFields(fields: string[]) {
+  const solver = fields.filter((f) => f.startsWith('params.') || f === 'state.preset' || f === 'state.animate');
+  if (solver.some((f) => !SOFT.has(f))) { rebuildSim(); return; }
+  for (const f of solver) paramChanged(f.slice(7) as keyof DropParams, false);
+  syncAspect();
+  refreshBakeStatus();
+}
+/** changement du masque : un trait, un remplissage, une inversion. `before` : valeurs avant le geste */
+function recordMask(label: string, before: Float32Array) {
+  const d = diffMask(before, painter!.values);
+  if (!d) return;
+  const put = (values: Float32Array) => { painter!.put(d.at, values); commitMask(); };
+  edits.push({ label, bytes: d.bytes, undo: () => put(d.before), redo: () => put(d.after) });
+  commitMask();
+}
+function editMask(label: string, edit: () => void) {
+  const before = painter!.values.slice();
+  edit();
+  recordMask(label, before);
+}
+function stepHistory(way: 'undo' | 'redo') {
+  if (strokeBefore) return; // trait en cours
+  const label = edits[way]();
+  if (label === null) { notify(way === 'undo' ? 'Rien à annuler.' : 'Rien à rétablir.'); return; }
+  notify(`${way === 'undo' ? 'Annulé' : 'Rétabli'} : ${label}.`);
+  updateHud();
+  pane?.refresh();
+}
+
 /** réglages d'humidité de la matière choisie ; `scene` : ceux d'avant le lot 6.4b, porosité du support de la scène */
 function applySupport() {
   const preset = (HOST_MATERIALS as Record<string, Partial<typeof aspect>>)[state.support];
@@ -366,6 +415,10 @@ async function rebuildScene(project: StudioProject | null = null, model: Dropped
     controls.target.set(...c.target);
     controls.update();
   } else setCam(state.cam);
+  // l'historique appartient au support affiché
+  edits.clear();
+  settings.sync();
+  updateHud();
   return true;
 }
 
@@ -599,13 +652,13 @@ const warmMs = performance.now() - t0;
 // ---------------------------------------------------------------- interface
 if (!shot) {
   pane = buildPanel({
-    state, params, aspect, sun: sun.position, view: gameView, scenes: SCENES,
+    state, params, aspect, sun: sun.position, view: gameView, scenes: SCENES, onEdit: recordEdit,
     actions: {
       rebuildScene: () => { void rebuildScene(); }, rebuildSim, exportGlb: () => { void downloadGlb(); }, setCam: () => setCam(state.cam), applyPreset, syncAspect, applySupport,
       setSeed: () => { params.seed = state.seed; rebuildSim(); }, paramChanged,
       refog: () => { fogStart = live ? live.sim.tick * DT : 0; }, gameView: viewLikeGame,
       setPaintMode, showMask: () => { maskOverlay.value = state.showMask ? 1 : 0; },
-      fillMask: (v) => { painter!.fill(v); commitMask(); }, invertMask: () => { painter!.invert(); commitMask(); },
+      fillMask: (v) => editMask(v ? 'masque rempli' : 'masque vidé', () => painter!.fill(v)), invertMask: () => editMask('masque inversé', () => painter!.invert()),
       saveProject: () => { void saveProject(); }, openFiles: () => { void openFromDisk(); },
       startBake, cancelBake: () => cancelBake(true), downloadBake, refreshBakeStatus, applyWetSource,
     },
@@ -636,8 +689,13 @@ function installKeyboard() {
   help.append(...HELP.flatMap(([k, what]) => { const a = document.createElement('kbd'), b = document.createElement('span'); a.textContent = k; b.textContent = what; return [a, b]; }));
   help.addEventListener('click', () => { help.hidden = true; });
   document.body.append(help);
+  // texte tapé et pas encore validé : Ctrl+Z lui revient ; validé, ou curseur, ou liste : il revient au Studio
+  let typing = false;
+  addEventListener('input', () => { typing = true; }, true);
+  for (const done of ['change', 'focusin']) addEventListener(done, () => { typing = false; }, true);
+  for (const way of ['undo', 'redo'] as const) document.getElementById(way)!.addEventListener('click', (e) => { stepHistory(way); (e.currentTarget as HTMLElement).blur(); });
   addEventListener('keydown', (e) => {
-    const action = actionOf(e, focusOf(e.target));
+    const action = actionOf(e, (e.ctrlKey || e.metaKey) && !typing ? 'none' : focusOf(e.target));
     if (!action) return;
     e.preventDefault();
     if (action === 'play') state.playing = !state.playing;
@@ -646,6 +704,7 @@ function installKeyboard() {
     else if (action === 'bake') { if (activeWorker) cancelBake(true); else startBake(); }
     else if (action === 'paint') { state.paint = !state.paint; setPaintMode(); }
     else if (action === 'smaller' || action === 'larger') state.brushMm = Math.min(80, Math.max(2, Math.round(state.brushMm * (action === 'larger' ? 1.15 : 1 / 1.15) + (action === 'larger' ? 0.5 : -0.5))));
+    else if (action === 'undo' || action === 'redo') stepHistory(action);
     else if (action === 'save') void saveProject();
     else if (action === 'open') void openFromDisk();
     else if (action === 'panel') pane?.toggle();
@@ -679,7 +738,8 @@ function setPaintMode() {
   if (!state.paint) brush.visible = false;
 }
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hitLocal = new THREE.Vector3();
-let stroking = false, strokeTouched = 0;
+/** masque avant le trait en cours ; null hors d'un trait */
+let strokeBefore: Float32Array | null = null;
 function pick(e: PointerEvent): boolean {
   if (!host) return false;
   ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
@@ -697,22 +757,23 @@ function pick(e: PointerEvent): boolean {
     .addScaledVector(new THREE.Vector3().fromBufferAttribute(P, f.c), b.z);
   return true;
 }
-function dab() { strokeTouched += painter!.dab(hitLocal, state.brushMm * 1e-3, state.brushStrength, state.brushMode === 'erase'); }
+function dab() { painter!.dab(hitLocal, state.brushMm * 1e-3, state.brushStrength, state.brushMode === 'erase'); }
 canvas.addEventListener('pointerdown', (e) => {
   if (!state.paint || e.button !== 0 || !pick(e)) return;
-  stroking = true; strokeTouched = 0;
+  strokeBefore = painter!.values.slice();
   canvas.setPointerCapture(e.pointerId);
   dab();
 });
 canvas.addEventListener('pointermove', (e) => {
   if (!state.paint) return;
-  if (pick(e) && stroking) dab();
+  if (pick(e) && strokeBefore) dab();
 });
 const endStroke = (e: PointerEvent) => {
-  if (!stroking) return;
-  stroking = false;
+  const before = strokeBefore;
+  if (!before) return;
+  strokeBefore = null;
   if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
-  if (strokeTouched) commitMask();
+  recordMask(state.brushMode === 'erase' ? 'trait effacé' : 'trait peint', before);
 };
 canvas.addEventListener('pointerup', endStroke);
 canvas.addEventListener('pointercancel', endStroke);
@@ -757,6 +818,11 @@ function updateBakeButtons() {
 /** en bas à gauche : ce qui est affiché, et l'état du bake sans ouvrir son dossier */
 function updateHud() {
   if (shot || !live) return;
+  for (const [way, label] of Object.entries(edits.next)) {
+    const b = document.getElementById(way) as HTMLButtonElement;
+    b.disabled = label === null;
+    b.title = label ?? '';
+  }
   const file = state.source === 'file' && player;
   hudText.textContent = `${PRESET_LABELS[state.preset] ?? state.preset} · ${file ? `fichier baké ${player!.time.toFixed(1)} s` : `simulation ${(live.sim.tick * DT).toFixed(1)} s`} · ${field?.instanceCount ?? 0} gouttes${state.playing ? '' : ' · pause'}`;
   hudBake.dataset.state = state.bakeStatus;
@@ -1049,7 +1115,7 @@ async function downloadGlb() {
   getCamera: () => ({ position: camera.position.toArray(), target: controls.target.toArray() }),
   gameView,
   getCameraDistance: () => camera.position.distanceTo(controls.target),
-  setMaskFraction: (v: number) => { if (!painter) return; painter.fill(v); commitMask(); },
+  setMaskFraction: (v: number) => { if (!painter) return; editMask('masque', () => painter!.fill(v)); },
   openFile: (name: string, bytes: number[]) => openFile(name, new Uint8Array(bytes).buffer),
   getSupport: () => ({ scene: state.scene, file: glb?.file ?? null, textures: (renderer.info.memory as { textures: number }).textures }),
   getLightDir: () => field?.material.dropUniforms.lightDir.value.toArray() ?? null,

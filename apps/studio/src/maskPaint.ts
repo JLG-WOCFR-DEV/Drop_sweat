@@ -71,6 +71,8 @@ export class MaskPainter {
 
   /** masque d'un projet, valeurs reprises telles quelles */
   set(values: Float32Array): void { this.proxy.mask.set(values); this.syncAttribute(); }
+  /** remet le poids de quelques sommets (annuler, rétablir) */
+  put(at: Uint32Array, values: Float32Array): void { const m = this.proxy.mask; for (let i = 0; i < at.length; i++) m[at[i]] = values[i]; this.syncAttribute(); }
   fill(value: number): void { this.proxy.mask.fill(value); this.syncAttribute(); }
   invert(): void { const m = this.proxy.mask; for (let v = 0; v < m.length; v++) m[v] = 1 - m[v]; this.syncAttribute(); }
 

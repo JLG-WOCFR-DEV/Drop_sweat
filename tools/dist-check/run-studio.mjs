@@ -302,7 +302,7 @@ try {
       await page.keyboard.press('Control+s'); await saved();
       const two = await page.evaluate(async () => { document.getElementById('notice').textContent = ''; window.__studio.state.intensity = 1; return { v: (await window.__read()).ambience.intensity, asked: window.__asked }; });
       await page.keyboard.press('Control+o');
-      const reopened = await page.waitForFunction(() => window.__studio.state.intensity === 0.4, null, { timeout: 10000 }).then(() => true, () => false);
+      const reopened = await page.waitForFunction(() => window.__studio.state.intensity === 0.4, null, { timeout: 30000 }).then(() => true, () => false);
       // autre support : ne jamais réécrire le projet du premier
       await page.evaluate(async () => { const s = window.__studio; s.state.scene = 'can'; await s.rebuildScene(); document.getElementById('notice').textContent = ''; });
       await page.keyboard.press('Control+s'); await saved();
@@ -312,6 +312,50 @@ try {
       await page.close();
     })(),
   ]);
+
+  { // seul, après les autres : beaucoup de gestes chronométrés, un bake
+    // annuler et rétablir (lot 6.6b) : vrais gestes de souris et de clavier, chaque état retrouvé dans les deux sens
+    const { page, errors } = await open('?scene=ledge&preset=sweat&p=' + encodeURIComponent('{"loopDuration":3,"maxDrops":400}'));
+    const look = () => page.evaluate(() => { const s = window.__studio; return JSON.stringify([s.getCurrentFingerprint(), s.params, s.aspect, s.getMaterialUniforms(), s.state.preset, s.state.support, s.state.intensity, s.getSimParams()]); });
+    const row = (label) => page.locator('.tp-lblv', { has: page.locator('.tp-lblv_l', { hasText: new RegExp(`^${label}$`) }) }).first();
+    const names = [], states = [await look()];
+    const gesture = async (name, act) => { await act(); await page.waitForTimeout(450); names.push(name); states.push(await look()); };
+    await gesture('ambiance', () => row('ambiance').locator('select').selectOption({ label: 'orage' }));
+    await gesture('graine', async () => {
+      const b = await row('graine').locator('.tp-sldv_t').boundingBox();
+      await page.mouse.move(b.x + 20, b.y + b.height / 2); await page.mouse.down();
+      await page.mouse.move(b.x + 40, b.y + b.height / 2, { steps: 4 }); await page.waitForTimeout(600);
+      await page.mouse.move(b.x + 60, b.y + b.height / 2, { steps: 4 }); await page.mouse.up();
+    });
+    await gesture('intensité', async () => { const f = row('intensité').locator('input[type="text"]'); await f.fill('0.4'); await f.press('Enter'); });
+    await page.evaluate(() => { window.__mask.setPaint(true); window.__mask.state.brushMode = 'erase'; });
+    await gesture('trait', async () => { await page.mouse.move(560, 360); await page.mouse.down(); await page.mouse.move(700, 380, { steps: 6 }); await page.mouse.up(); });
+    await page.evaluate(() => window.__mask.setPaint(false));
+    await page.locator('.tp-fldv_t', { hasText: /^Masque$/ }).click();
+    await gesture('inverser', () => page.locator('.tp-btnv_t', { hasText: 'Inverser' }).click());
+    await page.locator('.tp-fldv_t', { hasText: 'Aspect (immédiat)' }).click();
+    await gesture('matière', () => row('matière').locator('select').selectOption({ label: 'pierre calcaire' }));
+    const distinct = new Set(states).size === states.length, wrong = [];
+    for (let i = names.length - 1; i >= 0; i--) { await page.keyboard.press('Control+z'); if (await look() !== states[i]) wrong.push(`annuler ${names[i]}`); }
+    const empty = await page.locator('#undo').isDisabled();
+    for (let i = 1; i <= names.length; i++) { if (i % 2) await page.keyboard.press('Control+Shift+Z'); else await page.locator('#redo').click(); if (await look() !== states[i]) wrong.push(`rétablir ${names[i - 1]}`); }
+    check('annuler et rétablir : un geste, une entrée ; chaque état retrouvé', distinct && !wrong.length && empty && await page.locator('#redo').isDisabled(), `${names.join(', ')}${wrong.length ? ` ; ${wrong.join(', ')}` : ''}${distinct ? '' : ' ; états confondus'}${empty ? '' : ' ; entrées en trop'}`);
+
+    // le bake redevient « prêt » quand on revient aux réglages du fichier ; une frappe non validée reste au champ
+    await page.evaluate(() => window.__studio.startBake());
+    await page.waitForFunction(() => window.__studio.getBakeStatus() !== 'en cours', null, { timeout: 60000 });
+    const status = () => page.evaluate(() => window.__studio.getBakeStatus());
+    const seed = row('graine').locator('input[type="text"]'), bakes = [await status()];
+    await seed.fill('55'); await page.keyboard.press('Control+z');
+    const kept = await look() === states.at(-1);
+    await seed.fill('55'); await seed.press('Enter');
+    bakes.push(await status()); await page.keyboard.press('Control+z'); bakes.push(await status());
+    check('bake : prêt, obsolète après un réglage, prêt après annulation', bakes.join() === 'prêt,obsolète,prêt' && kept, bakes.join(', '));
+    await page.evaluate(async () => { window.__studio.state.scene = 'sphere'; await window.__studio.rebuildScene(); });
+    check('autre support : historique vidé', await page.locator('#undo').isDisabled() && await page.locator('#redo').isDisabled());
+    check('historique : aucune erreur de page', errors.length === 0, errors[0]);
+    await page.close();
+  }
 } finally {
   await browser?.close();
   if (srv.pid) { try { execSync(`taskkill /PID ${srv.pid} /T /F`, { stdio: 'ignore' }); } catch { srv.kill(); } }

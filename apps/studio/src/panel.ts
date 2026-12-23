@@ -13,6 +13,8 @@ export interface PanelContext {
   sun: { x: number; y: number; z: number };
   view: GameView & { report: string };
   scenes: readonly string[];
+  /** valeur changée par l'utilisateur, une fois l'action faite. `held` : curseur encore tenu */
+  onEdit(field: string, label: string, held: boolean): void;
   actions: {
     rebuildScene(): void; rebuildSim(): void; exportGlb(): void; setCam(): void; applyPreset(name: string): void; setSeed(): void;
     paramChanged(key: keyof DropParams, rebuild: boolean): void; syncAspect(): void; applySupport(): void; refog(): void; gameView(): void;
@@ -41,6 +43,8 @@ export function buildPanel(ctx: PanelContext): Panel {
   const shownOnly = <T extends object>(target: T): T => new Proxy(target, { set: (o, k, v) => refreshing || Reflect.set(o, k, v) });
   const state = shownOnly(ctx.state), params = shownOnly(ctx.params), aspect = shownOnly(ctx.aspect), sun = shownOnly(ctx.sun), view = shownOnly(ctx.view);
   const a = Object.fromEntries(Object.entries(ctx.actions).map(([k, f]) => [k, (...args: unknown[]) => { if (!refreshing) (f as (...x: unknown[]) => void)(...args); }])) as unknown as PanelContext['actions'];
+
+  pane.on('change', (e: { target: { key?: string; label?: string }; last?: boolean }) => { if (!refreshing) ctx.onEdit(e.target.key ?? '', e.target.label ?? '', e.last === false); });
 
   const fScene = pane.addFolder({ title: 'Support' });
   fScene.addButton({ title: 'Ouvrir… (Ctrl+O)' }).on('click', () => a.openFiles());
