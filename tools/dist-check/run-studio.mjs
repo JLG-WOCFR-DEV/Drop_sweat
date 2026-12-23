@@ -185,6 +185,15 @@ try {
       const kept = await look();
       await matiere.selectOption({ label: 'celle du support' });
       check('matière du support : appliquée, gardée après reconstruction, rendue', stone === '0.85 0.55 4 0.15' && kept === stone && (await look()) === before, `${before} → ${stone} → ${await look()}`);
+      // valeurs posées par le programme, hors du pas des curseurs : le panneau les montre sans les arrondir ni rien relancer
+      const byCode = await page.evaluate(async () => {
+        const s = window.__studio, seen = () => [s.state.support, s.aspect.porosity, s.params.growthRate, s.state.preset, s.getCameraDistance().toFixed(4)].join(' ');
+        s.state.support = 'plaster'; s.state.preset = 'dew'; s.state.scene = 'can'; s.aspect.porosity = 1 / 3; s.params.growthRate = 1 / 3e9;
+        const before = seen();
+        await new Promise((r) => setTimeout(r, 800));
+        return [before, seen(), s.getSupport().scene];
+      });
+      check('panneau rafraîchi : aucune valeur réécrite, aucune action relancée', byCode[0] === byCode[1], byCode.join(' → '));
       check('panneau : aucune erreur de page', errors.length === 0, errors[0]);
       await page.close();
     })(),

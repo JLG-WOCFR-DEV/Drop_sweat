@@ -31,11 +31,18 @@ export interface Panel {
   toggle(): void;
 }
 
-export function buildPanel({ state, params, aspect, sun, view, scenes, actions: a }: PanelContext): Panel {
+export function buildPanel(ctx: PanelContext): Panel {
   const pane = new Pane({ title: 'Drop_sweat Studio' }) as any;
+  // `pane.refresh()` de Tweakpane n'est pas une simple lecture : une valeur changée par le programme y est arrondie au pas
+  // du curseur, réécrite, puis annoncée comme un geste (la scène était reconstruite, le préréglage remis). Pendant un
+  // rafraîchissement, le panneau n'écrit donc rien et ne lance rien.
+  let refreshing = false;
+  const shownOnly = <T extends object>(target: T): T => new Proxy(target, { set: (o, k, v) => refreshing || Reflect.set(o, k, v) });
+  const state = shownOnly(ctx.state), params = shownOnly(ctx.params), aspect = shownOnly(ctx.aspect), sun = shownOnly(ctx.sun), view = shownOnly(ctx.view);
+  const a = Object.fromEntries(Object.entries(ctx.actions).map(([k, f]) => [k, (...args: unknown[]) => { if (!refreshing) (f as (...x: unknown[]) => void)(...args); }])) as unknown as PanelContext['actions'];
 
   const fScene = pane.addFolder({ title: 'Support' });
-  fScene.addBinding(state, 'scene', { options: optionsOf([...scenes, 'glb'], SCENE_LABELS), label: 'support' }).on('change', () => a.rebuildScene());
+  fScene.addBinding(state, 'scene', { options: optionsOf([...ctx.scenes, 'glb'], SCENE_LABELS), label: 'support' }).on('change', () => a.rebuildScene());
   const tilt = fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison (°)' }).on('change', () => a.rebuildScene());
   const forGlb = [
     fScene.addBinding(state, 'animate', { label: 'animation' }).on('change', () => a.rebuildSim()),
@@ -130,7 +137,8 @@ export function buildPanel({ state, params, aspect, sun, view, scenes, actions: 
     for (const b of forGlb) b.hidden = state.scene !== 'glb';
     for (const b of forBaked) b.hidden = !hasFile;
     report.hidden = state.bake === 'aucun bake';
-    pane.refresh();
+    refreshing = true;
+    try { pane.refresh(); } finally { refreshing = false; }
   };
   return {
     refresh,
