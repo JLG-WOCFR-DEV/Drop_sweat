@@ -1010,12 +1010,15 @@ async function exportGlb(): Promise<ArrayBuffer | null> {
   // masque peint et seuils de givre : attributs propres au Studio, pas exportés
   const own = ['dsMask', 'dsFrost'].flatMap((name) => { const a = mesh.geometry.getAttribute(name); return a ? [{ name, a }] : []; });
   for (const { name } of own) mesh.geometry.deleteAttribute(name);
+  // pose affichée, remise à la fin : en pause, le mixeur ne réécrit pas une valeur qu'il croit déjà posée
+  const bones = sk.isSkinnedMesh ? sk.skeleton.bones.map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone(), s: b.scale.clone() })) : [];
   if (sk.isSkinnedMesh) sk.skeleton.pose();
   glb.root.updateMatrixWorld(true);
   try {
     const out = await new GLTFExporter().parseAsync(glb.root, { binary: true, animations: glb.clip ? [glb.clip] : [] });
     return out as ArrayBuffer;
   } finally {
+    for (const { b, p, q, s } of bones) { b.position.copy(p); b.quaternion.copy(q); b.scale.copy(s); }
     mesh.material = mat;
     for (const { name, a } of own) mesh.geometry.setAttribute(name, a);
     if (field) mesh.add(field);
