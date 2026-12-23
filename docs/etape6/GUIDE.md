@@ -26,7 +26,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -96,7 +96,8 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Variables PowerShell | Insensibles à la casse : un `$trace` local écrase le commutateur `-Trace` (d'où `-Insights` pour `-Load`) |
 | `WasRecentlyRendered` en pas fixe | La date de rendu arrive une à deux images plus tard : tolérance de 0,1 s, pas 0,02 |
 | `renderer.info` de Three hors de `setAnimationLoop` | Remis à zéro seulement par la boucle d'animation : compteurs cumulés d'une image à l'autre. `info.autoReset = false` puis `info.reset()` avant chaque rendu |
-| Temps GPU WebGPU de Three 0.187 avec des gouttes | La réfraction (`viewportSharedTexture`) coupe la passe pour copier l'image ; la reprise réécrit les mêmes requêtes et seul le dernier morceau est compté. Le banc (`load.ts`) fait écrire à la reprise la seule fin. WebGL2 n'est pas touché |
+| Temps GPU WebGPU de Three 0.187 avec des gouttes | La réfraction (`viewportTexture`) coupe la passe pour copier l'image ; la reprise réécrit les mêmes requêtes et seul le dernier morceau est compté. Le banc (`load.ts`) fait écrire à la reprise la seule fin. WebGL2 n'est pas touché |
+| `viewportSharedTexture` dans plusieurs matériaux | Une copie de l'écran par matériau et par rendu, malgré son nom : la texture est partagée, pas la copie. Un seul nœud `viewportTexture` et `.sample(uv)` dans chaque matériau |
 | Champ de gouttes vide | Il déclenchait quand même la copie de l'image entière : `DropField.commit` règle maintenant `visible` |
 | Vite 8 | `build.rollupOptions` est déprécié : `build.rolldownOptions` |
 | Consommateur isolé après un changement du paquet | Même version, donc même nom d'archive : `pnpm install --force`, sinon l'ancienne archive reste installée |
@@ -145,8 +146,9 @@ Cocher ici, détailler dans le journal.
 | 6.4g Pierre assombrie selon la météo | fait (22 décembre) dans la copie de Raider : teinte 0,70 conseillée, à reporter dans le vrai projet |
 | 6.4h Sol mouillé de Raider | fait (22 décembre) dans la copie : `materiau_sol.py`, installation à lancer dans le vrai projet |
 | 6.5h Web, évaluation des supports visibles | fait : 5,1 → 1,9 ms au p95 pour 35 plantes visibles, sortie identique au bit près |
-| **6.5f GPU, gouttes** | **à faire, lot suivant** : commencer par expliquer WebGPU 5,5 ms contre WebGL2 2,8 ms |
-| 6.5d Unreal, pose ; 6.5e Web, humidité | à faire, dans cet ordre, après 6.5f |
+| 6.5f GPU, gouttes | fait (23 décembre) : une copie du fond par rendu au lieu d'une par support, 7,4 → 1,0 ms pour 50 plantes en WebGPU |
+| **6.5d Unreal, pose** | **à faire, lot suivant** |
+| 6.5e Web, humidité | à faire, après 6.5d : 1,09 ms à 50 plantes pour un seuil de 0,4 |
 | 6.6a Projet enregistré | à faire : passe avant les effets optionnels (réglages perdus à chaque fermeture) |
 | 6.4c à 6.4f Effets optionnels | selon décision après 6.4b |
 | 6.6b, 6.6c | à faire |
@@ -239,6 +241,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Le contrat et le code acceptent et refusent les mêmes entrées | `formal/link-contracts.ts` |
 | Un support invisible ne coûte rien, n'émet rien, et revient avec la même image | `robustness.test.ts` (6.5a), `DropSweat.Robust.Pause`, `NeverRendered` |
 | Un évaluateur déjà utilisé donne la même image qu'un neuf (surfaces gardées, 6.5h) | `packages/format/test/robustness.test.ts`, `cycles.test.ts` |
+| Une seule copie du fond par rendu, quel que soit le nombre de supports | `robustness.test.ts` (6.5f) |
 | Aucune goutte visible n'est sautée | `robustness.test.ts` : 1 500 orientations de caméra |
 | Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |

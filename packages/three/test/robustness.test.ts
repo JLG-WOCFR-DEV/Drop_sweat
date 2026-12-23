@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { type Box3, BufferGeometry, BufferAttribute, Frustum, Group, Matrix4, Vector3, Mesh, MeshStandardMaterial, MeshPhysicalMaterial, PerspectiveCamera, SphereGeometry, Texture, DoubleSide, type MeshPhysicalNodeMaterial } from 'three/webgpu';
-import { DropSweatLive, DropSweatPlayer, applyWetness, bindProxyToHost, fakeWetTexture, parseDropSweat } from '../src/index.ts';
+import { DropField, DropSweatLive, DropSweatPlayer, applyWetness, bindProxyToHost, fakeWetTexture, parseDropSweat } from '../src/index.ts';
 
 const bytes = new Uint8Array(readFileSync(new URL('../../../tools/golden/sphere-sweat.dsweat', import.meta.url)));
 const asset = parseDropSweat(bytes);
@@ -250,5 +250,19 @@ describe('support hors champ (lot 6.5a)', () => {
   it('sans caméra, ou hors champ dès la première image : rien d\'affiché par erreur', () => {
     const a = make().p; a.update(1 / 60); expect(a.stats.offscreen).toBe(false); expect(a.stats.instances).toBeGreaterThan(0);
     const b = make().p; b.update(1 / 60, away()); expect(b.stats.offscreen).toBe(true); expect(b.field.visible).toBe(false);
+  });
+});
+
+describe('fond lu par les gouttes (6.5f)', () => {
+  it('plusieurs champs : une seule copie de l\'image par rendu', () => {
+    // Three.js copie l'image une fois par rendu et par référence rendue par `updateReference` (NodeFrame.updateBeforeNode)
+    const frame = { renderer: { getRenderTarget: () => null, getCanvasTarget: () => canvasTarget } }, canvasTarget = {};
+    const readers = new Set<unknown>(), references = new Set<unknown>();
+    for (const field of [new DropField({ maxInstances: 1 }), new DropField({ maxInstances: 1 })]) {
+      const backdrop = (field.material as unknown as { backdropNode: { traverse(f: (n: { isOutputTextureNode?: boolean; updateReference(f: unknown): unknown }) => void): void } }).backdropNode;
+      backdrop.traverse((n) => { if (n.isOutputTextureNode) { readers.add(n); references.add(n.updateReference(frame)); } });
+    }
+    expect(readers.size).toBeGreaterThanOrEqual(2);
+    expect(references.size).toBe(1);
   });
 });

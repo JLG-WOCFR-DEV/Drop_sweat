@@ -31,7 +31,7 @@ await renderer.init();
 renderer.info.autoReset = false;
 const backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2';
 
-// Three 0.187, WebGPU : les gouttes lisent l'image déjà rendue (viewportSharedTexture). Pour la copier, le moteur
+// Three 0.187, WebGPU : les gouttes lisent l'image déjà rendue (viewportTexture). Pour la copier, le moteur
 // termine la passe puis la rouvre avec le même descripteur, donc les mêmes requêtes de temps : la reprise réécrit le
 // début et la fin, et seul le dernier morceau (les gouttes) était compté. Ici, la reprise n'écrit que la fin : la durée
 // va du début de la première passe à la fin de la dernière, copie comprise. WebGL2 encadre déjà tout le rendu par une

@@ -1,4 +1,4 @@
-import { MeshPhysicalNodeMaterial, Color, Vector3 } from 'three/webgpu';
+import { MeshPhysicalNodeMaterial, Color, FramebufferTexture, Vector3 } from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
 import { WATER_CAPILLARY_LENGTH } from './dropShape.ts';
 // Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
@@ -6,9 +6,17 @@ import { WATER_CAPILLARY_LENGTH } from './dropShape.ts';
 const TSL: any = TSLTyped;
 const {
   Fn, attribute, uniform, float, vec2, vec3, sin, cos, select, min, max, normalize, cross, dot, abs, mix,
-  normalLocal, normalView, screenUV, viewportSharedTexture, PI, clamp, pow, positionLocal, saturate,
+  normalLocal, normalView, screenUV, viewportTexture, PI, clamp, pow, positionLocal, saturate,
   varyingProperty, modelViewMatrix, modelWorldMatrixInverse, cameraProjectionMatrix, vec4, smoothstep,
 } = TSL;
+
+/**
+ * Image du fond lue par les gouttes. Un seul nœud pour tous les champs : Three.js copie alors l'image une fois par rendu
+ * et par cible. Avec un nœud par matériau (`viewportSharedTexture` compris), il la copiait une fois par champ.
+ * Une goutte ne voit donc pas celles d'un autre support à travers elle, comme dans Unreal (`SceneColor`).
+ */
+let background: any = null;
+const backgroundAt = (uv: any) => (background ??= viewportTexture(screenUV, null, new FramebufferTexture(1, 1))).sample(uv);
 
 export type DropMaterialVariant = 'transmission' | 'backdrop';
 
@@ -215,7 +223,7 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const nv = normalView;
     const P00 = cameraProjectionMatrix.element(0).x, P11 = cameraProjectionMatrix.element(1).y;
     const offset = vec2(nv.x.mul(P00), nv.y.mul(P11).negate()).mul(vScale).mul(0.5).mul(uRefract);
-    const bg = viewportSharedTexture(screenUV.sub(offset)).rgb;
+    const bg = backgroundAt(screenUV.sub(offset)).rgb;
     // 6.4a — Référence commune (portée à l'identique en HLSL dans DropSweatContentBuilder.cpp / DropSweatMaterialCode.h) :
     //   sideEff   = uRimSide × uDirect
     //   bordS     = uRimDark × mix(1, mix(0.35, 1, 0.5 + 0.5 × côté), sideEff)

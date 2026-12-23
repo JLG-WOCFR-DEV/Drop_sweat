@@ -17,7 +17,7 @@ export interface DropFieldOptions extends DropMaterialOptions {
  * puis appeler `commit(n)`.
  *
  * `commit` règle aussi `visible` : un champ vide n'est pas dessiné. Les gouttes lisent l'image déjà rendue
- * (`viewportSharedTexture`), et sans cela le moteur copierait l'image entière à chaque rendu, même sans goutte.
+ * (une copie par rendu, commune à tous les champs), et sans cela le moteur la copierait même sans aucune goutte.
  * Pour masquer les gouttes, retirer le champ du maillage ou baisser `intensity` du lecteur.
  */
 export class DropField extends Mesh {

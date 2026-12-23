@@ -3573,3 +3573,56 @@ Non mesuré : scène mixte avec la version finale, effet sur un processeur plus 
 Unreal non relancés.
 
 Reste ouvert : la pose des personnages sur le Web (environ 7,5 ms pour 10). Lot suivant : 6.5f.
+
+## 2026-12-23 — Lot 6.5f : coût GPU des gouttes sur le Web
+
+Fait : les gouttes de tous les supports lisent le même nœud de fond (`viewportTexture` partagé, `dropMaterial.ts`). L'image
+est copiée une fois par rendu, au lieu d'une fois par support.
+
+Constaté : `viewportSharedTexture` partage la texture, pas la copie. Three.js la refait pour chaque nœud, donc pour chaque
+matériau de gouttes : 50 copies de l'écran par image pour 50 plantes, y compris les 15 hors champ. En WebGPU, chaque copie
+termine la passe et la rouvre, avec l'anticrénelage résolu puis rechargé : 0,1 à 0,2 ms à 2 560 × 1 440. C'est toute la
+différence entre WebGPU et WebGL2 qui ouvrait ce lot.
+
+GPU des gouttes (`full` − `nodrops`), `load-report.mjs`, WebGPU :
+
+| Scène | Avant | Après |
+| --- | --- | --- |
+| 50 plantes, 19 765 gouttes | +7,4 ms [7,3 ; 7,6] | +1,0 ms [0,8 ; 1,3] |
+| 10 plantes | non mesuré | +0,33 ms [0,24 ; 0,40] |
+| `mixed` | +0,62 ms [0,60 ; 0,63] | +0,42 ms [0,37 ; 0,47] |
+
+GPU total à 50 plantes, p99 : 12,2 ms avant, 3,6 et 3,7 ms après. `mixed` : 2,4 puis 1,9 ms. Mémoire inchangée (280,8 et 85,1 Mo).
+
+Sonde temporaire, 50 plantes, variantes alternées dans la même session, GPU total médian :
+
+| Variante | WebGPU | WebGL2 |
+| --- | --- | --- |
+| 50 copies | 7,3 à 14,1 ms | 5,1 à 7,3 ms |
+| une copie | 2,0 à 2,5 ms | 2,7 à 3,5 ms |
+| aucune copie | 1,9 à 2,2 ms | 2,7 à 3,3 ms |
+| aucune copie, gouttes de rayon nul | 1,9 à 2,3 ms | 2,5 à 3,3 ms |
+| sans gouttes | 1,4 ms | 2,0 à 2,5 ms |
+
+Le reste vient donc des sommets et des appels de dessin, pas de la surface couverte ni de la lecture du fond. Maillage non
+allégé : 50 plantes dépassent encore 0,5 ms, mais 10 plantes et `mixed` passent dessous.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Image avant et après, 3 instants, 2 moteurs | changée, acceptée | 30 à 383 pixels sur 3,7 millions s'écartent de plus de 16 sur 255 |
+| Nouveau paquet contre ancien paquet limité à une copie | réussi | écart maximal de 1 sur 255 |
+| Test « une seule copie par rendu » | réussi | échoue sur l'ancien code (2 références au lieu de 1) |
+| Tests, types, lint, Rattle | réussi | 173 tests, 952 354 comparaisons |
+| `run-web`, `run-cycles`, `run-material` | réussi | deux moteurs |
+| `load-report.mjs`, fil de jeu, 50 plantes et `mixed` | échoué, avant comme après | seuils de 1,0 et 1,5 ms ; ce lot n'y touche pas |
+
+L'image change : une goutte ne montre plus à travers elle les gouttes d'un autre support, seulement le décor. Unreal fait déjà
+ainsi (`SceneColor`). Accord demandé et reçu avant le commit, captures à l'appui. Même effet pour un objet transparent de
+l'hôte dessiné entre deux champs de gouttes (`renderOrder` 2 ou plus) : non testé.
+
+Non mesuré : personnages animés seuls, 10 plantes avec l'ancien paquet, autre carte graphique. Unreal n'est pas concerné, ses
+tests n'ont pas été relancés. Pendant ces passages, l'évaluation sur le fil principal a varié de 1,7 à 2,9 ms à code égal : le
+ralentissement noté en 6.5h, cause toujours inconnue.
+
+Reste ouvert : les supports hors champ dessinent encore leurs gouttes (environ 0,15 ms sur 50 plantes). L'humidité coûte 1,09 ms
+à 50 plantes, au-dessus du seuil de 6.5e. Lot suivant : 6.5d.
