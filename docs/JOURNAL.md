@@ -3674,3 +3674,55 @@ copie de Raider non mise à jour. Une pose changée dans `TG_PostUpdateWork` san
 image ; l'ordre n'était déjà pas garanti avant. TypeScript inchangé, ses tests n'ont pas été relancés.
 
 Reste ouvert : pose des personnages sur le Web (environ 7,5 ms pour 10). Lot suivant : 6.5e.
+
+## 2026-12-23 — Lot 6.5e : humidité du Web, un seul calcul par pixel
+
+Seuil du lot : 0,4 ms d'humidité en plein écran. Mesuré avant : 1,1 ms à 50 plantes en WebGPU.
+
+Cause trouvée en lisant le WGSL produit, pas prévue par la fiche. Dans three r187, une valeur construite à l'intérieur d'un
+`select()` ou d'un `If` n'est visible que dans ce bloc. Chaque usage extérieur la recalcule. Deux `select()` se cumulaient :
+
+- la vue de diagnostic choisissait entre du noir et la couleur finale : toute l'humidité était calculée dans ce bloc, puis une
+  seconde fois pour la rugosité et la normale ;
+- `wetOverride` choisissait entre une constante et la carte : les quatre texels étaient relus après le bloc.
+
+Total : 16 lectures de la carte par pixel au lieu de 4, et la buée et le givre calculés deux fois, même éteints.
+
+Fait :
+
+1. Le diagnostic multiplie la couleur par 0 ou 1. Les quatre texels sont des variables.
+2. Humidité, buée et givre sont calculés sous condition (`If` sur des uniformes). Aucune variante de shader ajoutée.
+3. `run-material.mjs` compte les lectures de la carte dans le shader compilé : 4 attendues.
+
+GPU de l'humidité (`nodrops` − `bare`), 2 560 × 1 440, ancien et nouveau code en alternance dans le même navigateur, 80 à 100
+images par passage, médiane et étendue de 3 ou 4 passages :
+
+| Scène | Avant | Après |
+| --- | --- | --- |
+| 50 plantes, WebGPU | 1,1 ms (1,1 à 1,4) | 0,12 ms (0,11 à 0,31) |
+| 10 plantes, WebGPU | 0,7 ms (0,3 à 1,0) | 0,10 ms (0,03 à 0,18) |
+| `mixed`, WebGPU | 0,8 ms (0,7 à 0,9) | 0,10 ms (0,04 à 0,11) |
+| 10 personnages, WebGPU | 1,5 ms (0,6 à 1,5) | 0,2 ms (0,1 à 0,4) |
+| 50 plantes, WebGL2 | 3,9 ms (1,4 à 5,7) | 0,5 ms (0,2 à 0,7) |
+
+Une autre séance dessinait avec trois Chrome pendant les mesures. Les valeurs « avant » de 10 plantes et de `mixed` sont donc
+plus hautes que celles notées dans la fiche (0,26 et 0,28 ms). Le rapport avant / après, lui, est mesuré en alternance.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Image, ancien contre nouveau, 36 réglages (humidité, buée, givre, séchage, niveau lointain, diagnostic) | réussi | écart max 0,25/255 en WebGPU et 0,31/255 en WebGL2, sur quelques pixels de silhouette |
+| Même comparaison en rendu logiciel | réussi | écart max 0,06/255 |
+| `run-material.mjs` | réussi | 20/20, formule 144 valeurs, 4 lectures |
+| Le nouveau contrôle échoue avec l'ancien shader | réussi | 16 lectures dans les deux moteurs |
+| Types, lint, tests | réussi | 173 tests |
+| `run-web.mjs`, `run-cycles.mjs` | réussi | deux moteurs, aucune erreur |
+
+Unreal n'est pas modifié : le HLSL de l'humidité coûte 0,19 à 0,27 ms, sous le seuil, et l'image ne change pas.
+
+Échec en route : la première comparaison d'images donnait des écarts partout. `fakeWetTexture` tire ses traînées au hasard ;
+avec un tirage fixé, les images sont identiques.
+
+Non mesuré : la part de chaque changement, le coût avec buée et givre allumés, le temps de compilation du shader, un GPU plus
+modeste.
+
+Lot suivant : 6.6a.

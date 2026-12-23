@@ -37,7 +37,7 @@ try {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}/material.html${mode === 'webgl2' ? '?webgl=1' : ''}`);
     await page.waitForFunction(() => window.__ready === true, null, { timeout: 60e3 });
-    const r = await page.evaluate(async () => ({ backend: window.__material.backend, cases: await window.__material.run(), clocks: await window.__material.clocks() }));
+    const r = await page.evaluate(async () => ({ backend: window.__material.backend, cases: await window.__material.run(), clocks: await window.__material.clocks(), reads: await window.__material.mapReads() }));
     if (r.backend !== mode) throw new Error(`${mode} demandé, ${r.backend} obtenu`);
     const lines = Object.entries(r.cases).map(([name, c]) => {
       // écarts en 1/255 (linéaire) ; `wetMax` prouve que l'humidité agit bien quand elle n'est pas nulle
@@ -49,6 +49,9 @@ try {
     const ck = r.clocks, clocksOk = ck.checks > 100 && ck.max < 2e-3;
     if (!clocksOk) failed++;
     lines.push(`  ${clocksOk ? 'ok    ' : 'ÉCHEC '} film et eau absorbée = référence : ${ck.checks} valeurs, écart max ${ck.max.toExponential(1)}${clocksOk ? '' : ` (${ck.worst})`}`);
+    // lot 6.5e : le calcul de l'humidité n'est présent qu'une fois dans le shader
+    if (r.reads !== 4) failed++;
+    lines.push(`  ${r.reads === 4 ? 'ok    ' : 'ÉCHEC '} lectures de la carte par pixel : ${r.reads} (4 attendues)`);
     if (errors.length) failed++;
     console.log(`${mode}\n${lines.join('\n')}${errors.length ? `\n  erreurs : ${errors.slice(0, 3).join(' | ')}` : ''}`);
   }));

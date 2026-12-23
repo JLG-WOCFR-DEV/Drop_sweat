@@ -4,7 +4,7 @@ import * as TSLTyped from 'three/tsl';
 // on les désactive ici, les shaders sont vérifiés par les captures.
 const TSL: any = TSLTyped;
 const {
-  Fn, uniform, float, vec2, vec3, vec4, pow, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
+  Fn, If, uniform, float, vec2, vec3, vec4, pow, ivec2, texture, uv, floor, fract, mix, clamp, max, min, saturate,
   materialColor, materialRoughness, materialClearcoat, materialClearcoatRoughness, materialEmissive, materialNormal, positionView, faceDirection, hash, smoothstep, length, step,
   attribute, positionLocal, positionWorld, cameraPosition, normalize, mx_noise_float,
 } = TSL;
@@ -236,30 +236,41 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     return vec3(max(w1, w2), since, max(a1, a2));
   });
 
+  // Sorties anticipées (lot 6.5e) : humidité, buée et givre ne sont calculés que s'ils servent. Les conditions ne
+  // dépendent que d'uniformes, donc tous les pixels prennent la même branche et les dérivées restent valides.
+  const wetOn = u.intensity.mul(float(1).sub(u.dryness)).greaterThan(0);
+  const fogOn = u.microDensity.mul(u.condensation).mul(u.intensity).mul(float(1).sub(u.dryness)).greaterThan(0);
+  const frostOn = u.frost.greaterThan(0);
+
   const wetSample = Fn(() => {
-    const p = uvNode.mul(u.size).sub(0.5);
-    const i0 = floor(p), f = fract(p);
-    const maxI = u.size.sub(1);
-    const x0 = clamp(i0.x, 0, maxI.x).toInt(), y0 = clamp(i0.y, 0, maxI.y).toInt();
-    const x1 = clamp(i0.x.add(1), 0, maxI.x).toInt(), y1 = clamp(i0.y.add(1), 0, maxI.y).toInt();
-    const a = texelWet(x0, y0), b = texelWet(x1, y0), c = texelWet(x0, y1), d = texelWet(x1, y1);
-    const w = mix(mix(a.x, b.x, f.x), mix(c.x, d.x, f.x), f.y);
-    const wa = mix(mix(a.z, b.z, f.x), mix(c.z, d.z, f.x), f.y);
-    // relief : poids quintiques (dérivée continue d'un texel à l'autre). Avec les poids linéaires, la pente de la
-    // hauteur est constante par texel et le reflet du relief apparaît en blocs.
-    const g = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10));
-    const wh = mix(mix(a.x, b.x, g.x), mix(c.x, d.x, g.x), g.y);
-    // ancienneté : bornée à quelques temps de repousse puis interpolée (bords de traînée lisses pour la buée) ;
-    // au-delà de la borne, la buée est de toute façon établie
-    const cap = u.regrowTime.mul(4);
-    const since = mix(mix(min(a.y, cap), min(b.y, cap), g.x), mix(min(c.y, cap), min(d.y, cap), g.x), g.y);
-    const k = u.intensity.mul(float(1).sub(u.dryness));
-    const ov = u.wetOverride.greaterThanEqual(0);
-    const mean = (x: any) => x.lessThanEqual(1).select(x.mul(0.5), float(1).sub(float(0.5).div(x)));
-    const dl = u.dryTime.div(max(u.loop, 1e-3));
-    const far = u.loop.greaterThan(0).select(min(u.wetOverride.mul(mean(dl.mul(absorb)).div(mean(dl))), 1), u.wetOverride);
-    const kAbs = u.intensity.mul(saturate(float(1).sub(u.dryness).mul(absorb)));
-    return vec4(ov.select(u.wetOverride, w).mul(k), since, ov.select(float(0), wh).mul(k), max(ov.select(far, wa), u.absorbMin).mul(kAbs));
+    const out = vec4(0).toVar();
+    If(wetOn, () => {
+      const p = uvNode.mul(u.size).sub(0.5);
+      const i0 = floor(p), f = fract(p);
+      const maxI = u.size.sub(1);
+      const x0 = clamp(i0.x, 0, maxI.x).toInt(), y0 = clamp(i0.y, 0, maxI.y).toInt();
+      const x1 = clamp(i0.x.add(1), 0, maxI.x).toInt(), y1 = clamp(i0.y.add(1), 0, maxI.y).toInt();
+      // variables, pas expressions : `select` plus bas construit ses choix dans un bloc et recalculerait les quatre lectures
+      const a = texelWet(x0, y0).toVar(), b = texelWet(x1, y0).toVar(), c = texelWet(x0, y1).toVar(), d = texelWet(x1, y1).toVar();
+      const w = mix(mix(a.x, b.x, f.x), mix(c.x, d.x, f.x), f.y);
+      const wa = mix(mix(a.z, b.z, f.x), mix(c.z, d.z, f.x), f.y);
+      // relief : poids quintiques (dérivée continue d'un texel à l'autre). Avec les poids linéaires, la pente de la
+      // hauteur est constante par texel et le reflet du relief apparaît en blocs.
+      const g = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10));
+      const wh = mix(mix(a.x, b.x, g.x), mix(c.x, d.x, g.x), g.y);
+      // ancienneté : bornée à quelques temps de repousse puis interpolée (bords de traînée lisses pour la buée) ;
+      // au-delà de la borne, la buée est de toute façon établie
+      const cap = u.regrowTime.mul(4);
+      const since = mix(mix(min(a.y, cap), min(b.y, cap), g.x), mix(min(c.y, cap), min(d.y, cap), g.x), g.y);
+      const k = u.intensity.mul(float(1).sub(u.dryness));
+      const ov = u.wetOverride.greaterThanEqual(0);
+      const mean = (x: any) => x.lessThanEqual(1).select(x.mul(0.5), float(1).sub(float(0.5).div(x)));
+      const dl = u.dryTime.div(max(u.loop, 1e-3));
+      const far = u.loop.greaterThan(0).select(min(u.wetOverride.mul(mean(dl.mul(absorb)).div(mean(dl))), 1), u.wetOverride);
+      const kAbs = u.intensity.mul(saturate(float(1).sub(u.dryness).mul(absorb)));
+      out.assign(vec4(ov.select(u.wetOverride, w).mul(k), since, ov.select(float(0), wh).mul(k), max(ov.select(far, wa), u.absorbMin).mul(kAbs)));
+    });
+    return out;
   });
 
   const ws = wetSample().toVar('dsWet');
@@ -290,40 +301,45 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     { cell: 0.25e-3, dens: 0.8, r: 0.38, t0: 0.0, t1: 0.4, salt: 5.1 },
   ];
   const micro = Fn(() => {
-    const age = min(u.fogAge, ws.y);
-    const T = u.regrowTime.max(1e-3);
-    const pres = u.condensation.mul(u.intensity).mul(float(1).sub(u.dryness)).mul(maskTex.r).toVar();
-    const height = float(0).toVar(), cover = float(0).toVar(), rim = float(0).toVar(), unresolved = float(0).toVar();
-    const free = float(1).toVar(); // part non chassée par une gouttelette plus grosse
-    for (const o of OCT) {
-      const q = uvNode.mul(u.metersPerUV.div(u.fogScale.mul(o.cell)));
-      const cell = floor(q);
-      const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)).add(o.salt));
-      const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(o.salt + 7.0));
-      const h2 = hash(cell.x.mul(13.7).add(cell.y.mul(171.3)).add(o.salt + 3.3));
-      const h3 = hash(cell.x.mul(53.9).add(cell.y.mul(29.1)).add(o.salt + 11.0));
-      const present = step(h3, u.microDensity.mul(o.dens)).mul(pres).mul(free);
-      const g = pow(saturate(age.sub(T.mul(o.t0)).div(T.mul(o.t1 - o.t0))), 0.5);
-      const rC = mix(float(o.r * 0.45), float(o.r), h2).mul(g); // rayon en cellules
-      const center = vec2(h0, h1).mul(1 - 2 * o.r).add(o.r);
-      const d = length(fract(q).sub(center)).div(rC.max(1e-4));
-      // cellules par pixel : sous ~2 pixels par cellule, la gouttelette n'est plus résolue
-      const fw = max(length(vec2(q.x.dFdx(), q.y.dFdx())), length(vec2(q.x.dFdy(), q.y.dFdy())));
-      const vis = float(1).sub(smoothstep(0.12, 0.3, fw)).mul(u.microMask);
-      const inside = step(d, 1).mul(step(1e-4, rC)).mul(present);
-      const dome = saturate(float(1).sub(d.mul(d))).mul(present).mul(vis);
-      // calotte d'angle de contact ~70° : hauteur ≈ 0,7 r
-      height.assign(max(height, dome.mul(rC).mul(u.fogScale.mul(o.cell)).mul(0.7)));
-      cover.assign(max(cover, inside.mul(vis)));
-      rim.assign(max(rim, inside.mul(vis).mul(smoothstep(0.5, 1.0, d))));
-      unresolved.assign(unresolved.add(present.mul(float(1).sub(vis)).mul(rC.mul(rC).mul(3.14))));
-      // zone sèche autour de la gouttelette : les octaves plus petites n'y naissent pas
-      free.assign(free.mul(float(1).sub(present.mul(step(d, 1.3)).mul(step(1e-4, rC)))));
-    }
-    // voile : gouttelettes sous le pixel ; se forme en ~0,15 T après le passage d'une goutte
-    // (buée dense seulement : la sueur, clairsemée, n'a pas de voile)
-    const veil = pres.mul(smoothstep(0.2, 0.5, u.microDensity)).mul(saturate(age.div(T.mul(0.15)))).mul(float(0.55).add(unresolved.mul(0.6)).min(1)).mul(float(1).sub(cover)).mul(u.fogVeil);
-    return vec4(height, cover, rim, veil);
+    const wetAge = ws.y.toVar(); // lu avant la condition : construit dedans, `ws` serait recalculé après
+    const out = vec4(0).toVar();
+    If(fogOn, () => {
+      const age = min(u.fogAge, wetAge);
+      const T = u.regrowTime.max(1e-3);
+      const pres = u.condensation.mul(u.intensity).mul(float(1).sub(u.dryness)).mul(maskTex.r).toVar();
+      const height = float(0).toVar(), cover = float(0).toVar(), rim = float(0).toVar(), unresolved = float(0).toVar();
+      const free = float(1).toVar(); // part non chassée par une gouttelette plus grosse
+      for (const o of OCT) {
+        const q = uvNode.mul(u.metersPerUV.div(u.fogScale.mul(o.cell)));
+        const cell = floor(q);
+        const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)).add(o.salt));
+        const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(o.salt + 7.0));
+        const h2 = hash(cell.x.mul(13.7).add(cell.y.mul(171.3)).add(o.salt + 3.3));
+        const h3 = hash(cell.x.mul(53.9).add(cell.y.mul(29.1)).add(o.salt + 11.0));
+        const present = step(h3, u.microDensity.mul(o.dens)).mul(pres).mul(free);
+        const g = pow(saturate(age.sub(T.mul(o.t0)).div(T.mul(o.t1 - o.t0))), 0.5);
+        const rC = mix(float(o.r * 0.45), float(o.r), h2).mul(g); // rayon en cellules
+        const center = vec2(h0, h1).mul(1 - 2 * o.r).add(o.r);
+        const d = length(fract(q).sub(center)).div(rC.max(1e-4));
+        // cellules par pixel : sous ~2 pixels par cellule, la gouttelette n'est plus résolue
+        const fw = max(length(vec2(q.x.dFdx(), q.y.dFdx())), length(vec2(q.x.dFdy(), q.y.dFdy())));
+        const vis = float(1).sub(smoothstep(0.12, 0.3, fw)).mul(u.microMask);
+        const inside = step(d, 1).mul(step(1e-4, rC)).mul(present);
+        const dome = saturate(float(1).sub(d.mul(d))).mul(present).mul(vis);
+        // calotte d'angle de contact ~70° : hauteur ≈ 0,7 r
+        height.assign(max(height, dome.mul(rC).mul(u.fogScale.mul(o.cell)).mul(0.7)));
+        cover.assign(max(cover, inside.mul(vis)));
+        rim.assign(max(rim, inside.mul(vis).mul(smoothstep(0.5, 1.0, d))));
+        unresolved.assign(unresolved.add(present.mul(float(1).sub(vis)).mul(rC.mul(rC).mul(3.14))));
+        // zone sèche autour de la gouttelette : les octaves plus petites n'y naissent pas
+        free.assign(free.mul(float(1).sub(present.mul(step(d, 1.3)).mul(step(1e-4, rC)))));
+      }
+      // voile : gouttelettes sous le pixel ; se forme en ~0,15 T après le passage d'une goutte
+      // (buée dense seulement : la sueur, clairsemée, n'a pas de voile)
+      const veil = pres.mul(smoothstep(0.2, 0.5, u.microDensity)).mul(saturate(age.div(T.mul(0.15)))).mul(float(0.55).add(unresolved.mul(0.6)).min(1)).mul(float(1).sub(cover)).mul(u.fogVeil);
+      out.assign(vec4(height, cover, rim, veil));
+    });
+    return out;
   });
   const mc = micro().toVar('dsMicro');
   const veil = mc.w;
@@ -338,21 +354,26 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   // (lisse et clair) ; scintillement de facettes selon la direction de vue.
   const seedNode = mesh.geometry.getAttribute('dsFrost') ? attribute('dsFrost', 'float') : float(0.5);
   const fr = Fn(() => {
-    const p = positionLocal;
-    const r1 = float(1).sub(mx_noise_float(p.mul(520)).abs());
-    const r2 = float(1).sub(mx_noise_float(p.mul(1500).add(7.1)).abs());
-    const plume = pow(r1, 3).mul(0.6).add(pow(r2, 4).mul(0.4));
-    const low = mx_noise_float(p.mul(160).add(3.3));
-    const q = u.frost.sub(seedNode).add(low.mul(0.03)).add(plume.sub(0.5).mul(0.05));
-    const cov = smoothstep(0, 0.04, q);
-    const thick = saturate(u.frost.sub(seedNode).div(0.35));
-    // couverture partielle en plumes : les crêtes du bruit d'abord, puis un voile texturé quand le givre épaissit ;
-    // épais, il reste ajouré (20 à 80 % selon les plumes et des plaques centimétriques, le support transparaît) ;
-    // franges plus blanches près des arêtes (seuil bas)
-    const patch = smoothstep(-0.4, 0.5, low);
-    const full = smoothstep(0.15, 0.75, plume).mul(0.55).add(patch.mul(0.3)).add(smoothstep(0.35, 0.1, seedNode).mul(0.25));
-    const density = cov.mul(mix(smoothstep(0.35, 0.8, plume.add(thick.mul(0.45))).mul(thick.mul(0.6).add(0.4)), saturate(full), smoothstep(0.6, 1, thick)));
-    return vec4(density.mul(float(1).sub(wet.mul(0.6))), cov, plume, cov.mul(wet));
+    const film = wet.toVar(); // lu avant la condition, comme dans `micro`
+    const out = vec4(0).toVar();
+    If(frostOn, () => {
+      const p = positionLocal;
+      const r1 = float(1).sub(mx_noise_float(p.mul(520)).abs());
+      const r2 = float(1).sub(mx_noise_float(p.mul(1500).add(7.1)).abs());
+      const plume = pow(r1, 3).mul(0.6).add(pow(r2, 4).mul(0.4));
+      const low = mx_noise_float(p.mul(160).add(3.3));
+      const q = u.frost.sub(seedNode).add(low.mul(0.03)).add(plume.sub(0.5).mul(0.05));
+      const cov = smoothstep(0, 0.04, q);
+      const thick = saturate(u.frost.sub(seedNode).div(0.35));
+      // couverture partielle en plumes : les crêtes du bruit d'abord, puis un voile texturé quand le givre épaissit ;
+      // épais, il reste ajouré (20 à 80 % selon les plumes et des plaques centimétriques, le support transparaît) ;
+      // franges plus blanches près des arêtes (seuil bas)
+      const patch = smoothstep(-0.4, 0.5, low);
+      const full = smoothstep(0.15, 0.75, plume).mul(0.55).add(patch.mul(0.3)).add(smoothstep(0.35, 0.1, seedNode).mul(0.25));
+      const density = cov.mul(mix(smoothstep(0.35, 0.8, plume.add(thick.mul(0.45))).mul(thick.mul(0.6).add(0.4)), saturate(full), smoothstep(0.6, 1, thick)));
+      out.assign(vec4(density.mul(float(1).sub(film.mul(0.6))), cov, plume, cov.mul(film)));
+    });
+    return out;
   });
   const fz = fr().toVar('dsFrostV');
   const frostAmt = fz.x, frozen = fz.y, glaze = fz.w;
@@ -380,7 +401,9 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   });
   mat.normalNode = perturbed();
   const dbg = u.debugView.greaterThan(0.5);
-  mat.colorNode = vec4(dbg.select(vec3(0), mat.colorNode as any), baseRGBA.a);
+  // un facteur, pas un choix entre deux couleurs : `select` construit la couleur dans un bloc, et tout ce qu'elle calcule
+  // (humidité, buée, givre) serait calculé une seconde fois pour la rugosité et la normale
+  mat.colorNode = vec4((mat.colorNode as any).mul(dbg.select(float(0), float(1))), baseRGBA.a);
   mat.emissiveNode = dbg.select(u.debugView.greaterThan(1.5).select(vec3(wet, absorbed, 0), vec3(wet, mc.w, frostAmt)), ((mat.emissiveNode as any) ?? materialEmissive).add(frostGlow));
   mat.needsUpdate = true;
 

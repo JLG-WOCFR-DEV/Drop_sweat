@@ -132,4 +132,19 @@ async function clocks() {
   }
   return { max, checks, worst };
 }
-Object.assign(window, { __material: { backend, run, clocks }, __ready: true });
+/**
+ * Lot 6.5e : lectures de la carte d'humidité dans le shader compilé, quatre attendues (interpolation bilinéaire). Dans
+ * three, une valeur construite à l'intérieur d'un `select` ou d'un `If` est recalculée pour chaque usage extérieur : le
+ * calcul entier avait été recopié quatre fois sans que l'image change.
+ */
+async function mapReads(): Promise<number> {
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshStandardMaterial());
+  scene.add(mesh);
+  const wet = applyWetness(mesh, fakeWetTexture(64));
+  const debug = renderer.debug as unknown as { getShaderAsync(s: THREE.Scene, c: THREE.Camera, o: THREE.Object3D): Promise<{ fragmentShader: string }> };
+  const { fragmentShader } = await debug.getShaderAsync(scene, camera, mesh);
+  wet.restore();
+  scene.remove(mesh);
+  return (fragmentShader.match(/\b(?:textureLoad|texelFetch)\s*\(/g) ?? []).length;
+}
+Object.assign(window, { __material: { backend, run, clocks, mapReads }, __ready: true });
