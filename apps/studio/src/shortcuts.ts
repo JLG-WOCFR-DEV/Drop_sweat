@@ -1,13 +1,15 @@
-// Raccourcis clavier du Studio. Sans effet pendant une saisie ni avec Ctrl, Alt ou Cmd (gestes du navigateur).
-export type Action = 'play' | 'step' | 'restart' | 'bake' | 'paint' | 'smaller' | 'larger' | 'panel' | 'help';
+// Raccourcis clavier du Studio. Sans effet pendant une saisie ni avec Ctrl, Alt ou Cmd (gestes du navigateur), sauf
+// Ctrl+S et Ctrl+O, valables partout : ceux du navigateur n'ont pas de sens ici.
+export type Action = 'play' | 'step' | 'restart' | 'bake' | 'paint' | 'smaller' | 'larger' | 'panel' | 'help' | 'save' | 'open';
 
 /** touche → action ; caractères, et non positions : les mêmes sur AZERTY et QWERTY */
 const KEYS: Record<string, Action> = {
   ' ': 'play', ArrowRight: 'step', r: 'restart', b: 'bake', p: 'paint', '-': 'smaller', '+': 'larger', '=': 'larger', h: 'panel', '?': 'help',
 };
+const CTRL_KEYS: Record<string, Action> = { s: 'save', o: 'open' };
 export const HELP: [string, string][] = [
   ['Espace', 'lecture ou pause'], ['→', 'avancer d\'un pas (1/120 s)'], ['R', 'recommencer'], ['B', 'baker la boucle'],
-  ['P', 'pinceau du masque'], ['+ et −', 'taille du pinceau'], ['H', 'cacher ou montrer le panneau'], ['?', 'cette aide'],
+  ['P', 'pinceau du masque'], ['+ et −', 'taille du pinceau'], ['Ctrl+S', 'enregistrer le projet'], ['Ctrl+O', 'ouvrir un projet, un modèle ou une boucle'], ['H', 'cacher ou montrer le panneau'], ['?', 'cette aide'],
 ];
 
 export interface KeyLike { key: string; ctrlKey: boolean; altKey: boolean; metaKey: boolean; repeat: boolean }
@@ -16,6 +18,7 @@ export interface KeyLike { key: string; ctrlKey: boolean; altKey: boolean; metaK
 export type Focus = 'field' | 'button' | 'none';
 
 export function actionOf(e: KeyLike, focus: Focus): Action | null {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) return e.repeat ? null : CTRL_KEYS[e.key.toLowerCase()] ?? null;
   if (focus === 'field' || (focus === 'button' && e.key === ' ') || e.ctrlKey || e.altKey || e.metaKey) return null;
   const a = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key] ?? null;
   // touche tenue : utile pour avancer et pour la taille du pinceau seulement

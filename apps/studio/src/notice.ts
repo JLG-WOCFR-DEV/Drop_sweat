@@ -1,6 +1,6 @@
 // Messages du Studio : un seul à la fois, en bas au centre. Une erreur reste jusqu'au clic ou au message suivant, une
-// information s'efface seule. `aria-live` : lu par un lecteur d'écran sans prendre le focus.
-export type NoticeKind = 'info' | 'busy' | 'error';
+// information s'efface seule, une demande (`ask`) reste comme une erreur. `aria-live` : lu par un lecteur d'écran sans prendre le focus.
+export type NoticeKind = 'info' | 'ask' | 'busy' | 'error';
 
 let box: HTMLElement | null = null;
 let timer = 0;

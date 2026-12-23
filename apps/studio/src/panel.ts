@@ -17,6 +17,7 @@ export interface PanelContext {
     rebuildScene(): void; rebuildSim(): void; exportGlb(): void; setCam(): void; applyPreset(name: string): void; setSeed(): void;
     paramChanged(key: keyof DropParams, rebuild: boolean): void; syncAspect(): void; applySupport(): void; refog(): void; gameView(): void;
     setPaintMode(): void; showMask(): void; fillMask(v: number): void; invertMask(): void;
+    saveProject(): void; openFiles(): void;
     startBake(): void; cancelBake(): void; downloadBake(): void; refreshBakeStatus(): void; applyWetSource(): void;
   };
 }
@@ -42,6 +43,8 @@ export function buildPanel(ctx: PanelContext): Panel {
   const a = Object.fromEntries(Object.entries(ctx.actions).map(([k, f]) => [k, (...args: unknown[]) => { if (!refreshing) (f as (...x: unknown[]) => void)(...args); }])) as unknown as PanelContext['actions'];
 
   const fScene = pane.addFolder({ title: 'Support' });
+  fScene.addButton({ title: 'Ouvrir… (Ctrl+O)' }).on('click', () => a.openFiles());
+  fScene.addButton({ title: 'Enregistrer le projet (Ctrl+S)' }).on('click', () => a.saveProject());
   fScene.addBinding(state, 'scene', { options: optionsOf([...ctx.scenes, 'glb'], SCENE_LABELS), label: 'support' }).on('change', () => a.rebuildScene());
   const tilt = fScene.addBinding(state, 'tilt', { min: 0, max: 90, step: 1, label: 'inclinaison (°)' }).on('change', () => a.rebuildScene());
   const forGlb = [

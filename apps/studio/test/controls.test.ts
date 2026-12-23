@@ -69,6 +69,9 @@ describe('raccourcis', () => {
     expect(actionOf(k('r', { ctrlKey: true }), 'none')).toBeNull();
     expect(actionOf(k('b', { repeat: true }), 'none')).toBeNull();
     expect(actionOf(k('+', { repeat: true }), 'none')).toBe('larger');
-    expect(HELP.length).toBe(8);
+    expect(HELP.length).toBe(10);
+    expect(actionOf(k('s', { ctrlKey: true }), 'field')).toBe('save');
+    expect(actionOf(k('S', { ctrlKey: true, repeat: true }), 'none')).toBeNull();
+    expect(actionOf(k('s', { ctrlKey: true, altKey: true }), 'none')).toBeNull();
   });
 });

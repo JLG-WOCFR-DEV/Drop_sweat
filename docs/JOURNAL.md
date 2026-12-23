@@ -3726,3 +3726,48 @@ Non mesuré : la part de chaque changement, le coût avec buée et givre allumé
 modeste.
 
 Lot suivant : 6.6a.
+
+## 2026-12-23 — Lot 6.6a : projet du Studio enregistré et relu à l'identique
+
+Fait :
+
+1. `project.ts` : écrit, lit et contrôle un `.dsproj.json`, sans accès au navigateur. Tout le fichier est contrôlé, bornes
+   comprises, avant d'appliquer quoi que ce soit.
+2. `projectIO.ts` : Ctrl+S et Ctrl+O. Le même fichier est réécrit sans redemander, tant que le support affiché est le même.
+3. Le modèle est désigné par son SHA-256. S'il manque, le Studio le demande. Un homonyme différent est refusé.
+4. Le maillage du solveur est contrôlé avant de retirer l'ancienne scène.
+5. Après un nouveau bake, le bilan dit si le fichier est identique à celui noté dans le projet.
+6. La mémoire du masque dans le navigateur dépend maintenant du contenu du maillage. Deux modèles homonymes ne partagent plus
+   leur masque. Un masque de l'ancienne clé est repris une fois.
+
+Écarts avec la fiche : masque en flottants et non en octets, sinon le bake change ; instant de la simulation non enregistré.
+Liste complète dans `6.6-studio.md`.
+
+Défaut plus ancien trouvé par la recette, corrigé dans un commit séparé (`336eef4`) : `pane.refresh()` de Tweakpane arrondit au
+pas du curseur toute valeur changée par le programme, la réécrit, puis l'annonce comme un geste. Le projet était écrasé juste
+après son ouverture. Un modèle déposé était aussi chargé deux fois.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Tests | réussi | 178, dont 5 nouveaux |
+| `run-studio.mjs` | réussi | 34/34, dont 13 nouveaux |
+| Peindre, baker, enregistrer, page neuve, rouvrir, rebaker | réussi | même SHA-256, 5 876 020 octets ; caméra à 0 m d'écart |
+| Modèle homonyme, projet tronqué, autre version, maillage changé | réussi | refusés, état inchangé |
+| Personnage animé (contrôle temporaire) | réussi | même empreinte des entrées |
+| Projet et modèle déposés ensemble | réussi | échouait d'abord : le modèle, ouvert seul, remplaçait le projet |
+| Contrôle du panneau avec l'ancien code | échoue, comme voulu | réglages réécrits, caméra replacée |
+| `test-studio-61a.mjs`, types, lint | réussi | |
+
+Échecs en route : deux passages de `run-studio.mjs` ont dépassé leurs délais pendant qu'un autre Unreal occupait le GPU ; relancés,
+ils passent. Une sauvegarde ratée a effacé des modifications non commitées de ce lot, refaites depuis les scripts d'édition.
+
+Non vérifié : les vraies fenêtres d'enregistrement de Chrome (remplacées par un fichier de test, le navigateur étant sans
+fenêtre), Firefox et Safari.
+
+Limite : hors projet, la mémoire du navigateur garde le masque arrondi à 1/255. Après un changement de scène et retour, un nouveau
+bake diffère un peu. Rouvrir le projet redonne le masque exact.
+
+Granularity (simulateur de grains, GPL-3.0) lu pour ses idées, sans copie de code. Repris ici : contrôle complet et borné avant
+d'appliquer, réécriture sans fichier à moitié écrit. Noté pour plus tard : gouttes lointaines en un triangle (`6.5-performance.md`).
+
+Lot suivant : 6.6b.

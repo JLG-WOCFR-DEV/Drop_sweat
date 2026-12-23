@@ -5,6 +5,9 @@ import * as THREE from 'three/webgpu';
 import type { Proxy } from '@drop-sweat/core';
 import type { WetMapRasterizer } from '@drop-sweat/bake';
 import { maskTextureFromImage } from '@drop-sweat/three';
+import { hashArrays } from './bakeState.ts';
+
+export const proxyHash = (px: Proxy): string => hashArrays(px.pos, px.tri, px.cornerUV);
 
 export class MaskPainter {
   readonly proxy: Proxy;
@@ -15,9 +18,12 @@ export class MaskPainter {
   /** masque rendu dans l'atlas (R8), pour la micro-condensation de l'aperçu */
   texture: THREE.DataTexture | null = null;
   private texData: Uint8Array | null = null;
+  /** empreinte du maillage du solveur, ordre des sommets compris : le masque n'a de sens que sur lui */
+  readonly hash: string;
 
   constructor(geometry: THREE.BufferGeometry, proxy: Proxy) {
     this.proxy = proxy;
+    this.hash = proxyHash(proxy);
     const nSrc = geometry.getAttribute('position').count;
     this.srcToProxy = new Int32Array(nSrc).fill(-1);
     for (let c = 0; c < proxy.nTris * 3; c++) this.srcToProxy[proxy.cornerSource[c]] = proxy.tri[c];
@@ -63,6 +69,8 @@ export class MaskPainter {
     return n;
   }
 
+  /** masque d'un projet, valeurs reprises telles quelles */
+  set(values: Float32Array): void { this.proxy.mask.set(values); this.syncAttribute(); }
   fill(value: number): void { this.proxy.mask.fill(value); this.syncAttribute(); }
   invert(): void { const m = this.proxy.mask; for (let v = 0; v < m.length; v++) m[v] = 1 - m[v]; this.syncAttribute(); }
 
@@ -137,7 +145,9 @@ export class MaskPainter {
   }
 
   // ---------------------------------------------------------------- mémoire du navigateur (confort, facultatif)
-  private key(scene: string): string { return `dropsweat.mask.${scene}.${this.proxy.nVerts}`; }
+  private key(scene: string): string { return `dropsweat.mask.${scene}.${this.hash}`; }
+  /** clé d'avant le lot 6.6a, partagée par deux modèles homonymes : relue une fois, puis remplacée */
+  private oldKey(scene: string): string { return `dropsweat.mask.${scene}.${this.proxy.nVerts}`; }
 
   save(scene: string): void {
     try {
@@ -153,12 +163,13 @@ export class MaskPainter {
 
   load(scene: string): boolean {
     try {
-      const s = localStorage.getItem(this.key(scene));
+      const old = this.oldKey(scene), s = localStorage.getItem(this.key(scene)) ?? localStorage.getItem(old);
       if (!s) return false;
       const bin = atob(s), m = this.proxy.mask;
       if (bin.length !== m.length) return false;
       for (let v = 0; v < m.length; v++) m[v] = bin.charCodeAt(v) / 255;
       this.syncAttribute();
+      if (localStorage.getItem(old)) { localStorage.setItem(this.key(scene), s); localStorage.removeItem(old); }
       return true;
     } catch { return false; }
   }

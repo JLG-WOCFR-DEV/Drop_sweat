@@ -197,6 +197,120 @@ try {
       check('panneau : aucune erreur de page', errors.length === 0, errors[0]);
       await page.close();
     })(),
+    (async () => {
+      // projet (lot 6.6a) : peindre, baker, enregistrer, recharger la page, rouvrir, rebaker : mêmes octets
+      const P = encodeURIComponent('{"loopDuration":3,"maxDrops":400}');
+      let { page, errors } = await open(`?preset=storm&p=${P}`);
+      const act = {
+        send: (name, bytes) => page.evaluate(([n, b]) => window.__studio.openFile(n, b), [name, Array.from(bytes)]),
+        bake: async () => {
+          await page.evaluate(() => window.__studio.startBake());
+          await page.waitForFunction(() => window.__studio.getBakeStatus() !== 'en cours', null, { timeout: 60000 });
+          return page.evaluate(() => window.__bakeDigest());
+        },
+        // tout ce qui se voit ou se bake, sans l'heure
+        look: () => page.evaluate(() => { const s = window.__studio; return JSON.stringify({ fp: s.getCurrentFingerprint(), aspect: s.aspect, uniforms: s.getMaterialUniforms(), cover: window.__mask.coverage(), seed: s.state.seed, support: s.state.support, frost: s.state.frost, file: s.getSupport().file, light: s.getLightDir() }); }),
+        cam: () => page.evaluate(() => window.__studio.getCamera()),
+      };
+      await act.send('corniche.glb', ledge);
+      await page.evaluate(() => {
+        const s = window.__studio;
+        s.state.seed = s.params.seed = 7; s.params.growthRate = 1 / 3e9; s.state.support = 'limestone'; s.aspect.porosity = 1 / 3; s.state.frost = 0.25;
+        s.syncAspect(); s.rebuildSim();
+        document.getElementById('hud').style.display = 'none';
+        window.__mask.setPaint(true);
+      });
+      // vrai trait de pinceau, puis vue tournée
+      await page.mouse.move(560, 360); await page.mouse.down(); await page.mouse.move(700, 380, { steps: 8 }); await page.mouse.up();
+      await page.evaluate(() => { window.__mask.state.brushMode = 'erase'; });
+      await page.mouse.move(600, 330); await page.mouse.down(); await page.mouse.move(680, 400, { steps: 8 }); await page.mouse.up();
+      await page.evaluate(() => { window.__mask.setPaint(false); window.__live.look([0.1, 0.15, 0.4], [0.01, 0.02, 0]); });
+      await page.waitForTimeout(400);
+      const first = await act.bake(), painted = await page.evaluate(() => window.__mask.coverage()), before = await act.look(), camBefore = await act.cam();
+      const text = await page.evaluate(() => window.__studio.saveProject());
+      await page.close();
+      const errorsA = errors;
+
+      // page neuve, autre préréglage : le projet attend son modèle, refuse un homonyme, puis s'applique
+      ({ page, errors } = await open('?scene=ledge'));
+      await page.evaluate(() => localStorage.clear());
+      const untouched = await act.look();
+      await act.send('corniche.dsproj.json', Buffer.from(text));
+      const asked = await notice(page);
+      check('projet sans son modèle : le demande, rien n\'est appliqué', asked?.kind === 'ask' && /corniche\.glb/.test(asked.text) && await act.look() === untouched, asked?.text);
+      await act.send('corniche.glb', rotatedGlb(ledge));
+      const refused = await notice(page);
+      check('modèle homonyme différent : refusé, rien n\'est appliqué', refused?.kind === 'error' && await act.look() === untouched, refused?.text);
+      await act.send('corniche.dsproj.json', Buffer.from(text));
+      await act.send('renomme.glb', ledge);
+      const opened = await notice(page), after = await act.look(), camAfter = await act.cam();
+      check('projet rouvert : mêmes entrées, même aspect, même masque', opened?.kind === 'info' && after === before && painted > 0 && painted < 1, `${opened?.text} masque ${painted}${after === before ? '' : `\n${before}\n${after}`}`);
+      const camGap = Math.max(...['position', 'target'].flatMap((k) => camAfter[k].map((v, i) => Math.abs(v - camBefore[k][i]))));
+      check('projet rouvert : même caméra', camGap < 1e-6, `écart ${camGap.toExponential(1)} m`);
+      const again = await act.bake();
+      await page.waitForTimeout(100);
+      const said = await page.evaluate(() => window.__studio.state.bake);
+      check('nouveau bake du projet : mêmes octets, et le Studio le dit', first && again.sha256 === first.sha256 && again.bytes === first.bytes && /identique au fichier du projet/.test(said), `${first?.sha256.slice(0, 16)}… (${first?.bytes} o)`);
+      const kept = await page.evaluate(() => window.__studio.saveProject());
+      check('enregistré à nouveau : même projet', JSON.stringify({ ...JSON.parse(kept), view: 0 }) === JSON.stringify({ ...JSON.parse(text), view: 0 }));
+
+      // projets refusés : l'état reste, au bit près
+      const now = await act.look();
+      const bad = { tronque: text.slice(0, text.length >> 1), version: text.replace('"version": 1', '"version": 9'), maillage: text.replace(/"hash": "\w+"/, '"hash": "0"'), binaire: 'glTF' };
+      const said2 = [];
+      for (const [name, t] of Object.entries(bad)) { await act.send(`${name}.dsproj.json`, Buffer.from(t)); const n = await notice(page); said2.push(n?.kind === 'error' ? n.text : `PAS REFUSÉ (${name})`); }
+      check('projet tronqué, d\'une autre version ou au maillage changé : refusé, rien ne change', said2.every((t) => !t.startsWith('PAS')) && await act.look() === now, said2.join(' | '));
+
+      // déposés ensemble, modèle en tête : le projet déjà servi par le modèle affiché ne doit pas être remplacé par lui
+      const both = await page.evaluate(async ([t, b]) => {
+        const s = window.__studio, d = new DataTransfer();
+        d.items.add(new File([new Uint8Array(b)], 'corniche.glb')); d.items.add(new File([t], 'corniche.dsproj (1).json'));
+        s.state.scene = 'sphere';
+        await s.rebuildScene();
+        window.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 2500));
+        return s.getCurrentFingerprint();
+      }, [text, Array.from(ledge)]);
+      check('projet et modèle déposés ensemble : projet affiché', both === JSON.parse(text).bake.fingerprint, both);
+      check('scène de test : projet enregistré et rouvert sans modèle', await page.evaluate(async () => {
+        const s = window.__studio;
+        s.state.scene = 'plane'; s.state.tilt = 40;
+        await s.rebuildScene();
+        const fp = s.getCurrentFingerprint(), t = await s.saveProject();
+        s.state.scene = 'sphere';
+        await s.rebuildScene();
+        await s.loadProject(t);
+        return s.state.scene === 'plane' && s.state.tilt === 40 && s.getCurrentFingerprint() === fp;
+      }));
+      check('projet : aucune erreur de page', errors.length + errorsA.length === 0, errors[0] ?? errorsA[0]);
+      await page.close();
+    })(),
+    (async () => {
+      // Ctrl+S et Ctrl+O : fenêtres de Chrome remplacées par un vrai fichier du stockage privé de la page
+      const { page, errors } = await open('?scene=sphere');
+      await page.evaluate(async () => {
+        const h = await (await navigator.storage.getDirectory()).getFileHandle('essai.dsproj.json', { create: true });
+        window.__asked = 0;
+        window.showSaveFilePicker = async () => { window.__asked++; return h; };
+        window.showOpenFilePicker = async () => [h];
+        window.__read = async () => JSON.parse(await (await h.getFile()).text());
+      });
+      await page.waitForTimeout(100);
+      const saved = () => page.waitForFunction(() => /enregistré/.test(document.getElementById('notice')?.textContent ?? ''), null, { timeout: 20000 });
+      await page.keyboard.press('Control+s'); await saved();
+      const one = await page.evaluate(async () => { document.getElementById('notice').textContent = ''; window.__studio.state.intensity = 0.4; return (await window.__read()).ambience.intensity; });
+      await page.keyboard.press('Control+s'); await saved();
+      const two = await page.evaluate(async () => { document.getElementById('notice').textContent = ''; window.__studio.state.intensity = 1; return { v: (await window.__read()).ambience.intensity, asked: window.__asked }; });
+      await page.keyboard.press('Control+o');
+      const reopened = await page.waitForFunction(() => window.__studio.state.intensity === 0.4, null, { timeout: 10000 }).then(() => true, () => false);
+      // autre support : ne jamais réécrire le projet du premier
+      await page.evaluate(async () => { const s = window.__studio; s.state.scene = 'can'; await s.rebuildScene(); document.getElementById('notice').textContent = ''; });
+      await page.keyboard.press('Control+s'); await saved();
+      const asked = await page.evaluate(() => window.__asked);
+      check('Ctrl+S réécrit le même fichier, le redemande pour un autre support ; Ctrl+O le rouvre', one === 1 && two.v === 0.4 && two.asked === 1 && reopened && asked === 2, `${one}, ${two.v}, fenêtre ouverte ${two.asked} puis ${asked} fois`);
+      check('clavier du projet : aucune erreur de page', errors.length === 0, errors[0]);
+      await page.close();
+    })(),
   ]);
 } finally {
   await browser?.close();

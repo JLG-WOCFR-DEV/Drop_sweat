@@ -51,6 +51,9 @@ function hashTypedArray(h: number, arr: ArrayBufferView | null): number {
   return h;
 }
 
+/** empreinte de tableaux, ordre compris (le masque est rangé par sommet) */
+export const hashArrays = (...arrays: (ArrayBufferView | null)[]): string => arrays.reduce(hashTypedArray, 0x811c9dc5).toString(16).padStart(8, '0');
+
 function hashString(h: number, s: string): number {
   h = fnv1aUpdate(h, s.length);
   for (let i = 0; i < s.length; i++) h = fnv1aUpdate(h, s.charCodeAt(i));

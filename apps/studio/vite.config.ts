@@ -1,4 +1,5 @@
 import { defineConfig, type Plugin } from 'vite';
+import { execSync } from 'node:child_process';
 import { createReadStream, statSync } from 'node:fs';
 import { resolve, relative, isAbsolute } from 'node:path';
 
@@ -23,7 +24,13 @@ function repoFiles(): Plugin {
   };
 }
 
+/** commit du code au démarrage, noté dans les projets enregistrés (« + » : fichiers modifiés depuis) */
+function commit(): string {
+  try { return execSync('git describe --always --dirty=+ --exclude=*', { cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(); } catch { return 'inconnu'; }
+}
+
 export default defineConfig({
+  define: { __APP_COMMIT__: JSON.stringify(commit()) },
   plugins: [repoFiles()],
   server: { fs: { allow: ['../..'] } },
   worker: { format: 'es' },

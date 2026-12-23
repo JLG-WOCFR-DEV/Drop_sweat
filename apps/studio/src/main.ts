@@ -2,10 +2,12 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, HOST_MATERIALS, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
-import { PRESETS, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams } from '@drop-sweat/core';
+import { PRESETS, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams, type Proxy } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
 import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
-import { MaskPainter } from './maskPaint.ts';
+import { MaskPainter, proxyHash } from './maskPaint.ts';
+import { checkProject, parseProject, serializeProject, type StudioProject } from './project.ts';
+import { downloadBlob, pickFiles, saveText, sha256Hex } from './projectIO.ts';
 import { proxyFromGeometry, createLiveSim, fillFromSim, PosedProxy, type LiveSim } from './simBridge.ts';
 import { loadGlbScene, sampleSkinPose, type GlbScene } from './glbScene.ts';
 import { kindOfFile, supportMismatch } from './loopFile.ts';
@@ -16,6 +18,8 @@ import { PRESET_LABELS } from './controls.ts';
 import { notify, clearNotice, reasonOf } from './notice.ts';
 import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSnapshot, type BakeStatus } from './bakeState.ts';
 
+/** commit du code, posé par vite.config.ts */
+declare const __APP_COMMIT__: string;
 const Q = new URLSearchParams(location.search);
 const qs = (k: string, d: string) => Q.get(k) ?? d;
 const qn = (k: string, d: number) => (Q.has(k) ? Number(Q.get(k)) : d);
@@ -175,6 +179,12 @@ let dropped: DroppedFile | null = null;
 /** support affiché : rétabli dans le panneau si un chargement échoue ; numéro du dernier changement demandé */
 let shown: { scene: string; dropped: DroppedFile | null } = { scene: 'sphere', dropped: null };
 let sceneRevision = 0;
+/** projet lu, en attente de son modèle (lot 6.6a) */
+let pendingProject: { project: StudioProject; name: string; handle: FileSystemFileHandle | null } | null = null;
+/** bake noté dans le dernier projet ouvert ou enregistré : un nouveau bake des mêmes entrées doit lui être identique */
+let projectBake: StudioProject['bake'] | null = null;
+/** fichier réécrit par Ctrl+S, tant que le même support est affiché */
+let projectFile: { handle: FileSystemFileHandle; key: string } | null = null;
 /** support animé (étape 4.2) : matrices du clip, source de pose du live, pose affichée */
 let poseData: SkinPoseData | null = null;
 let poseSrc: SkinPose | null = null;
@@ -274,43 +284,57 @@ function clearScene() {
 /**
  * Affiche la scène choisie. Un glb est chargé d'abord : l'ancien support reste à l'écran jusque-là, et pour de bon si le
  * fichier est illisible. Un changement demandé pendant le chargement l'emporte sur lui.
+ * `project` : projet à appliquer (lot 6.6a), avec son modèle. Son maillage est contrôlé avant de toucher à quoi que ce
+ * soit. Renvoie vrai si la scène demandée est affichée.
  */
-async function rebuildScene() {
+async function rebuildScene(project: StudioProject | null = null, model: DroppedFile | null = null): Promise<boolean> {
   const revision = ++sceneRevision;
+  if (!project) pendingProject = null;
+  const file = project ? model : dropped, pm = project?.model;
+  const sceneName = pm ? (pm.source === 'glb' ? 'glb' : pm.name) : state.scene;
   let nextGlb: GlbScene | null = null, nextPose: SkinPoseData | null = null;
-  if (state.scene === 'glb') {
-    const src = dropped ? dropped.data.slice(0) : state.glb;
-    const name = dropped ? dropped.name : state.glb.split('/').pop()!;
+  if (sceneName === 'glb') {
+    const src = file ? file.data.slice(0) : state.glb;
+    const name = file ? file.name : state.glb.split('/').pop()!;
     notify(`Chargement de ${name}…`, 'busy');
     try {
-      nextGlb = await loadGlbScene(src, name, state.clip || null, Q.has('uv') ? (Number(Q.get('uv')) ? 1 : 0) : null);
-      if (revision !== sceneRevision) { disposeTree(nextGlb.root); return; }
+      nextGlb = await loadGlbScene(src, name, (pm ? pm.clip : state.clip) || null, Q.has('uv') ? (Number(Q.get('uv')) ? 1 : 0) : null);
+      if (revision !== sceneRevision) { disposeTree(nextGlb.root); return false; }
       nextPose = sampleSkinPose(nextGlb);
     } catch (e) {
       if (shot) throw e; // une capture ne montre jamais un autre support que celui demandé
-      if (revision !== sceneRevision) return;
-      state.scene = shown.scene;
-      dropped = shown.dropped;
+      if (revision !== sceneRevision) return false;
+      if (!project) { state.scene = shown.scene; dropped = shown.dropped; }
       notify(`${name} non chargé : ${reasonOf(e)}. Glisser un .glb dans la fenêtre pour en choisir un autre.`, 'error');
       pane?.refresh();
-      if (host) return;
+      if (host) return false;
     }
+  }
+  const nextTs: TestScene = nextGlb ?? buildScene(sceneName, { tilt: pm?.tilt ?? state.tilt });
+  const proxy = proxyFromGeometry(nextTs.geometry, nextTs.uvChannel ?? 0);
+  if (project && pm && checkProject(project, { sha256: pm.sha256, proxy: proxyInfo(proxy) }) !== 'ok') {
+    if (nextGlb) disposeTree(nextGlb.root); else nextTs.geometry.dispose();
+    notify(`Projet refusé : le maillage calculé pour ${pm.name} n'est plus le même qu'à l'enregistrement (code ${project.app.commit}). Rien n'a changé.`, 'error');
+    return false;
   }
   if (nextGlb) clearNotice();
   cancelBake(false);
   clearScene();
+  if (project) applyProject(project, file);
   glb = nextGlb; poseData = nextPose;
-  ts = nextGlb ?? buildScene(state.scene, { tilt: state.tilt });
+  ts = nextTs;
   shown = { scene: state.scene, dropped };
   // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
-  painter = new MaskPainter(ts.geometry, proxyFromGeometry(ts.geometry, ts.uvChannel ?? 0));
+  painter = new MaskPainter(ts.geometry, proxy);
   const maskSpec = Q.get('mask');
-  if (maskSpec) painter.procedural(maskSpec); else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
+  if (project) { if (project.mask) painter.set(project.mask); painter.save(maskKey()); }
+  else if (maskSpec) painter.procedural(maskSpec); else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
   updateMaskInfo();
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
   if (forced && forced in POROSITY) ts.material = forced as typeof ts.material;
-  if (state.support in HOST_MATERIALS) Object.assign(aspect, HOST_MATERIALS[state.support as keyof typeof HOST_MATERIALS]);
+  if (project) { /* aspect du projet, déjà posé */ }
+  else if (state.support in HOST_MATERIALS) Object.assign(aspect, HOST_MATERIALS[state.support as keyof typeof HOST_MATERIALS]);
   else aspect.porosity = POROSITY[ts.material] ?? 0.12;
   const mat = supportMaterial(ts.material);
   if (glb) {
@@ -336,7 +360,13 @@ async function rebuildScene() {
   field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000 });
   host.add(field);
   rebuildSim();
-  setCam(state.cam);
+  if (project) {
+    const c = project.view.camera;
+    camera.position.set(...c.position);
+    controls.target.set(...c.target);
+    controls.update();
+  } else setCam(state.cam);
+  return true;
 }
 
 function rebuildSim() {
@@ -414,14 +444,26 @@ addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.class
 addEventListener('drop', async (e) => {
   e.preventDefault();
   document.body.classList.remove('dragging');
-  const f = e.dataTransfer?.files?.[0];
-  if (f) await openFile(f.name, await f.arrayBuffer());
+  const files = [...(e.dataTransfer?.files ?? [])];
+  await openAll(await Promise.all(files.map(async (f) => ({ name: f.name, data: await f.arrayBuffer(), handle: null }))));
 });
-/** fichier déposé : modèle affiché, ou boucle jouée sur le support courant */
-async function openFile(name: string, data: ArrayBuffer) {
+const OPEN_ORDER = ['project', 'model', 'loop', 'unknown'];
+/** fichiers ouverts ensemble : le projet d'abord, puis son modèle s'il l'attend encore (ouvert seul, il remplacerait le projet), puis la boucle */
+async function openAll(files: { name: string; data: ArrayBuffer; handle: FileSystemFileHandle | null }[]) {
+  const rank = (f: { name: string }) => OPEN_ORDER.indexOf(kindOfFile(f.name));
+  const withProject = files.some((f) => kindOfFile(f.name) === 'project');
+  for (const f of files.sort((a, b) => rank(a) - rank(b))) {
+    if (withProject && kindOfFile(f.name) === 'model' && !pendingProject) continue;
+    await openFile(f.name, f.data, f.handle);
+  }
+}
+/** fichier ouvert ou déposé : projet appliqué, modèle affiché, ou boucle jouée sur le support courant */
+async function openFile(name: string, data: ArrayBuffer, handle: FileSystemFileHandle | null = null) {
   const kind = kindOfFile(name);
-  if (kind === 'unknown') { notify(`${name} : type non pris en charge. Déposer un modèle .glb ou une boucle .dsweat.`, 'error'); return; }
-  if (kind === 'model') {
+  if (kind === 'unknown') { notify(`${name} : type non pris en charge. Déposer un projet .dsproj.json, un modèle .glb ou une boucle .dsweat.`, 'error'); return; }
+  if (kind === 'project') await openProject(name, new TextDecoder().decode(data), handle);
+  else if (kind === 'model' && pendingProject) await linkModel(pendingProject, { name, data });
+  else if (kind === 'model') {
     dropped = { name, data };
     state.scene = 'glb';
     await rebuildScene();
@@ -447,6 +489,106 @@ function openLoop(name: string, bytes: Uint8Array) {
   }
 }
 
+// ---------------------------------------------------------------- projet (lot 6.6a)
+const proxyInfo = (px: Proxy) => ({ vertices: px.nVerts, triangles: px.nTris, hash: proxyHash(px) });
+/** état complet du Studio. Tout est copié d'abord : les empreintes se calculent ensuite, sans suivre les curseurs. */
+async function captureProject(): Promise<StudioProject> {
+  const fingerprint = currentBakeFingerprint(), isGlb = state.scene === 'glb' && glb;
+  const file = shown.dropped, url = state.glb, done = state.bakeStatus === 'prêt' && baked && bakedSnapshot ? { bytes: baked, name: bakedFilename(bakedSnapshot) } : null;
+  const known = projectBake?.fingerprint === fingerprint ? projectBake : { fingerprint, filename: null, sha256: null };
+  const p: StudioProject = {
+    app: { commit: __APP_COMMIT__, three: THREE.REVISION },
+    model: { source: isGlb ? 'glb' : 'scene', name: isGlb ? isGlb.file : state.scene, sha256: null, bytes: null, clip: isGlb ? isGlb.clip?.name || null : null, animate: state.animate, tilt: state.tilt, proxy: proxyInfo(painter!.proxy) },
+    sim: { preset: state.preset, params: structuredClone(params), wetRes: state.bakeRes },
+    mask: painter!.isFull() ? null : painter!.values.slice(),
+    aspect: { ...aspect },
+    ambience: { support: state.support, intensity: state.intensity, dryness: state.dryness, frost: state.frost, frostRate: state.frostRate },
+    view: {
+      camera: { position: camera.position.toArray(), target: controls.target.toArray() }, light: sun.position.toArray(),
+      game: { distance: gameView.distance, fov: gameView.fov, width: gameView.width, renderScale: gameView.renderScale },
+    },
+    bake: known,
+  };
+  if (isGlb) {
+    const data = file ? file.data : await fetchBytes(url);
+    p.model.sha256 = await sha256Hex(data);
+    p.model.bytes = data.byteLength;
+  }
+  if (done) p.bake = { fingerprint, filename: done.name, sha256: await sha256Hex(done.bytes as BufferSource) };
+  return p;
+}
+async function fetchBytes(url: string): Promise<ArrayBuffer> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url} → ${r.status}`);
+  return r.arrayBuffer();
+}
+/** réglages du projet, écrits dans les objets liés au panneau (leur identité est gardée) */
+function applyProject(p: StudioProject, file: DroppedFile | null) {
+  const m = p.model;
+  state.scene = m.source === 'glb' ? 'glb' : m.name;
+  if (file) dropped = file;
+  Object.assign(state, { tilt: m.tilt, clip: m.clip ?? '', animate: m.animate, preset: p.sim.preset, seed: p.sim.params.seed, bakeRes: p.sim.wetRes }, p.ambience);
+  Object.assign(state, { source: 'live', showBaked: false, periodic: false, bake: 'aucun bake', bakeStatus: 'à calculer' });
+  if (!(state.support in HOST_MATERIALS)) state.support = 'scene';
+  Object.assign(params, p.sim.params);
+  for (const k of Object.keys(aspect) as (keyof typeof aspect)[]) if (k in p.aspect) aspect[k] = p.aspect[k];
+  sun.position.set(...p.view.light);
+  Object.assign(gameView, p.view.game);
+  fogStart = null;
+}
+async function saveProject() {
+  const label = (state.scene === 'glb' && glb ? glb.file.replace(/\.glb$/i, '') : state.scene), key = maskKey();
+  try {
+    let bake: StudioProject['bake'] | null = null;
+    const saved = await saveText(`${label}-${state.preset}.dsproj.json`, projectFile?.key === key ? projectFile.handle : null, async () => {
+      const p = await captureProject();
+      bake = p.bake;
+      return serializeProject(p);
+    });
+    if (!saved) return;
+    projectBake = bake;
+    projectFile = saved.handle && { handle: saved.handle, key };
+    notify(`${saved.name} enregistré${state.scene === 'glb' ? `. Garder ${glb!.file} : le modèle n'est pas dans le projet` : ''}.`);
+  } catch (e) {
+    notify(`Projet non enregistré : ${reasonOf(e)}.`, 'error');
+  }
+}
+async function openProject(name: string, text: string, handle: FileSystemFileHandle | null) {
+  let project: StudioProject;
+  try {
+    project = parseProject(text);
+    if (project.model.source === 'scene' && !(SCENES as string[]).includes(project.model.name)) throw new Error(`support de test « ${project.model.name} » inconnu`);
+  } catch (e) { notify(`${name} non ouvert : ${reasonOf(e)}.`, 'error'); return; }
+  const want = project.model, opening = { project, name, handle };
+  if (want.source === 'scene') { await showProject(opening, null); return; }
+  // modèle déjà affiché, ou celui de l'adresse `?glb=` ; un projet ne fait jamais ouvrir un autre fichier de lui-même
+  let homonym = false;
+  for (const near of [dropped, { name: state.glb.split('/').pop()!, data: null }]) {
+    if (!near || (near.name !== want.name && !near.data)) continue;
+    const data = near.data ?? await fetchBytes(state.glb).catch(() => null);
+    if (!data) continue;
+    if (checkProject(project, { sha256: await sha256Hex(data) }) === 'ok') { await showProject(opening, { name: want.name, data }); return; }
+    homonym ||= near.name === want.name;
+  }
+  pendingProject = opening;
+  notify(`${name} : déposer ${want.name} (${(want.bytes! / 1e6).toFixed(2)} Mo) pour finir l'ouverture.${homonym ? ' Le modèle du même nom déjà ouvert a un autre contenu.' : ''}`, 'ask');
+}
+/** modèle fourni pour le projet en attente : le bon, ou rien ne change et le projet est abandonné */
+async function linkModel(opening: NonNullable<typeof pendingProject>, file: DroppedFile) {
+  pendingProject = null;
+  if (checkProject(opening.project, { sha256: await sha256Hex(file.data) }) === 'ok') { await showProject(opening, { name: opening.project.model.name, data: file.data }); return; }
+  notify(`${file.name} n'est pas le modèle du projet ${opening.name} : son contenu est différent. Rien n'a changé. Déposer le modèle encore une fois pour l'ouvrir seul.`, 'error');
+}
+async function showProject({ project, name, handle }: NonNullable<typeof pendingProject>, file: DroppedFile | null) {
+  if (!await rebuildScene(project, file)) return;
+  pendingProject = null;
+  projectBake = project.bake;
+  projectFile = handle && { handle, key: maskKey() };
+  pane?.refresh();
+  if (currentBakeFingerprint() === project.bake.fingerprint) notify(`${name} ouvert.`);
+  else notify(`${name} ouvert, mais le calcul a changé depuis (code ${project.app.commit}) : un nouveau bake donnera un autre fichier.`, 'error');
+}
+
 await rebuildScene();
 
 // avance initiale (captures reproductibles)
@@ -464,6 +606,7 @@ if (!shot) {
       refog: () => { fogStart = live ? live.sim.tick * DT : 0; }, gameView: viewLikeGame,
       setPaintMode, showMask: () => { maskOverlay.value = state.showMask ? 1 : 0; },
       fillMask: (v) => { painter!.fill(v); commitMask(); }, invertMask: () => { painter!.invert(); commitMask(); },
+      saveProject: () => { void saveProject(); }, openFiles: () => { void openFromDisk(); },
       startBake, cancelBake: () => cancelBake(true), downloadBake, refreshBakeStatus, applyWetSource,
     },
   });
@@ -471,6 +614,9 @@ if (!shot) {
   updateBakeButtons();
 }
 
+async function openFromDisk() {
+  try { await openAll(await pickFiles()); } catch (e) { notify(`Ouverture impossible : ${reasonOf(e)}.`, 'error'); }
+}
 /** réglage du solveur changé dans le panneau */
 function paramChanged(k: keyof DropParams, rebuild: boolean) {
   if (!live) return;
@@ -500,6 +646,8 @@ function installKeyboard() {
     else if (action === 'bake') { if (activeWorker) cancelBake(true); else startBake(); }
     else if (action === 'paint') { state.paint = !state.paint; setPaintMode(); }
     else if (action === 'smaller' || action === 'larger') state.brushMm = Math.min(80, Math.max(2, Math.round(state.brushMm * (action === 'larger' ? 1.15 : 1 / 1.15) + (action === 'larger' ? 0.5 : -0.5))));
+    else if (action === 'save') void saveProject();
+    else if (action === 'open') void openFromDisk();
     else if (action === 'panel') pane?.toggle();
     else help.hidden = !help.hidden;
     pane?.refresh();
@@ -712,6 +860,7 @@ function startBake(opts?: { forceError?: string }) {
       (r.pose ? `clip « ${r.pose.clip} » × ${r.pose.cycles}${r.pose.stretch !== 1 ? ` (étiré ${((r.pose.stretch - 1) * 100).toFixed(1)} %)` : ''}\n` : '') +
       `fichier ${(r.bytes / 1e6).toFixed(2)} Mo${f.mask ? `, masque ${f.mask.width}²` : ''}\n` +
       `durée ${((performance.now() - t0) / 1000).toFixed(1)} s, solveur ${m.engine === 'wasm' ? 'Rust (WebAssembly)' : 'TypeScript'}`;
+    void compareWithProject(m.bytes, finishedSnap);
     (window as any).__bake = { ...r, hashes: undefined, engine: m.engine, revision: id, fingerprint: finishedSnap.fingerprint, filename: bakedFilename(finishedSnap) };
     updateBakeButtons();
     pane?.refresh();
@@ -740,6 +889,15 @@ function startBake(opts?: { forceError?: string }) {
     ...(opts?.forceError ? { forceError: opts.forceError } : {}),
   });
 }
+/** bake refait avec les entrées d'un projet : dit s'il redonne le fichier noté dans ce projet, à l'octet près */
+async function compareWithProject(bytes: Uint8Array, snap: BakeSnapshot) {
+  const want = projectBake;
+  if (!want?.sha256 || want.fingerprint !== snap.fingerprint) return;
+  const same = await sha256Hex(bytes as BufferSource) === want.sha256;
+  if (bakedSnapshot !== snap) return;
+  state.bake += same ? '\nidentique au fichier du projet' : '\ndifférent du fichier du projet : le calcul a changé';
+  pane?.refresh();
+}
 /**
  * Fichier baké joué sur le support courant (bake du Studio, ou `?dsweat=<url>` : fichier du bake en ligne de commande).
  * `start` : tick du solveur live correspondant à τ = 0.
@@ -763,11 +921,7 @@ function useBaked(bytes: Uint8Array, start: number) {
 }
 function downloadBake() {
   if (state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot) return;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([baked as BlobPart], { type: 'application/octet-stream' }));
-  a.download = bakedFilename(bakedSnapshot);
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  downloadBlob(bakedFilename(bakedSnapshot), new Blob([baked as BlobPart], { type: 'application/octet-stream' }));
 }
 /**
  * Export du support tel que baké (étape 4.3) : géométrie dédoublée aux coutures et atlas des traînées dans son canal,
@@ -797,17 +951,12 @@ async function exportGlb(): Promise<ArrayBuffer | null> {
 async function downloadGlb() {
   const bytes = await exportGlb();
   if (!bytes || !glb) return;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([bytes], { type: 'model/gltf-binary' }));
-  a.download = glb.file.replace(/\.glb$/i, '') + (glb.generatedUV ? '-uv' : '') + '.glb';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  downloadBlob(glb.file.replace(/\.glb$/i, '') + (glb.generatedUV ? '-uv' : '') + '.glb', new Blob([bytes], { type: 'model/gltf-binary' }));
 }
 /** empreinte SHA-256 et taille du dernier bake (parité avec le bake en ligne de commande, tools/bake-cli) */
 (window as any).__bakeDigest = async () => {
   if (!baked) return null;
-  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', baked as BufferSource));
-  return { bytes: baked.length, sha256: Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('') };
+  return { bytes: baked.length, sha256: await sha256Hex(baked as BufferSource) };
 };
 /** matrices d'os du clip échantillonnées (comparaison avec l'échantillonnage sans three du bake en ligne de commande) */
 (window as any).__poseMatrices = () => (poseData ? Array.from(poseData.matrices) : null);
@@ -894,6 +1043,10 @@ async function downloadGlb() {
     out.sort((a, b) => b.rPx - a.rPx);
     return out.slice(0, 16);
   },
+  /** projet en texte, et ouverture d'un projet (lot 6.6a) */
+  saveProject: async () => serializeProject(await captureProject()),
+  loadProject: (text: string, name = 'projet.dsproj.json') => openProject(name, text, null),
+  getCamera: () => ({ position: camera.position.toArray(), target: controls.target.toArray() }),
   gameView,
   getCameraDistance: () => camera.position.distanceTo(controls.target),
   setMaskFraction: (v: number) => { if (!painter) return; painter.fill(v); commitMask(); },

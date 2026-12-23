@@ -26,12 +26,12 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
 | Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 4 lectures de la carte par pixel) |
-| Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (21 contrôles, 1 min) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
+| Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (34 contrôles, 1 min, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
 | Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7` |
@@ -88,6 +88,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Binaires de la copie de Raider (build 60738873) et moteur installé (61469031) | Recompiler `KergDemoEditor` par `Build.bat` avant tout lancement, sinon `-game` refuse les modules |
 | Vitrages de Raider | Plans à une face tournés vers l'intérieur, matériau opaque : un bake y pose les gouttes côté intérieur. Retourner le porteur (échelle Y −1) |
 | `AV17Weather::IsSheltered` devant une façade | Le tracé vertical touche cadre, porche ou avant-toit : point d'essai décalé devant la façade (`ShelterProbeOffset`) |
+| `pane.refresh()` de Tweakpane | Arrondit, réécrit et relance les actions pour toute valeur changée par le programme. Passer par `buildPanel`, qui bloque les trois |
 | TSL : valeur construite dans un `select()` ou un `If` | three la recalcule pour chaque usage hors du bloc, sans avertir. La mettre avant dans une variable (`.toVar()`) et relire le shader produit (`renderer.debug.getShaderAsync`) |
 | Chemin `/Game/…` passé depuis Git Bash | Converti en `C:/Program Files/Git/Game/…` : lancer `lier.ps1` depuis PowerShell |
 | `BeginDeferredActorSpawnFromClass` en Python | Non exposé : passer par une fonction C++ (`ARaiderDropSweatSupport::SpawnSupport`) |
@@ -154,9 +155,10 @@ Cocher ici, détailler dans le journal.
 | 6.5f GPU, gouttes | fait (23 décembre) : une copie du fond par rendu au lieu d'une par support, 7,4 → 1,0 ms pour 50 plantes en WebGPU |
 | 6.5d Unreal, pose | fait (23 décembre) : personnages évalués en même temps, en tâche de fond. Composant à 10 personnages, 3,5 → 1,2 ms ; image identique |
 | 6.5e Web, humidité | fait (23 décembre) : calcul recopié quatre fois par three, puis buée et givre calculés sans servir. 50 plantes, 1,1 → 0,12 ms de GPU en WebGPU ; image identique |
-| **6.6a Projet enregistré** | **à faire, lot suivant** : passe avant les effets optionnels (réglages perdus à chaque fermeture) |
+| 6.6a Projet enregistré | fait (23 décembre) : `.dsproj.json`, Ctrl+S et Ctrl+O ; même fichier baké après réouverture, à l'octet près |
 | 6.4c à 6.4f Effets optionnels | selon décision après 6.4b |
-| 6.6b, 6.6c | à faire |
+| **6.6b Annuler et rétablir** | **à faire, lot suivant** |
+| 6.6c Comparaison A/B | à faire |
 | 6.7 | à faire |
 
 ## 6. Modèle d'entrée de journal
@@ -237,6 +239,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 
 | Invariant | Test |
 |---|---|
+| Projet rouvert : mêmes octets bakés, même caméra ; projet ou modèle refusé : rien ne change | `project.test.ts`, `run-studio.mjs` |
 | Humidité nulle = matériau d'origine de l'hôte | `run-material.mjs`, `DropSweat.Robust.HostMaterial` |
 | Réglages de matière par défaut = image d'avant 6.4b | `wetness.test.ts`, captures contre un témoin |
 | Shader d'humidité = référence TypeScript, raccord de boucle compris | `run-material.mjs` (`clocks`) |

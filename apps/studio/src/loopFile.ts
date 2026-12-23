@@ -1,10 +1,12 @@
 // Fichier .dsweat ouvert dans le Studio : nature du fichier déposé, et accord avec le support affiché.
 import type { DsweatMeta } from '@drop-sweat/format';
 
-export type DroppedKind = 'model' | 'loop' | 'unknown';
+export type DroppedKind = 'project' | 'model' | 'loop' | 'unknown';
 
 export function kindOfFile(name: string): DroppedKind {
   if (/\.(glb|gltf)$/i.test(name)) return 'model';
+  // Chrome numérote les doubles avant la dernière extension : « corniche.dsproj (1).json »
+  if (/\.dsproj(\s*\(\d+\))?(\.json)?$/i.test(name)) return 'project';
   if (/\.dsweat$/i.test(name)) return 'loop';
   return 'unknown';
 }

@@ -57,6 +57,11 @@ demandent un nouveau bake, dans leurs unités (µm, mm³/s, mm/h), et l'aspect, 
 bas à gauche. **Taille à l'écran du jeu** : entrer la distance, le champ et l'écran du jeu donne la taille des gouttes
 en pixels, et **Voir à cette échelle** place la caméra en conséquence. Raccourcis : touche `?`.
 
+Projet : **Ctrl+S** enregistre tout le réglage dans un fichier `.dsproj.json` (paramètres, masque peint, aspect, caméra,
+lumière), **Ctrl+O** ou un glisser-déposer le rouvre. Rebaker un projet rouvert redonne le même fichier, à l'octet près,
+et le Studio le confirme dans le bilan. Le modèle n'est pas dans le projet : garder le `.glb`. Un modèle de même nom mais
+de contenu différent est refusé, sans rien changer à l'écran.
+
 Masque d'émission (panneau **Masque** du Studio) : cocher **pinceau**, puis peindre au clic gauche. La vue tourne au
 clic droit et zoome à la molette. Le rayon et la force se règlent, le mode efface au besoin. L'affichage colore le
 support en bleu là où il émet et en rouge ailleurs.
