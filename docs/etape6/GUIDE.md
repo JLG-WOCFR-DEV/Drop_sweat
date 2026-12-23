@@ -159,7 +159,7 @@ Cocher ici, détailler dans le journal.
 | 6.4c à 6.4f Effets optionnels | selon décision après 6.4b |
 | 6.6b Annuler et rétablir | fait (23 décembre) : Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y ; un geste, une entrée |
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
-| **6.7 Recette finale** | **à faire, lot suivant** |
+| **6.7 Recette finale** | **en cours, en pause le 23 décembre** : reprise en fin de journal |
 
 ## 6. Modèle d'entrée de journal
 

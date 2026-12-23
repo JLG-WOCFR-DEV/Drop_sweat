@@ -4,7 +4,7 @@ Document destiné à l'agent qui exécute le projet. Il se suffit à lui-même :
 
 - Rédigé le 8 décembre 2026.
 - Révision du 16 décembre 2026 — [Étape 6, jalons restants](#etape-6). Les étapes 1 à 5 et les jalons 6.0 à 6.2 sont terminés. **Pour coder, commencer par le [guide de l'exécutant](docs/etape6/GUIDE.md).** Les résultats figurent dans [le journal](docs/JOURNAL.md).
-- Dossier du projet : `I:\03_Code\07_Clone\Drop_sweat`, dépôt Git local, branche `master`.
+- Dossier du projet : `I:\03_Code\07_Clone\Drop_sweat`, dépôt Git, branche `main`.
 - Poste : Windows 11, Node 22.23, pnpm 11.20, cargo 1.98, Unreal Engine 5.9 dans `H:\Unreal_Engine_5.8\UE_5.9` (trouvé seul par `unreal/build.ps1`), carte RTX 4080.
 
 ---

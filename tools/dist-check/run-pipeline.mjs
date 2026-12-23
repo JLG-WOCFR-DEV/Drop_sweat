@@ -166,7 +166,7 @@ async function runWeb() {
   const pub = join(CONSUMER, 'public/pipeline');
   mkdirSync(pub, { recursive: true });
   for (const c of CASES) for (const ext of ['glb', 'dsweat']) copyFileSync(join(OUT, `${c.key}.${ext}`), join(pub, `${c.key}.${ext}`));
-  run('pnpm install --ignore-workspace', CONSUMER);
+  run('pnpm install --ignore-workspace --force', CONSUMER);
   run('pnpm run typecheck', CONSUMER);
   run('pnpm run build', CONSUMER);
   const dist = join(CONSUMER, 'dist');

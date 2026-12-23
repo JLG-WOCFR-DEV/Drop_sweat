@@ -150,7 +150,7 @@ if ($Shots) {
     $logName = $(if ($Binding) { "DropSweatShot-bind-$(($Binding -split '[/.]')[-1]).log" } elseif ($step5) { "DropSweatShot-$Scene-56.log" } elseif ($LodSweep) { "DropSweatLod-$Scene.log" } elseif ($UV) { "DropSweatShot-$Scene-43.log" } elseif ($Posed -or $AnimSeconds -ge 0) { "DropSweatShot-$Scene-42$(if ($Posed) { '-posed' }).log" } elseif ($Masked -or $Micro -ge 0) { "DropSweatShot-$Scene-41.log" } elseif ($Niagara) { "DropSweatShot-$Scene-$Niagara.log" } else { "DropSweatShot-$Scene.log" })
     # -Scene map : carte de démonstration générée par -Content, ouverte telle quelle
     $map = $(if ($Scene -eq 'map') { '/Game/DropSweatDemo/L_DropSweat_Demo' } else { '/Engine/Maps/Entry' })
-    $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-windowed',
+    $shotArgs = @("`"$project`"", "$map`?game=/Script/DropSweatHost.DropSweatShotMode", '-game', '-RenderOffscreen', '-ForceRes',
         '-resx=1280', '-resy=800', "-DropSweatShot=`"$out`"", "-DropSweatScene=$Scene", '-DropSweatAnim', '-unattended', '-nosplash', "-log=$logName")
     if ($Niagara) { $shotArgs += "-DropSweatNiagara=$Niagara" }
     if ($Binding) { $shotArgs += "-DropSweatBinding=$Binding" }
@@ -180,7 +180,7 @@ if ($Bench) {
     $trace = Join-Path $out "bench-$tag.utrace"
     if (Test-Path $trace) { Remove-Item $trace }
     $logName = "DropSweatBench-$tag.log"
-    $benchArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatShotMode', '-game', '-windowed', '-ForceRes',
+    $benchArgs = @("`"$project`"", '/Engine/Maps/Entry?game=/Script/DropSweatHost.DropSweatShotMode', '-game', '-RenderOffscreen', '-ForceRes',
         '-resx=2560', '-resy=1440', "-DropSweatScene=$Scene", "-DropSweatBench=$BenchFrames", '-unattended', '-nosplash', "-log=$logName",
         "-dpcvars=r.VSync=0,t.MaxFPS=0$(if ($CVars) { ",$CVars" })")
     if (-not $NoTrace) {
@@ -324,7 +324,7 @@ if ($Witness) {
     $tag = $Config.ToLower() + $(if ($Niagara) { "-niagara-$Niagara" } else { '-ism' })
     $out = Join-Path (Split-Path -Parent $root) "tools\dist-check\out\ue\$tag"
     New-Item -ItemType Directory -Force $out | Out-Null
-    $wArgs = @('-DropSweatWitness', "-DropSweatShot=`"$out`"", '-windowed', '-resx=1280', '-resy=800', '-unattended', '-nosplash')
+    $wArgs = @('-DropSweatWitness', "-DropSweatShot=`"$out`"", '-RenderOffscreen', '-ForceRes', '-resx=1280', '-resy=800', '-unattended', '-nosplash')
     if ($Niagara) { $wArgs += "-DropSweatNiagara=$Niagara" }
     Write-Host "Lancement témoin autonome ($tag) : $exe"
     $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -ArgumentList $wArgs -PassThru -Wait

@@ -450,6 +450,18 @@ void ADropSweatShotMode::StartPlay()
 		Target = Bounds.Origin;
 		Eye = Target + ToUE(0.45, 0.35, 1.0).GetSafeNormal() * (Bounds.SphereRadius * 1.1 / FMath::Tan(FMath::DegreesToRadians(17.5)));
 	}
+	// -DropSweatCamera=ex,ey,ez,tx,ty,tz (jalon 6.7) : œil et cible, en mètres dans le repère du modèle glTF
+	FString CameraArg;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatCamera="), CameraArg, false))
+	{
+		TArray<FString> C;
+		CameraArg.ParseIntoArray(C, TEXT(","));
+		if (C.Num() == 6)
+		{
+			Eye = ToUE(FCString::Atod(*C[0]), FCString::Atod(*C[1]), FCString::Atod(*C[2]));
+			Target = ToUE(FCString::Atod(*C[3]), FCString::Atod(*C[4]), FCString::Atod(*C[5]));
+		}
+	}
 	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharLook || bBindingScene ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
 	CameraActor = CamC->GetOwner();
@@ -466,6 +478,11 @@ void ADropSweatShotMode::StartPlay()
 	if (BenchFrames > 0)
 	{
 		StartBench();
+		return;
+	}
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatFilm="), FilmFrames) && FilmFrames > 0)
+	{
+		StartFilm();
 		return;
 	}
 	if (bLodSweep)
@@ -571,6 +588,11 @@ void ADropSweatShotMode::Tick(float DeltaSeconds)
 		TickBench();
 		return;
 	}
+	if (FilmFrames > 0)
+	{
+		if (Drops) TickFilm(DeltaSeconds);
+		return;
+	}
 	if (bLodSweep)
 	{
 		if (Drops) TickLodSweep();
@@ -659,6 +681,15 @@ void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaS
 					++WitnessSkinnedChecks;
 				}
 			}
+		}
+		return;
+	}
+	if (FilmFrames > 0 && Body && Frames >= SettleFrames)
+	{
+		if (const double Lag = Drops->MeasureSkeletonLag(); Lag > MaxLag)
+		{
+			MaxLag = Lag;
+			SkinnedFrames = Frames - SettleFrames; // film : image du plus grand retard
 		}
 		return;
 	}
@@ -847,6 +878,68 @@ void ADropSweatShotMode::LogNiagara() const
 			NiagaraFrames, SplashImpacts, SplashBorn, SplashCountMismatch, SplashMaxParticles, SplashMaxPos, SplashMaxConeAngle,
 			SplashBorn ? SplashMinSpeed : 0.0, SplashMaxSpeed, NiagaraPushMs);
 	}
+}
+
+// ---------------------------------------------------------------- film image par image (jalon 6.7)
+
+float ADropSweatShotMode::FilmValue(const TArray<FVector2f>& Keys, float T)
+{
+	for (int32 K = 1; K < Keys.Num(); ++K)
+	{
+		if (T < Keys[K].X) return FMath::GetMappedRangeValueClamped(FVector2f(Keys[K - 1].X, Keys[K].X), FVector2f(Keys[K - 1].Y, Keys[K].Y), T);
+	}
+	return Keys.Last().Y;
+}
+
+void ADropSweatShotMode::StartFilm()
+{
+	auto Read = [](const TCHAR* Name, TArray<FVector2f>& Keys)
+	{
+		FString Arg;
+		if (!FParse::Value(FCommandLine::Get(), Name, Arg, false)) return;
+		TArray<FString> Parts;
+		Arg.ParseIntoArray(Parts, TEXT(","));
+		for (const FString& P : Parts)
+		{
+			FString T, V;
+			if (P.Split(TEXT(":"), &T, &V)) Keys.Add(FVector2f(FCString::Atof(*T), FCString::Atof(*V)));
+		}
+	};
+	Read(TEXT("DropSweatFilmFrost="), FilmFrost);
+	Read(TEXT("DropSweatFilmDryness="), FilmDryness);
+	GNearClippingPlane = 0.5f; // les gros plans passent sous les 10 cm du réglage par défaut
+	Drops->PrepareFrost();
+	Drops->bAutoPlay = false;
+	Drops->Seek(Times.Num() ? Times[0] : 0.f);
+	if (Body && Drops->GetClipTime() >= 0.f) Body->SetPosition(Drops->GetClipTime(), false);
+	if (FilmFrost.Num()) Drops->Frost = FilmValue(FilmFrost, 0.f);
+	if (FilmDryness.Num()) Drops->Dryness = FilmValue(FilmDryness, 0.f);
+}
+
+void ADropSweatShotMode::TickFilm(float DeltaSeconds)
+{
+	if (GShaderCompilingManager && GShaderCompilingManager->IsCompiling()) return;
+	// convergence sur la première image, puis une capture par image du jeu : pas fixe imposé par -benchmark -fps=N
+	if (++Frames < SettleFrames) return;
+	const int32 Index = Frames - SettleFrames;
+	if (Index == 0)
+	{
+		Drops->bAutoPlay = true;
+		if (Body) Body->SetPlayRate(1.f);
+		UE_LOG(LogDropSweatShot, Display, TEXT("film : %d images au pas de %.5f s, depuis τ %.3f s"), FilmFrames, DeltaSeconds, Drops->LoopTime);
+	}
+	if (Index >= FilmFrames)
+	{
+		UE_LOG(LogDropSweatShot, Display, TEXT("film : fin à τ %.3f s, %d gouttes, retard max au squelette %.3g cm (image %d)"), Drops->LoopTime, Drops->GetStatInstances(), MaxLag, SkinnedFrames);
+		FilmFrames = 0;
+		Drops = nullptr;
+		FPlatformMisc::RequestExit(false, TEXT("DropSweatFilm"));
+		return;
+	}
+	const float T = Index * DeltaSeconds;
+	if (FilmFrost.Num()) Drops->Frost = FilmValue(FilmFrost, T);
+	if (FilmDryness.Num()) Drops->Dryness = FilmValue(FilmDryness, T);
+	FScreenshotRequest::RequestScreenshot(FPaths::Combine(OutDir, FString::Printf(TEXT("f%04d.png"), Index)), false, false);
 }
 
 // ---------------------------------------------------------------- banc de mesure (jalon 3.8)

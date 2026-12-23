@@ -505,7 +505,62 @@ def installe():
             yield from cmd('weather', set='GroundWetness', value=v); yield from wait(.8); yield from capture(f'apres-pluie-{vue}-{nom}')
 
 
-MODES = {'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Jalon 6.7 : films de recette, une capture par image. À lancer avec --arg -benchmark --arg -fps=30 (pas fixe).
+PIECES = {  # vue, ralenti (dilatation du temps), touches tenues pendant le film
+    'vitre': ('vitre-0.6m', 1.0, None), 'vitre-lent': ('vitre-0.6m', .1, None),
+    'pierre': ('appui-0.6m', 1.0, None), 'pierre-lent': ('appui-0.6m', .1, None),
+    'visage': ('perso-1.1m', 1.0, None), 'visage-lent': ('perso-1.1m', .1, None),
+    'visage-3.5m': ('perso-3.5m', 1.0, None), 'course-3.5m': ('perso-3.5m', 1.0, 'course'), 'course-1.1m': ('perso-1.1m', 1.0, 'course'),
+}
+
+
+def cadrer(nom):
+    kind, p = PRISES[nom]
+    if kind == 'vol': yield from cmd('flyto', **p)
+    else:
+        yield from cmd('teleport', x=0, y=1320, z=93, value=-90); yield from wait(1.5)
+        z = float(state().get('zoom_target_cm') or 350)
+        yield from cmd('look', value=90, pitch=-4)
+        if abs(z - p) > 1: yield from cmd('zoom', value=(z - p) / 40.0)
+    yield from wait(3)
+
+
+def film():
+    n = int(os.environ.get('ESSAI_IMAGES', '300'))
+    yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '12'))); yield from cmd('weather', preset='orage', transition=0)
+    poser()
+    # appui : vrai calcaire du lot 6.4b ; vitre : film d'eau du lot 6.3c
+    pierre_ = S['supports']['appui'].get_editor_property('carrier'); pierre_.set_material(0, charger('MI_EssaiPierre')); pierre_.set_visibility(True, False)
+    mid = pierre_.create_dynamic_material_instance(0)
+    for k, v in MATIERES['apres'].items(): mid.set_scalar_parameter_value('DropSweat_' + k, v)
+    vitre_ = S['supports']['vitre'].get_editor_property('carrier'); vitre_.set_material(0, charger('M_EssaiFilmHumide')); vitre_.set_visibility(True, False)
+    yield from wait(12)
+    for nom in os.environ.get('ESSAI_PRISES', ','.join(PIECES)).split(','):
+        vue_, vitesse, geste = PIECES[nom]; d = CAP / nom; d.mkdir(exist_ok=True)
+        yield from cadrer(vue_)
+        unreal.GameplayStatics.set_global_time_dilation(S['world'], vitesse)
+        for i in range(n):
+            if geste and i in (60, 150, 180): yield from cmd('keys', keys={60: ['S', 'LeftShift'], 150: ['Q'], 180: []}[i], duration=3)
+            console('Shot filename=' + (d / f'f{i:04d}.png').as_posix() + ' -nosuffix'); yield
+        unreal.GameplayStatics.set_global_time_dilation(S['world'], 1.0)
+        q = state(); R['releves'].setdefault('films', []).append({'piece': nom, 'gouttes': releve(), 'camera': q.get('camera_position'), 'distance_cm': q.get('camera_distance_cm'),
+            'fov': q.get('camera_fov'), 'pluie': (q.get('weather_v17') or {}).get('rain')}); save()
+        yield from wait(2)
+        R['captures'].append(f'{nom} : {len(list(d.glob("f*.png")))} images'); save()
+
+
+def eclair():
+    """Gouttes du visage pendant un éclair, passe translucide séparée (réglage du jeu) puis non : la brume les couvre-t-elle ?"""
+    yield from cmd('hour', value=12); yield from cmd('weather', preset='orage', transition=0); poser(); yield from wait(12)
+    yield from cadrer('perso-1.1m')
+    for v in (1, 0):
+        console(f'r.SeparateTranslucency {v}'); yield from wait(2)
+        d = CAP / f'separee{v}'; d.mkdir(exist_ok=True); yield from cmd('weather', strike=1)
+        for i in range(40): console('Shot filename=' + (d / f'f{i:04d}.png').as_posix() + ' -nosuffix'); yield
+        yield from wait(4)
+
+
+MODES = {'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

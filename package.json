@@ -25,6 +25,7 @@
     "golden": "node --experimental-strip-types --no-warnings tools/golden/update.ts",
     "bake": "node --experimental-strip-types --no-warnings tools/bake/loop.ts",
     "example": "pnpm --filter example-minimal dev",
+    "assets": "node tools/assets.mjs",
     "envmap": "node tools/envmap/dump.mjs",
     "character": "node --experimental-strip-types --no-warnings tools/character/make.ts",
     "plant": "node --experimental-strip-types --no-warnings tools/plant/make.ts",

@@ -6,8 +6,16 @@ le journal des mesures et décisions dans [docs/JOURNAL.md](docs/JOURNAL.md).
 
 ## Démarrage
 
+Il faut Node 22, pnpm 11 et Chrome. Unreal Engine 5.9 sert au plugin : `unreal/build.ps1` le trouve seul, ou prend
+`-Engine <dossier>`. Rust et sa cible `wasm32-unknown-unknown` servent seulement à recompiler ou à vérifier le solveur
+WebAssembly, déjà présent dans le dépôt. Python avec OpenCV sert seulement au montage des films (`tools/film`).
+
+Les modèles et boucles d'exemple ne sont pas dans Git. Après un clone, `pnpm assets` les fabrique, toujours à l'octet
+près. Sans eux, la scène `glb` du Studio, les contrôles `tools/dist-check/run-*` et `unreal/build.ps1 -Content` s'arrêtent.
+
 ```powershell
 pnpm i
+pnpm assets     # modèles et boucles d'exemple (5 à 8 min, une fois après le clone)
 pnpm dev        # Studio sur http://localhost:5177
 pnpm test       # tests unitaires (vitest)
 pnpm bench      # banc de mesure du solveur
@@ -222,8 +230,8 @@ UV à un maillage qui n'en a pas.
 
 Paquet publié : `three@0.187.0` en dépendance pair. `@drop-sweat/format`, et pour le mode live `@drop-sweat/core` et
 `@drop-sweat/bake`, sont inclus dans le module (ils ne sont pas publiés). Les types utiles de format sont réexportés
-(`DsweatMeta`, `ImpactEvent`, …). Le module fait 162 Ko non minifié (51 Ko gzip). Grâce à `sideEffects: false`, une
-application qui n'importe que le lecteur n'embarque pas le solveur (44 Ko après élagage).
+(`DsweatMeta`, `ImpactEvent`, …). Le module fait 244 Ko non minifié (76 Ko gzip). Grâce à `sideEffects: false`, une
+application qui n'importe que le lecteur n'embarque pas le solveur : 79 Ko minifiés, 26 Ko gzip.
 
 ## Organisation
 

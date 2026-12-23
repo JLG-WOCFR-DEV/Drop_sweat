@@ -18,6 +18,9 @@
 //     [-DropSweatLodSweep] (jalon 3.8 : caméra reculée puis rapprochée par paliers le long de son axe, niveau de détail
 //     choisi par le composant ; à chaque palier px/mm, niveau, gouttes et paramètres d'humidité du support au journal,
 //     une capture à l'entrée de chaque niveau)
+//     [-DropSweatFilm=images -benchmark -fps=N] (jalon 6.7 : une capture par image à pas fixe, f0000.png…, depuis le
+//     premier instant ; [-DropSweatFilmFrost=t:v,…] et [-DropSweatFilmDryness=t:v,…] : valeurs selon le temps du film ;
+//     [-DropSweatCamera=ex,ey,ez,tx,ty,tz] : œil et cible en mètres, repère du glTF ; lancé par tools/film/film.mjs)
 // Hors -DropSweatLodSweep, le niveau 0 est imposé : les captures de comparaison gardent toutes les gouttes.
 // La capture attend la fin des compilations de shaders à la demande, puis 90 images de convergence (TSR, Lumen).
 #pragma once
@@ -98,6 +101,14 @@ private:
 	// Niagara seul : particules contre poses du rendu ISM, après tous les ticks (Niagara tique en dernier)
 	bool bNiagaraDrops = false;
 	float AnimSeconds = 1.f;
+
+	// film image par image (jalon 6.7)
+	int32 FilmFrames = 0;
+	TArray<FVector2f> FilmFrost;
+	TArray<FVector2f> FilmDryness;
+	static float FilmValue(const TArray<FVector2f>& Keys, float T);
+	void StartFilm();
+	void TickFilm(float DeltaSeconds);
 
 	// banc de mesure (jalon 3.8) : lecture continue, phases « on » (niveau 0) et « off » (niveau 2), régions de trace
 	int32 BenchFrames = 0;

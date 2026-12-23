@@ -42,7 +42,7 @@ for (const [srcRel, dstName] of assetSources) {
 }
 
 // 3. Install isolated consumer via pnpm --ignore-workspace (unpacked from tarball, zero workspace symlinks), typecheck & build with --base ./
-run('pnpm install --ignore-workspace', consumerDir);
+run('pnpm install --ignore-workspace --force', consumerDir);
 run('pnpm run typecheck', consumerDir);
 run('pnpm run build', consumerDir);
 

@@ -44,3 +44,4 @@ unreal/DropSweatHost/Build/
 unreal/target/
 # sorties de l'essai en jeu (captures du jeu, journaux) : jamais versionnées
 tools/raider-trial/out/
+tools/film/out/

@@ -3839,3 +3839,45 @@ Limites : pas de retour en arrière image par image. Changer un réglage du solv
 instant qu'elle. La comparaison n'est pas enregistrée dans le projet.
 
 Lot suivant : 6.7.
+
+## 2026-12-23 — Jalon 6.7 : recette finale, EN COURS (mise en pause)
+
+Pause demandée par l'utilisateur. Aucun verdict n'est rendu. Le code du plugin et du lecteur n'a pas changé depuis `56b4f07`.
+
+Outils ajoutés : `pnpm assets`, `tools/film` (films WebGPU, Unreal et WebGL2 côte à côte), option `-DropSweatFilm` de l'hôte, modes
+`film` et `eclair` de l'essai Raider. `build.ps1 -Shots`, `-Bench` et `-Witness` n'ouvrent plus de fenêtre.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Clone Web neuf | réussi | 181 tests, types, lint, 41/41, parité exacte, `run-web`, `run-material`, `run-cycles`, `test-studio-61a` |
+| `pnpm assets` dans ce clone | réussi | 11 fichiers identiques à l'octet, 7 min 25 s |
+| Clone Unreal neuf | réussi après `pnpm assets` | 40 tests, paquets Development et Shipping, 4 témoins, 0 écart Niagara |
+| `run-pipeline.mjs` | réussi | 19/19, captures hors écran |
+| `run-studio.mjs`, seul | réussi | 49/49 |
+| `build.ps1 -Cycles` | terminé, code 0 | rapport `cycles-ue-20261223-221001.json`, à relire |
+| `bench:live` | mesuré | canette 2,1 ms ; tête 4,2 ms ; tête skinnée 5,5 ms (budget 4) |
+| `-Load plant`, 1, 10, 50 | réussi, réussi, échoué | p95 du composant 0,065, 0,204, 0,916 ms ; fil de jeu +0,16, +0,40, +2,40 ms pour 1,0 |
+| `-Load character`, 1 et 10 | réussi, échoué | fil de jeu au p95 : +1,04 et +2,74 ms pour 1,5 |
+| `-Load mixed` | non mesuré | arrêté en cours pour la pause |
+| `run-load.mjs`, WebGPU et WebGL2 | non mesuré | |
+| Films du démonstrateur | regardés | mêmes gouttes aux mêmes instants dans les trois rendus |
+
+Défauts trouvés, non corrigés ici (la fiche l'interdit) :
+
+- Feuille : goutte couchée au bord, dans les trois rendus. Lot 6.4d.
+- Canette, Web : trous de la buée étirés et rangés en lignes. Lot 6.4e.
+- Raider, visage à 1,1 m : gouttes noires pendant un éclair naturel. Nouvelle fiche 6.4i, cause supposée, non prouvée.
+- Raider, vitre : gouttes présentes mais invisibles sous l'orage. Personnage à 3,5 m : rien de visible.
+- Vitre sur le Web : gouttes fixes trop rondes, coulures presque droites, trace à peine visible.
+- Gel d'une goutte qui court : un saut de 0,58 cm au plus, sur une seule image, dans les deux moteurs. Lot 6.1b.
+
+Échec en route : la course du personnage n'a pas été filmée. Le script envoyait W et A, le jeu attend ZQSD. Corrigé, non rejoué.
+
+Pour reprendre :
+
+1. `bash target/reprise-67/bancs.sh`, seul : charge `mixed`, charge Web, puis film de la course.
+2. Vérifier le mode live et les deux README : retirer les vieilles mesures (plugin : « Coûts mesurés » ; racine : coûts de `bench:live`),
+   garder les seules configurations vérifiées, écrire la limite de la boucle rejouée dans Unreal.
+3. Écrire le dossier de livraison (SHA-256, cadrages de `tools/film/out/cadrages.json`, temps, écarts entre moteurs) et le tableau
+   de verdicts avec la colonne « Livraison B ».
+4. Cocher le GUIDE et le plan, faire le commit `Jalon 6.7 : décision de livraison B`, supprimer `target/B67` et le clone Web temporaire.
