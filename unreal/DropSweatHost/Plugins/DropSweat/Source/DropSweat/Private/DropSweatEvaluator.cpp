@@ -435,7 +435,16 @@ int32 FDropSweatEvaluator::EvalTrack(int32 J, double Tt, double Intensity, const
 			if (U1 + V1 > 1) { const double S = 1 / (U1 + V1); U1 *= S; V1 *= S; }
 			if (U2 + V2 > 1) { const double S = 1 / (U2 + V2); U2 *= S; V2 *= S; }
 			Surface.Position(A.Tri, U1, V1, P1); Surface.Normal(A.Tri, U1, V1, N1);
-			Surface.Position(B.Tri, U2, V2, P2); Surface.Normal(B.Tri, U2, V2, N2);
+			// goutte posée (plus de 90 % des gouttes) : même point aux deux clés, même résultat sans le relire
+			if (A.Tri == B.Tri && A.U == B.U && A.V == B.V)
+			{
+				FMemory::Memcpy(P2, P1, sizeof(P1));
+				FMemory::Memcpy(N2, N1, sizeof(N1));
+			}
+			else
+			{
+				Surface.Position(B.Tri, U2, V2, P2); Surface.Normal(B.Tri, U2, V2, N2);
+			}
 			const double X = P1[0] + (P2[0] - P1[0]) * F, Y = P1[1] + (P2[1] - P1[1]) * F, Z = P1[2] + (P2[2] - P1[2]) * F;
 			double Nx = N1[0] + (N2[0] - N1[0]) * F, Ny = N1[1] + (N2[1] - N1[1]) * F, Nz = N1[2] + (N2[2] - N1[2]) * F;
 			double Nl = Len3(Nx, Ny, Nz);

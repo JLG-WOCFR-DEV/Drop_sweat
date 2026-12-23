@@ -229,16 +229,17 @@ Pour la logique de jeu, `GetCurrentFrame()` et l'événement `OnEvaluated` donne
 du support, en cm. On y trouve les positions, les rayons et les impacts de l'image, par exemple pour jouer un son de
 goutte.
 
-**Évaluation en tâche de fond (support statique).** En jeu, quand la cible n'est pas un maillage skinné, une seconde
-fonction de tick du composant (`TG_PrePhysics`) lance dans une tâche l'évaluation de la trame, le gel et la
-préparation des instances. Le tick principal (`TG_PostUpdateWork`, inchangé) attend la tâche, diffuse `OnEvaluated`,
+**Évaluation en tâche de fond.** En jeu, une fonction de tick à part lance dans une tâche l'évaluation de la trame, le
+gel et la préparation des instances. Support statique : elle part en `TG_PrePhysics`. Support skinné : elle part au
+début de `TG_PostUpdateWork`, quand la pose de l'image est connue, et tous les personnages s'évaluent en même temps. Le tick principal (`TG_PostUpdateWork`, inchangé) attend la tâche, diffuse `OnEvaluated`,
 écrit les ISM et règle les matériaux. Le fil de jeu ne paie que le lancement, l'attente et l'écriture ISM.
 
-- Une propriété changée par le jeu après `TG_PrePhysics` (`Intensity`, `Dryness`, `Frost`, `ForcedLod`…) compte à
-  l'image suivante.
+- Support statique : une propriété changée par le jeu après `TG_PrePhysics` (`Intensity`, `Dryness`, `Frost`,
+  `ForcedLod`…) compte à l'image suivante.
 - `Seek` et `Refresh` concluent d'abord l'évaluation en cours.
 - `GetCurrentFrame()` appelé pendant l'évaluation attend la tâche.
-- Un support skinné reste évalué dans le tick principal, après sa pose.
+- Support skinné : aucun retard sur la pose. Si le jeu corrige la pose dans un tick de `TG_PostUpdateWork`, déclarer ce
+  tick comme prérequis du composant (`AddTickPrerequisite…`) : l'évaluation passe alors après lui, dans le tick principal.
 - `DropSweat.Async=0` remet tout dans le tick principal, comme avant.
 
 ### Mesurer
@@ -281,7 +282,7 @@ préparation des instances. Le tick principal (`TG_PostUpdateWork`, inchangé) a
   | `DropSweat.UploadGap` | 8 | Deux plages réécrites séparées d'au plus ce nombre d'emplacements propres sont fusionnées en un appel. |
   | `DropSweat.InstanceParallel` | 3 | 0 : un fil ; 1 : poses en parallèle pendant l'attribution des emplacements, écriture sur un fil ; 2 : attribution, puis poses et écriture en parallèle ; 3 : comme 1, écriture en parallèle. |
   | `DropSweat.EvalChunks` | −1 | Blocs de l'évaluation des pistes : −1 automatique (jusqu'à 4 par fil), 1 un seul fil. |
-  | `DropSweat.Async` | 1 | Évaluation en tâche de fond d'un support non skinné, en jeu (voir plus haut). 0 : tout dans le tick du composant. |
+  | `DropSweat.Async` | 1 | Évaluation en tâche de fond, en jeu (voir plus haut). 0 : tout dans le tick du composant. |
 - **Balayage des niveaux** : `build.ps1 -Shots -LodSweep -Scene character`. La caméra recule de 0,45 à 20 m puis
   revient. Le journal donne une ligne par palier (px/mm, niveau, gouttes, `WetOverride`, `MicroMask`), et une capture
   est prise à l'entrée de chaque niveau (`tools/shots/out/ue38/ue-char-lod*.png`).
@@ -369,6 +370,15 @@ du fil de jeu.
 - Le contrôle Niagara (gouttes et éclaboussures) ne trouve aucun écart.
 - Le GPU était partagé pendant ces mesures : les coûts GPU des gouttes vont de 0,10 à 0,81 ms selon le passage et ne
   sont pas exploitables. Les mesures précédentes, plus calmes, donnaient 0,20 à 0,25 ms.
+
+Personnages en tâche de fond (23 décembre 2026, lot 6.5d, banc `-Load`, poste occupé). Composant, moyenne / p95 en ms,
+matériaux compris :
+
+| Personnages | Gouttes | Avant | Après |
+| --- | --- | --- | --- |
+| 1 | 2 991 | 0,58 / 0,80 | 0,49 / 0,65 |
+| 2 | 4 522 | 1,04 / 1,38 | 0,64 / 0,86 |
+| 10 (4 au niveau 2) | 11 986 | 3,5 / 4,4 | 1,2 / 1,6 |
 
 Matériaux comptés (16 décembre 2026, lot 6.3a). Jusqu'ici, `UpdateMaterials()` tournait hors des compteurs du
 composant : **les tableaux précédents n'incluent pas les matériaux**. Le composant compte maintenant évaluation,

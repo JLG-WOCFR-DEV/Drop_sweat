@@ -33,7 +33,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs) |
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (21 contrôles, 1 min) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -98,6 +98,10 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | `renderer.info` de Three hors de `setAnimationLoop` | Remis à zéro seulement par la boucle d'animation : compteurs cumulés d'une image à l'autre. `info.autoReset = false` puis `info.reset()` avant chaque rendu |
 | Temps GPU WebGPU de Three 0.187 avec des gouttes | La réfraction (`viewportTexture`) coupe la passe pour copier l'image ; la reprise réécrit les mêmes requêtes et seul le dernier morceau est compté. Le banc (`load.ts`) fait écrire à la reprise la seule fin. WebGL2 n'est pas touché |
 | `viewportSharedTexture` dans plusieurs matériaux | Une copie de l'écran par matériau et par rendu, malgré son nom : la texture est partagée, pas la copie. Un seul nœud `viewportTexture` et `.sample(uv)` dans chaque matériau |
+| Attente d'une tâche par le fil de jeu, un composant après l'autre | Les coûts s'additionnent. Lancer toutes les tâches d'abord : fonction de tick à part, `bHighPriority`, prérequis du tick qui reprend |
+| `BatchUpdateInstancesTransforms` à deux poses | Convertit chaque pose en matrice sur le fil de jeu. Préparer les matrices dans la tâche, copier `PerInstancePrevTransform`, puis `BatchUpdateInstancesData` |
+| `-Load` quand un autre Unreal tourne | Attend jusqu'à 30 min. Pour une mesure bruitée assumée, lancer `UnrealEditor.exe` avec les mêmes arguments |
+| Captures `-Shots` animées comparées entre deux lancements | L'instant varie : ajouter `-UseFixedTimeStep -FPS=60` |
 | Champ de gouttes vide | Il déclenchait quand même la copie de l'image entière : `DropField.commit` règle maintenant `visible` |
 | Vite 8 | `build.rollupOptions` est déprécié : `build.rolldownOptions` |
 | Consommateur isolé après un changement du paquet | Même version, donc même nom d'archive : `pnpm install --force`, sinon l'ancienne archive reste installée |
@@ -147,8 +151,8 @@ Cocher ici, détailler dans le journal.
 | 6.4h Sol mouillé de Raider | fait (22 décembre) dans la copie : `materiau_sol.py`, installation à lancer dans le vrai projet |
 | 6.5h Web, évaluation des supports visibles | fait : 5,1 → 1,9 ms au p95 pour 35 plantes visibles, sortie identique au bit près |
 | 6.5f GPU, gouttes | fait (23 décembre) : une copie du fond par rendu au lieu d'une par support, 7,4 → 1,0 ms pour 50 plantes en WebGPU |
-| **6.5d Unreal, pose** | **à faire, lot suivant** |
-| 6.5e Web, humidité | à faire, après 6.5d : 1,09 ms à 50 plantes pour un seuil de 0,4 |
+| 6.5d Unreal, pose | fait (23 décembre) : personnages évalués en même temps, en tâche de fond. Composant à 10 personnages, 3,5 → 1,2 ms ; image identique |
+| **6.5e Web, humidité** | **à faire, lot suivant** : 1,09 ms à 50 plantes pour un seuil de 0,4 |
 | 6.6a Projet enregistré | à faire : passe avant les effets optionnels (réglages perdus à chaque fermeture) |
 | 6.4c à 6.4f Effets optionnels | selon décision après 6.4b |
 | 6.6b, 6.6c | à faire |
@@ -242,6 +246,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Un support invisible ne coûte rien, n'émet rien, et revient avec la même image | `robustness.test.ts` (6.5a), `DropSweat.Robust.Pause`, `NeverRendered` |
 | Un évaluateur déjà utilisé donne la même image qu'un neuf (surfaces gardées, 6.5h) | `packages/format/test/robustness.test.ts`, `cycles.test.ts` |
 | Une seule copie du fond par rendu, quel que soit le nombre de supports | `robustness.test.ts` (6.5f) |
+| Un personnage évalué en tâche de fond suit la pose de l'image, sans retard ; ses vecteurs de mouvement partent de l'image d'avant | `DropSweat.Skinning.Async` |
 | Aucune goutte visible n'est sautée | `robustness.test.ts` : 1 500 orientations de caméra |
 | Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |

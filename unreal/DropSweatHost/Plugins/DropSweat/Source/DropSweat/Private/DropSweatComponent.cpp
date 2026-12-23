@@ -35,10 +35,11 @@ DECLARE_CYCLE_STAT(TEXT("DropSweat Instances"), STAT_DropSweatInstances, STATGRO
 DECLARE_CYCLE_STAT(TEXT("DropSweat Materials"), STAT_DropSweatMaterials, STATGROUP_DropSweat);
 DECLARE_DWORD_ACCUMULATOR_STAT(TEXT("DropSweat Drops"), STAT_DropSweatDrops, STATGROUP_DropSweat);
 
-// évaluation en tâche de fond d'un support non skinné, lancée en TG_PrePhysics et reprise en TG_PostUpdateWork
+// évaluation en tâche de fond, reprise en TG_PostUpdateWork ; lancée en TG_PrePhysics pour un support non skinné, au début
+// de TG_PostUpdateWork (pose de l'image connue) pour un support squelettique : plusieurs personnages en même temps
 static int32 GDropSweatAsync = 1;
 static FAutoConsoleVariableRef CVarDropSweatAsync(TEXT("DropSweat.Async"), GDropSweatAsync,
-	TEXT("1 : évaluation et préparation des instances d'un support non skinné en tâche de fond pendant l'image (jeu seulement) ; 0 : tout dans le tick du composant."));
+	TEXT("1 : évaluation et préparation des instances en tâche de fond pendant l'image (jeu seulement) ; 0 : tout dans le tick du composant."));
 
 namespace
 {
@@ -105,6 +106,11 @@ UDropSweatComponent::UDropSweatComponent()
 	KickTick.bCanEverTick = true;
 	KickTick.bStartWithTickEnabled = true;
 	KickTick.TickGroup = TG_PrePhysics;
+	SkinnedKickTick.bCanEverTick = true;
+	SkinnedKickTick.bStartWithTickEnabled = true;
+	SkinnedKickTick.TickGroup = TG_PostUpdateWork;
+	SkinnedKickTick.bHighPriority = true; // tous les lancements du groupe passent avant la première reprise
+	SkinnedKickTick.bAfterPose = true;
 	bTickInEditor = true;
 	bAutoActivate = true;
 }
@@ -234,19 +240,22 @@ bool UDropSweatComponent::IsTargetSkinned() const
 void UDropSweatComponent::RegisterComponentTickFunctions(bool bRegister)
 {
 	Super::RegisterComponentTickFunctions(bRegister);
-	if (bRegister)
+	for (FDropSweatKickTickFunction* Kick : { &KickTick, &SkinnedKickTick })
 	{
-		if (!KickTick.IsTickFunctionRegistered() && SetupActorComponentTickFunction(&KickTick))
+		if (bRegister)
 		{
-			KickTick.Target = this;
-			// la reprise suit toujours le lancement de la même image
-			PrimaryComponentTick.AddPrerequisite(this, KickTick);
+			if (!Kick->IsTickFunctionRegistered() && SetupActorComponentTickFunction(Kick))
+			{
+				Kick->Target = this;
+				// la reprise suit toujours le lancement de la même image
+				PrimaryComponentTick.AddPrerequisite(this, *Kick);
+			}
 		}
-	}
-	else if (KickTick.IsTickFunctionRegistered())
-	{
-		PrimaryComponentTick.RemovePrerequisite(this, KickTick);
-		KickTick.UnRegisterTickFunction();
+		else if (Kick->IsTickFunctionRegistered())
+		{
+			PrimaryComponentTick.RemovePrerequisite(this, *Kick);
+			Kick->UnRegisterTickFunction();
+		}
 	}
 }
 
@@ -262,7 +271,7 @@ void FDropSweatKickTickFunction::ExecuteTick(float DeltaTime, ELevelTick TickTyp
 {
 	FActorComponentTickFunction::ExecuteTickHelper(Target, Target && Target->bTickInEditor, DeltaTime, TickType, [this](float DilatedTime)
 	{
-		Target->KickAsync(DilatedTime);
+		Target->KickAsync(DilatedTime, bAfterPose);
 	});
 }
 
@@ -276,11 +285,23 @@ FName FDropSweatKickTickFunction::DiagnosticContext(bool bDetailed)
 	return FName(TEXT("DropSweatKickAsync"));
 }
 
-void UDropSweatComponent::KickAsync(float DeltaTime)
+bool UDropSweatComponent::HasLatePrerequisite()
+{
+	for (const FTickPrerequisite& P : PrimaryComponentTick.GetPrerequisites())
+	{
+		const FTickFunction* F = P.Get();
+		if (F && F != &KickTick && F != &SkinnedKickTick && FMath::Max(F->TickGroup, F->EndTickGroup) >= TG_PostUpdateWork) return true;
+	}
+	return false;
+}
+
+void UDropSweatComponent::KickAsync(float DeltaTime, bool bAfterPose)
 {
 	const UWorld* World = GetWorld();
 	if (AsyncState != EAsyncState::Idle || GDropSweatAsync <= 0 || !FApp::ShouldUseThreadingForPerformance() || !World || !World->IsGameWorld()) return;
-	if (!PrimaryComponentTick.IsTickFunctionEnabled() || IsTargetSkinned()) return;
+	if (!PrimaryComponentTick.IsTickFunctionEnabled() || IsTargetSkinned() != bAfterPose) return;
+	// le jeu a placé ce composant derrière un tick du même groupe (pose corrigée tard) : le tick principal l'attend, seul
+	if (bAfterPose && HasLatePrerequisite()) return;
 	// tick espacé : la reprise ne suit plus chaque lancement, une seule image de temps serait jouée par intervalle
 	if (PrimaryComponentTick.TickInterval > 0.f) return;
 	const double T0 = FPlatformTime::Seconds();
@@ -1028,6 +1049,7 @@ const IDropSweatSurface& UDropSweatComponent::CurrentSurface()
 
 double UDropSweatComponent::MeasureSkeletonLag()
 {
+	SettleAsync(); // la réévaluation partage l'évaluateur et la surface skinnée
 	if (bPaused || !bSkinnedFrame || !Evaluator || Frame.Num == 0) return 0;
 	const FDropSweatSpace Space = Binding ? Binding->GetSpace() : FallbackSpace();
 	const IDropSweatSurface& Surf = CurrentSurface();
@@ -1287,9 +1309,9 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 			if (SlotTable.IsValidIndex(Frame.Source[I])) SlotTable[Frame.Source[I]] = FSlotEntry{ Stamp, Slot };
 		}
 	};
-	// 3. emplacements. Current, Previous et Custom sont ce que l'ISM a reçu. Une goutte suivie est réécrite si sa pose
+	// 3. emplacements. Current, Matrices, PrevMatrices et Custom sont ce que l'ISM a reçu. Une goutte suivie est réécrite si sa pose
 	// ou ses données ont bougé de plus de la tolérance, ou si sa dernière écriture la montrait en mouvement (la vitesse
-	// de rendu, Current − Previous, doit retomber à zéro) ; sa pose précédente est alors celle que l'ISM affiche. Une
+	// de rendu, Matrices − PrevMatrices, doit retomber à zéro) ; sa pose précédente est alors celle que l'ISM affiche. Une
 	// nouvelle goutte part immobile. Chaque goutte n'écrit que son emplacement : passe parallélisable.
 	const double Tol = FMath::Max(0.0, double(GDropSweatUploadTolerance));
 	auto PrepareSlots = [this]()
@@ -1297,7 +1319,8 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 		for (FSlots* S : { &CapSlots, &SphereSlots })
 		{
 			const int32 Num = S->Current.Num();
-			S->Previous.SetNum(Num);
+			S->Matrices.SetNumZeroed(Num);
+			S->PrevMatrices.SetNumZeroed(Num);
 			S->Custom.SetNumZeroed(Num * 8);
 			S->Settled.SetNumZeroed(Num);
 			S->Hidden.SetNumZeroed(Num);
@@ -1327,7 +1350,9 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 			if (bNear) return;
 		}
 		const FTransform Prev = bReused && !bWasHidden ? S.Current[Slot] : X;
-		S.Previous[Slot] = Prev;
+		// matrices de l'ISM préparées ici, sur les fils de travail : le fil de jeu ne fait que les copier (Flush)
+		S.PrevMatrices[Slot] = Prev.ToMatrixWithScale();
+		S.Matrices[Slot].Transform = X.ToMatrixWithScale();
 		S.Current[Slot] = X;
 		FMemory::Memcpy(Up, C, sizeof(C));
 		// immobile à l'écriture : pose précédente égale (nouvelle goutte) ou à moins de la tolérance
@@ -1362,7 +1387,7 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 		{
 			if (S->Used[K] || S->Hidden[K]) continue;
 			S->Current[K].SetScale3D(FVector::ZeroVector);
-			S->Previous[K] = S->Current[K];
+			S->Matrices[K].Transform = S->PrevMatrices[K] = S->Current[K].ToMatrixWithScale();
 			S->Hidden[K] = 1;
 			S->Settled[K] = 0;
 			S->Dirty[K] = 1;
@@ -1445,18 +1470,13 @@ void UDropSweatComponent::Flush(UInstancedStaticMeshComponent* Ism, FSlots& Slot
 		for (int32 Q = K + 1; Q < Need && Q <= Last + Gap + 1; ++Q) if (Slots.Dirty[Q]) Last = Q;
 		K = Last + 1;
 		const int32 Count = Last - First + 1;
-		if (First == 0 && Count == Need)
+		// même effet que BatchUpdateInstancesTransforms à deux poses, sans la conversion des poses en matrices : la
+		// pose précédente n'a pas d'autre accès, et BatchUpdateInstancesData signale l'emplacement modifié
+		if (Ism->PerInstancePrevTransform.Num() >= First + Count)
 		{
-			Ism->BatchUpdateInstancesTransforms(0, Slots.Current, Slots.Previous, false, false, false);
+			FMemory::Memcpy(&Ism->PerInstancePrevTransform[First], &Slots.PrevMatrices[First], Count * sizeof(FMatrix));
 		}
-		else
-		{
-			RunCurrent.Reset();
-			RunPrevious.Reset();
-			RunCurrent.Append(&Slots.Current[First], Count);
-			RunPrevious.Append(&Slots.Previous[First], Count);
-			Ism->BatchUpdateInstancesTransforms(First, RunCurrent, RunPrevious, false, false, false);
-		}
+		Ism->BatchUpdateInstancesData(First, Count, &Slots.Matrices[First], false, false);
 		Ism->SetCustomData(First, Last, MakeArrayView(&Slots.Custom[First * 8], Count * 8), false);
 		++StatRuns;
 		for (int32 Q = First; Q <= Last; ++Q) StatWritten += Slots.Dirty[Q];

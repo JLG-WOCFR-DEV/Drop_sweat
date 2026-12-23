@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "DropSweatEvaluator.h"
 #include "DropSweatFrost.h"
@@ -13,7 +14,6 @@
 
 class UDropSweatAsset;
 class UDropSweatBinding;
-class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UMeshComponent;
@@ -26,9 +26,10 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnDropSweatEvaluated, const FDropSweatFrame
 class UDropSweatComponent;
 
 /**
- * Lancement anticipé (TG_PrePhysics) de l'évaluation d'un support non skinné : l'évaluation et la préparation des
- * instances tournent dans une tâche pendant le reste de l'image ; le tick principal (TG_PostUpdateWork) l'attend et
- * écrit les instances. Un support skinné garde l'évaluation synchrone après la pose (PLAN §8.3).
+ * Lancement de l'évaluation en tâche de fond : l'évaluation et la préparation des instances tournent dans une tâche ; le
+ * tick principal (TG_PostUpdateWork) l'attend et écrit les instances. Support non skinné : lancée en TG_PrePhysics, elle
+ * occupe le reste de l'image. Support skinné (`bAfterPose`) : lancée au début de TG_PostUpdateWork, après la pose de
+ * l'image (PLAN §8.3), avant toute reprise ; les personnages s'évaluent en même temps au lieu de se suivre.
  */
 USTRUCT()
 struct FDropSweatKickTickFunction : public FTickFunction
@@ -36,6 +37,7 @@ struct FDropSweatKickTickFunction : public FTickFunction
 	GENERATED_BODY()
 
 	UDropSweatComponent* Target = nullptr;
+	bool bAfterPose = false;
 
 	virtual void ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent) override;
 	virtual FString DiagnosticMessage() override;
@@ -306,7 +308,7 @@ public:
 	 */
 	double GetDrawnCapContactAngle() const { return CapMesh ? double(CapMeshContactAngle) : BuiltCapMesh ? BuiltCapContactAngle : GetContactAngle(); }
 
-	/** vrai entre le lancement de l'évaluation en tâche de fond (TG_PrePhysics) et sa reprise (TG_PostUpdateWork) */
+	/** vrai entre le lancement de l'évaluation en tâche de fond et sa reprise (TG_PostUpdateWork) */
 	bool IsAsyncPending() const { return AsyncState == EAsyncState::Launched; }
 
 	/** vrai si la dernière évaluation a suivi la pose d'un maillage squelettique */
@@ -355,8 +357,8 @@ public:
 	virtual void RegisterComponentTickFunctions(bool bRegister) override;
 	virtual void BeginDestroy() override;
 
-	/** lancement anticipé de l'évaluation (FDropSweatKickTickFunction) */
-	void KickAsync(float DeltaTime);
+	/** lancement de l'évaluation (FDropSweatKickTickFunction) ; `bAfterPose` : passe des supports skinnés */
+	void KickAsync(float DeltaTime, bool bAfterPose = false);
 
 private:
 	/** horloge du clip (s) du maillage cible s'il joue un asset d'animation (nœud unique) et que l'asset a un clip */
@@ -404,6 +406,9 @@ private:
 	FEvalJob AsyncJob;
 	double AsyncKickMs = 0;
 	FDropSweatKickTickFunction KickTick;
+	FDropSweatKickTickFunction SkinnedKickTick;
+	/** le tick principal attend un tick de TG_PostUpdateWork ou plus tard, autre que les deux lancements */
+	bool HasLatePrerequisite();
 	bool bFlushPending = false;
 
 	FDropSweatFrame Frame;
@@ -516,17 +521,16 @@ private:
 	{
 		TArray<int32> Free;
 		TArray<FTransform> Current;
-		TArray<FTransform> Previous;
+		/** pose courante et pose précédente de chaque emplacement, au format de l'ISM */
+		TArray<FInstancedStaticMeshInstanceData> Matrices;
+		TArray<FMatrix> PrevMatrices;
 		TArray<float> Custom;
 		TArray<uint8> Used;
-		/** dernière écriture immobile (Previous ≈ Current) ; emplacement écrit vide (échelle nulle) ; à réécrire */
+		/** dernière écriture immobile (pose précédente ≈ courante) ; emplacement écrit vide (échelle nulle) ; à réécrire */
 		TArray<uint8> Settled;
 		TArray<uint8> Hidden;
 		TArray<uint8> Dirty;
 	};
-	/** plage en cours d'écriture (l'API ISM à deux poses prend des TArray entiers) */
-	TArray<FTransform> RunCurrent;
-	TArray<FTransform> RunPrevious;
 	FSlots CapSlots;
 	FSlots SphereSlots;
 	/**

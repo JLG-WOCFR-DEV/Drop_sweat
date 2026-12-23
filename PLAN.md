@@ -896,9 +896,9 @@ Pour la chute, distinguer la géométrie physique du filé artistique. Un allong
 
 ### 14.7 Jalon 6.5 — Optimiser selon le résultat du banc
 
-**Révision du 22 décembre 2026.** Ordre retenu : 6.4b, puis 6.5h, 6.5f, 6.5d, 6.5e, puis 6.6a. Faits : 6.4b, 6.5a, 6.5c, 6.5f, 6.5h, 6.6d. Fermé sans code : 6.5b, son seuil n'est plus atteint. 6.5h, l'évaluation des supports visibles sur le Web, était le premier facteur limitant : 5,1 → 1,9 ms au p95 pour 35 plantes visibles, sans changer un bit du résultat. 6.5f : l'image du fond était copiée une fois par support, elle l'est une fois par rendu ; GPU des gouttes de 50 plantes, 7,4 → 1,0 ms. Les invariants à garder sont au §9 du [guide](docs/etape6/GUIDE.md).
+**Révision du 22 décembre 2026.** Ordre retenu : 6.4b, puis 6.5h, 6.5f, 6.5d, 6.5e, puis 6.6a. Faits : 6.4b, 6.5a, 6.5c, 6.5d, 6.5f, 6.5h, 6.6d. Fermé sans code : 6.5b, son seuil n'est plus atteint. 6.5h, l'évaluation des supports visibles sur le Web, était le premier facteur limitant : 5,1 → 1,9 ms au p95 pour 35 plantes visibles, sans changer un bit du résultat. 6.5f : l'image du fond était copiée une fois par support, elle l'est une fois par rendu ; GPU des gouttes de 50 plantes, 7,4 → 1,0 ms. 6.5d : dans Unreal, les personnages s'évaluent en même temps au lieu de se suivre ; composant à 10 personnages, 3,5 → 1,2 ms, image identique. Les invariants à garder sont au §9 du [guide](docs/etape6/GUIDE.md).
 
-Aucun travail par principe : chaque lot a un seuil d'ouverture chiffré dans [6.5-performance.md](docs/etape6/6.5-performance.md). Les pistes connues sont la pose des personnages, le coût GPU de l'humidité puis des gouttes, et la mémoire.
+Aucun travail par principe : chaque lot a un seuil d'ouverture chiffré dans [6.5-performance.md](docs/etape6/6.5-performance.md). Les pistes connues sont le coût GPU de l'humidité sur le Web, la pose des personnages sur le Web, et la mémoire.
 
 Conserver un changement si son gain dépasse la dispersion des passages, sans hausse du p99, de la mémoire ou du coût sur l'autre moteur. Si tout passe en 6.3, terminer ce jalon avec les mesures seules.
 

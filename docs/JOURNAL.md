@@ -3626,3 +3626,51 @@ ralentissement noté en 6.5h, cause toujours inconnue.
 
 Reste ouvert : les supports hors champ dessinent encore leurs gouttes (environ 0,15 ms sur 50 plantes). L'humidité coûte 1,09 ms
 à 50 plantes, au-dessus du seuil de 6.5e. Lot suivant : 6.5d.
+
+## 2026-12-23 — Lot 6.5d : personnages d'Unreal évalués en même temps
+
+Fait, dans cet ordre de gain :
+
+1. Une seconde fonction de tick (`SkinnedKickTick`, début de `TG_PostUpdateWork`, `bHighPriority`) lance la tâche de chaque
+   personnage quand la pose de l'image est connue. Le tick principal attend et écrit. Les personnages ne se suivent plus.
+2. Les matrices des instances (pose courante et précédente) sont préparées dans la tâche. Le fil de jeu ne fait que les copier.
+3. Une goutte posée ne relit plus la surface pour sa seconde clé : 93,6 % des gouttes du personnage, 95,4 % pour la plante.
+
+Constaté : les deux expériences de la fiche ne servent pas. Le personnage utilise 2 350 sommets du proxy sur 2 546 à chaque
+image : poser les seuls sommets utiles ne gagne rien. Évaluer un personnage éloigné une image sur deux donnerait un retard, et
+n'est plus nécessaire. `-Load` attendait la fin des autres Unreal du poste : passages lancés à la main, courts, avec d'autres
+séances actives.
+
+Composant (évaluation, instances, matériaux), ancien code puis nouveau, 2 560 × 1 440, 400 à 1 000 images par état :
+
+| Scène | Moyenne | p95 | Fil de jeu p95, full − bare | Fil de jeu p99 |
+| --- | --- | --- | --- | --- |
+| 1 personnage | 0,58 → 0,49 ms | 0,80 → 0,65 ms | 1,1 → 0,7 ms | 3,1 → 2,6 ms |
+| 2 personnages | 1,04 → 0,64 ms | 1,38 → 0,86 ms | 1,8 → 1,2 ms | 3,7 → 3,1 ms |
+| 10 personnages | 3,5 → 1,2 ms | 4,4 → 1,6 ms | 5,3 → 2,1 ms | 8,4 → 4,4 ms |
+| `mixed` | 0,56 → 0,47 ms | 0,76 → 0,66 ms | 0,7 → 0,8 ms | 2,7 → 2,9 ms |
+| 50 plantes | 0,47 → 0,42 ms | 0,71 → 0,55 ms | 1,8 → 1,9 ms | 3,7 → 3,6 ms |
+
+Étapes à 10 personnages, moyenne du composant : 2,9 à 3,5 ms au départ, 1,7 ms avec le lancement groupé seul, 1,2 ms avec les
+trois changements. Le premier changement a aussi été comparé dans le même exécutable (`DropSweat.Async` à 0 puis 1, en
+alternance) : 3,6 et 5,7 ms contre 1,7 et 1,7 ms.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Tests Unreal | réussi | 40 / 40 |
+| Nouveau test `DropSweat.Skinning.Async` | réussi | deux personnages animés : retard 0 cm, 49 242 instances suivies, aucune pose précédente fausse |
+| Le test échoue sans la correction | réussi | lancement trop tôt : retard de 1,14 cm ; pose précédente fausse ; prérequis tardif ignoré |
+| Captures animées à pas fixe, tâche de fond contre `DropSweat.Async=0` | réussi | identiques au pixel |
+| Captures fixes, ancien code contre nouveau (personnage, rebord, plante) | réussi | écart moyen de 0,01 à 0,14 sur 255, comme entre deux lancements |
+| `-Cycles`, 10 cycles | échoué | mémoire +2,02 % pour une limite de 2 % |
+| `-Cycles`, 40 cycles | réussi | +0,71 % du 21e au dernier, objets revenus : chauffe, pas de fuite |
+| Fil de jeu, 10 personnages, seuil de 1,5 ms | échoué | 2,1 ms, dont environ 0,7 ms de mise à jour des instances par le moteur en fin d'image |
+
+Le test ne prouve pas l'utilité de `bHighPriority` : sans lui, les deux lancements passaient quand même en premier. Il reste, car
+c'est l'usage prévu par le moteur.
+
+Non mesuré : la règle des trois paires du jalon (une ou deux paires ici), un processeur plus modeste. Paquet Shipping non refait,
+copie de Raider non mise à jour. Une pose changée dans `TG_PostUpdateWork` sans prérequis déclaré n'est pas suivie dans la même
+image ; l'ordre n'était déjà pas garanti avant. TypeScript inchangé, ses tests n'ont pas été relancés.
+
+Reste ouvert : pose des personnages sur le Web (environ 7,5 ms pour 10). Lot suivant : 6.5e.

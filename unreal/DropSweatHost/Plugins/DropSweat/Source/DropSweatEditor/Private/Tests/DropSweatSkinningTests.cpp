@@ -1,11 +1,17 @@
 // Jalon 3.6 : surface skinnée (FDropSweatSkinnedSurface) sur le fichier de référence sphere-sweat.dsweat.
+#include "Animation/AnimSequence.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
+#include "DropSweatComponent.h"
 #include "DropSweatEvaluator.h"
 #include "DropSweatFile.h"
 #include "DropSweatTestUtil.h"
+#include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
+#include "Animation/SkeletalMeshActor.h"
 #include "Misc/AutomationTest.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -190,6 +196,116 @@ bool FDropSweatSkinningEngineTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("appariement exact au repos (< 1e-3 cm)"), MaxPair < 1e-3);
 	TestTrue(TEXT("la pose déplace réellement les sommets (> 5 cm)"), MaxMove > 5.0);
 	TestTrue(TEXT("écart au skinning du moteur < 0,1 mm"), MaxErr < 0.01);
+	return true;
+}
+
+// Lot 6.5d : personnages évalués en tâche de fond. Vraies images d'un monde de jeu, deux personnages animés : les tâches
+// partent ensemble, après la pose de l'image (aucun retard), et la pose précédente des instances est celle de l'image
+// d'avant (vecteurs de mouvement). Derrière un tick tardif demandé par le jeu, l'évaluation attend ce tick.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatSkinningAsyncTest, "DropSweat.Skinning.Async", TestFlags)
+bool FDropSweatSkinningAsyncTest::RunTest(const FString& Parameters)
+{
+	UDropSweatBinding* Binding = LoadObject<UDropSweatBinding>(nullptr, TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character"));
+	USkeletalMesh* Mesh = Binding ? Cast<USkeletalMesh>(Binding->Mesh.LoadSynchronous()) : nullptr;
+	UAnimSequence* Anim = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/DropSweatDemo/Character/SK_Character_Anim.SK_Character_Anim"));
+	if (!TestTrue(TEXT("personnage de démonstration présent (build.ps1 -Content)"), Binding && Mesh && Anim)) return false;
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->BeginPlay();
+	UDropSweatComponent* Drops[2];
+	USkeletalMeshComponent* Bodies[2];
+	for (int32 K = 0; K < 2; ++K)
+	{
+		ASkeletalMeshActor* Actor = World->SpawnActor<ASkeletalMeshActor>(FVector(200.0 * K, 0, 0), FRotator::ZeroRotator);
+		Bodies[K] = Actor->GetSkeletalMeshComponent();
+		Bodies[K]->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		Bodies[K]->SetSkeletalMeshAsset(Mesh);
+		Bodies[K]->PlayAnimation(Anim, true);
+		Drops[K] = NewObject<UDropSweatComponent>(Actor, NAME_None);
+		Drops[K]->Asset = Binding->Asset;
+		Drops[K]->Binding = Binding;
+		Drops[K]->ForcedLod = 0;
+		Drops[K]->bPauseWhenNotRendered = false;
+		Drops[K]->SetupAttachment(Bodies[K]);
+		Drops[K]->RegisterComponent();
+		if (!Actor->HasActorBegunPlay()) Actor->DispatchBeginPlay();
+	}
+	int32 Together = 0;
+	for (int32 K = 0; K < 2; ++K)
+	{
+		Drops[K]->OnEvaluated.AddLambda([&, K](const FDropSweatFrame&) { Together += Drops[1 - K]->IsAsyncPending() ? 1 : 0; });
+	}
+	auto Step = [&]()
+	{
+		++GFrameCounter; // l'ordonnanceur des ticks ne lance une fonction qu'une fois par numéro d'image
+		World->Tick(LEVELTICK_All, 1 / 60.f);
+	};
+	auto Caps = [&]() -> UInstancedStaticMeshComponent*
+	{
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		Drops[0]->GetOwner()->GetComponents(Isms);
+		UInstancedStaticMeshComponent** Found = Isms.FindByPredicate([](const UInstancedStaticMeshComponent* I) { return I->GetInstanceCount() > 100; });
+		return Found ? *Found : nullptr;
+	};
+	for (int32 I = 0; I < 5; ++I) Step();
+
+	constexpr int32 Frames = 20;
+	Together = 0;
+	int32 Async = 0, Moved = 0, Fresh = 0, Wrong = 0;
+	double MaxLag = 0, MaxMove = 0;
+	for (int32 I = 0; I < Frames; ++I)
+	{
+		UInstancedStaticMeshComponent* Ism = Caps();
+		if (!TestTrue(TEXT("calottes présentes"), Ism != nullptr)) break;
+		const TArray<FInstancedStaticMeshInstanceData> Before = Ism->PerInstanceSMData;
+		Step();
+		for (UDropSweatComponent* D : Drops)
+		{
+			Async += D->IsFollowingSkeleton() && D->GetStatAsyncMs() > 0 ? 1 : 0;
+			MaxLag = FMath::Max(MaxLag, D->MeasureSkeletonLag());
+		}
+		for (int32 S = 0; S < Before.Num(); ++S)
+		{
+			const FMatrix& Now = Ism->PerInstanceSMData[S].Transform;
+			const FMatrix& Prev = Ism->PerInstancePrevTransform[S];
+			if (Now.GetScaleVector().IsNearlyZero(1e-9) || Now == Before[S].Transform) continue;
+			if (Prev == Before[S].Transform) { ++Moved; MaxMove = FMath::Max(MaxMove, FVector::Dist(Now.GetOrigin(), Prev.GetOrigin())); }
+			else if (Prev == Now) ++Fresh;
+			else ++Wrong;
+		}
+	}
+	AddInfo(FString::Printf(TEXT("%d évaluations en tâche de fond ; retard %.3g cm ; %d instances suivies (déplacement max %.3f cm), %d nouvelles"), Async, MaxLag, Moved, MaxMove, Fresh));
+	TestEqual(TEXT("chaque personnage évalué en tâche de fond à chaque image"), Async, 2 * Frames);
+	TestEqual(TEXT("à la première reprise, l'autre personnage est déjà lancé"), Together, Frames);
+	TestEqual(TEXT("aucun retard sur la pose de l'image"), MaxLag, 0.0);
+	TestTrue(TEXT("le personnage bouge"), MaxMove > 0.01);
+	TestTrue(TEXT("pose précédente : celle de l'image d'avant"), Moved > 50 * Fresh && Wrong == 0);
+
+	// pose corrigée tard par le jeu (même groupe, déclarée comme prérequis) : l'évaluation reste derrière elle
+	struct FLateTick final : FTickFunction
+	{
+		const UDropSweatComponent* Drops = nullptr;
+		int32 Runs = 0, Early = 0;
+		virtual void ExecuteTick(float, ELevelTick, ENamedThreads::Type, const FGraphEventRef&) override { ++Runs; Early += Drops->IsAsyncPending() ? 1 : 0; }
+		virtual FString DiagnosticMessage() override { return TEXT("FLateTick"); }
+	} Late;
+	Late.Drops = Drops[0];
+	Late.TickGroup = TG_PostUpdateWork;
+	Late.bCanEverTick = true;
+	Late.RegisterTickFunction(World->PersistentLevel);
+	Drops[0]->PrimaryComponentTick.AddPrerequisite(Bodies[0], Late);
+	for (int32 I = 0; I < 3; ++I) Step();
+	TestEqual(TEXT("tick tardif joué"), Late.Runs, 3);
+	TestEqual(TEXT("tick tardif : jamais devancé par l'évaluation"), Late.Early, 0);
+	TestEqual(TEXT("tick tardif : évaluation dans le tick du composant"), Drops[0]->GetStatAsyncMs(), 0.0);
+	TestTrue(TEXT("l'autre personnage reste en tâche de fond"), Drops[1]->GetStatAsyncMs() > 0);
+	Drops[0]->PrimaryComponentTick.RemovePrerequisite(Bodies[0], Late);
+	Late.UnRegisterTickFunction();
+
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
 	return true;
 }
 
