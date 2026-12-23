@@ -3801,3 +3801,41 @@ Non vérifié : le test des 200 gestes utilise des réglages simples, pas le vra
 Le temps d'une annulation sur un grand maillage n'est pas mesuré.
 
 Lot suivant : 6.6c.
+
+## 2026-12-23 — Lot 6.6c : comparaison synchronisée
+
+Fait : un rideau partage l'écran. A, à gauche, est une boucle gardée avec son aspect. B, à droite, est la simulation ou le fichier
+courant. Même caméra, même instant, même pose, même lumière. Touche C, dossier « Comparer A | B », ralenti × 0,1 et × 0,25.
+
+Constaté : `setScissor` ne convient pas. Dans Three.js r187, il découpe aussi la passe principale, donc une goutte proche du rideau
+lirait un fond vide. Deux rendus complets dans des textures le remplacent.
+
+Deux défauts plus anciens trouvés en route, corrigés dans des commits séparés :
+
+- `603b375` : un fichier affiché prenait l'angle de contact et le séchage du panneau, pas les siens.
+- `c1f1554` : un personnage exporté en pause restait en pose de repos à l'écran.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| A contre A, rideau au milieu et aux deux bords, WebGPU | réussi | 0 octet d'écart avec l'image simple |
+| Même contrôle, WebGL2 | réussi | aucun écart de plus d'un cran sur 255 |
+| Aspect de B changé, puis B en simulation | réussi | 0 à gauche ; 60 230 et 64 822 octets changés à droite (WebGPU) |
+| Personnage animé, A contre A (contrôle temporaire) | réussi | 0 octet, WebGPU |
+| Export pendant une comparaison | réussi | même image ensuite |
+| A remplacée quatre fois | réussi | 17 textures à chaque fois |
+| `run-studio.mjs` | réussi | 49/49 deux fois, dont 11 nouveaux |
+| Tests, `test-studio-61a.mjs`, types, lint | réussi | 181 tests |
+
+Échecs en route :
+
+- Chaque nouvelle A laissait une texture. Three.js garde une copie du fond par cible de rendu. Les deux cibles servent maintenant
+  toute la séance.
+- WebGL2 : un ou deux octets bougent d'un cran d'une image à l'autre, en pause, même sans comparaison. Le contrôle l'admet.
+- Le contrôle des textures a échoué une fois, lu avant le premier rendu de A. Il attend maintenant six images.
+
+Non mesuré : le coût en temps. La scène est rendue deux fois tant que le rideau est affiché.
+
+Limites : pas de retour en arrière image par image. Changer un réglage du solveur relance la simulation, donc A repart au même
+instant qu'elle. La comparaison n'est pas enregistrée dans le projet.
+
+Lot suivant : 6.7.

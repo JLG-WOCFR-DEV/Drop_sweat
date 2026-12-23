@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, HOST_MATERIALS, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type WetSource } from '@drop-sweat/three';
+import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, HOST_MATERIALS, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type DropSweatAsset, type WetSource } from '@drop-sweat/three';
 import { PRESETS, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams, type Proxy } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
 import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
@@ -16,6 +16,8 @@ import { describeView, distanceForScale, dropDiameters, pxPerMm } from './screen
 import { actionOf, focusOf, HELP } from './shortcuts.ts';
 import { LOOP_CONTROL, PARAM_GROUPS, PRESET_LABELS } from './controls.ts';
 import { diffMask, History, TrackedSettings } from './history.ts';
+import { applyAspect, type Aspect, type ShownSolver } from './aspect.ts';
+import { CurtainHandle, CurtainView, describeLoop, Reference } from './compare.ts';
 import { notify, clearNotice, reasonOf } from './notice.ts';
 import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSnapshot, type BakeStatus } from './bakeState.ts';
 
@@ -91,6 +93,9 @@ const state = {
   periodic: Q.get('periodic') === '1',
   /** gouttes et humidité affichées : simulation live ou fichier baké (lecteur), au même instant */
   source: qs('src', 'live'),
+  /** rideau A | B affiché, et ce qu'il montre (lot 6.6c) */
+  compare: false,
+  compareInfo: '',
   stats: '',
   bakeStatus: 'à calculer' as BakeStatus,
   bake: 'aucun bake',
@@ -122,7 +127,7 @@ const paramOverrides: Partial<DropParams> = Q.has('p') ? JSON.parse(Q.get('p')!)
 // Identité d'objet conservée pour les liaisons Tweakpane (6.1a) : toujours muter sur place via Object.assign
 const params: DropParams = { ...DEFAULT_PARAMS, ...PRESETS[state.preset], ...paramOverrides, seed: state.seed };
 // État d'aspect persistant lié aux curseurs Tweakpane (6.1a) : survit aux reconstructions de field et wet
-const aspect = {
+const aspect: Aspect = {
   refract: 1,
   rimDark: 0.7,
   darken: 0.6,
@@ -156,6 +161,11 @@ let liveWet: WetSource | null = null;
 /** lecteur du dernier bake et tick du solveur correspondant à τ = 0 */
 let player: DropSweatPlayer | null = null;
 let bakeStart = 0;
+/** nom du fichier joué par `player` */
+let bakedName = '';
+/** boucle gardée comme A (lot 6.6c) ; elle reste chargée quand le rideau est caché */
+let reference: Reference | null = null;
+const curtain = new CurtainHandle(), curtainView = new CurtainView(renderer);
 let activeWorker: Worker | null = null;
 let bakeRevision = 0;
 let inFlightBake: BakeSnapshot | null = null;
@@ -252,44 +262,12 @@ function applySupport() {
 }
 
 /** angle de contact et séchage de ce qui est affiché : ceux du fichier joué, pas ceux du panneau, qui attendent un nouveau bake */
-function shownSolver(): { contactAngle: number; dryTime: number } {
+function shownSolver(): ShownSolver {
   const own = state.source === 'file' && player ? player.asset.meta.params as Partial<DropParams> : {};
   return { contactAngle: own.contactAngle ?? params.contactAngle, dryTime: own.dryTime ?? params.dryTime };
 }
 
-function syncAspect() {
-  const solver = shownSolver();
-  if (field) {
-    const du = field.material.dropUniforms;
-    du.contactAngle.value = (solver.contactAngle * Math.PI) / 180;
-    du.refract.value = aspect.refract;
-    du.rimDark.value = aspect.rimDark;
-    du.caustic.value = aspect.caustic;
-    du.directLight.value = aspect.directLight;
-    du.causticGain.value = aspect.causticGain;
-    du.rimSide.value = aspect.rimSide;
-    du.rimView.value = aspect.rimView;
-    du.capillaryLength.value = aspect.capillaryLength;
-    du.sag.value = aspect.sag;
-  }
-  if (wet) {
-    const wu = wet.uniforms;
-    wu.dryTime.value = solver.dryTime;
-    wu.metersPerUV.value = ts.metersPerUV;
-    wu.darken.value = aspect.darken;
-    wu.porosity.value = aspect.porosity;
-    wu.absorb.value = aspect.absorb;
-    wu.absorbMin.value = aspect.absorbMin;
-    wu.filmCoat.value = aspect.filmCoat;
-    wu.filmHeight.value = aspect.filmHeight;
-    wu.microDensity.value = aspect.microDensity;
-    wu.regrowTime.value = aspect.regrowTime;
-    wu.condensation.value = aspect.condensation;
-    wu.fogScale.value = aspect.fogScale;
-    wu.fogVeil.value = aspect.fogVeil;
-    wu.debugView.value = qn('wetdebug', 0);
-  }
-}
+function syncAspect() { applyAspect(field, wet, aspect, shownSolver(), ts.metersPerUV, qn('wetdebug', 0)); }
 
 function applyPreset(name: string) {
   state.preset = name;
@@ -322,6 +300,7 @@ function disposeTree(root: THREE.Object3D) {
 }
 /** retire le support affiché et libère tout ce qui lui appartient sur la carte graphique */
 function clearScene() {
+  dropReference();
   player?.dispose();
   player = null; baked = null; bakedSnapshot = null;
   bakedWet?.texture.dispose();
@@ -533,7 +512,7 @@ async function openFile(name: string, data: ArrayBuffer, handle: FileSystemFileH
 function openLoop(name: string, bytes: Uint8Array) {
   try {
     cancelBake(false);
-    const { file: f, meta } = useBaked(bytes, live ? live.sim.tick : 0);
+    const { file: f, meta } = useBaked(bytes, live ? live.sim.tick : 0, name);
     bakedSnapshot = null; // fichier d'ailleurs : rien à comparer aux réglages du panneau
     state.source = 'file';
     state.bake = `fichier ${name}\nboucle ${meta.loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
@@ -668,6 +647,7 @@ if (!shot) {
       fillMask: (v) => editMask(v ? 'masque rempli' : 'masque vidé', () => painter!.fill(v)), invertMask: () => editMask('masque inversé', () => painter!.invert()),
       saveProject: () => { void saveProject(); }, openFiles: () => { void openFromDisk(); },
       startBake, cancelBake: () => cancelBake(true), downloadBake, refreshBakeStatus, applyWetSource,
+      keepAsReference, pickReference: () => { void pickReference(); }, showCompare: refreshCompare,
     },
   });
   installKeyboard();
@@ -708,6 +688,7 @@ function installKeyboard() {
     else if (action === 'step') { state.playing = false; stepSim(1); }
     else if (action === 'restart') rebuildSim();
     else if (action === 'bake') { if (activeWorker) cancelBake(true); else startBake(); }
+    else if (action === 'compare') toggleCompare();
     else if (action === 'paint') { state.paint = !state.paint; setPaintMode(); }
     else if (action === 'smaller' || action === 'larger') state.brushMm = Math.min(80, Math.max(2, Math.round(state.brushMm * (action === 'larger' ? 1.15 : 1 / 1.15) + (action === 'larger' ? 0.5 : -0.5))));
     else if (action === 'undo' || action === 'redo') stepHistory(action);
@@ -922,7 +903,7 @@ function startBake(opts?: { forceError?: string }) {
       return;
     }
     const r = m.report;
-    const { file: f } = useBaked(m.bytes, r.periods * loopTicksOf(spec.params.loopDuration));
+    const { file: f } = useBaked(m.bytes, r.periods * loopTicksOf(spec.params.loopDuration), bakedFilename(finishedSnap));
     bakedSnapshot = finishedSnap;
     state.bakeStatus = 'prêt';
     const kind = r.kind === 'exact' ? `exacte${r.cycle > 1 ? `, ${r.cycle} périodes` : ''}` : 'approchée';
@@ -975,10 +956,11 @@ async function compareWithProject(bytes: Uint8Array, snap: BakeSnapshot) {
  * Fichier baké joué sur le support courant (bake du Studio, ou `?dsweat=<url>` : fichier du bake en ligne de commande).
  * `start` : tick du solveur live correspondant à τ = 0.
  */
-function useBaked(bytes: Uint8Array, start: number) {
+function useBaked(bytes: Uint8Array, start: number, name: string) {
   // tout est lu et contrôlé avant de toucher au lecteur en place : un fichier refusé ne change rien
   const asset = parseDropSweat(bytes), f = asset.file;
   baked = bytes;
+  bakedName = name;
   // lecteur sur le même hôte, le même champ de gouttes et le même matériau : seule la source change. L'ancien est
   // libéré d'abord (son masque d'émission, ses tampons), avant que le nouveau ne pose le sien (lot 6.3f)
   player?.dispose();
@@ -993,6 +975,62 @@ function useBaked(bytes: Uint8Array, start: number) {
   }
   return asset;
 }
+// ---------------------------------------------------------------- comparaison A | B (lot 6.6c)
+function dropReference() {
+  reference?.dispose();
+  reference = null;
+  state.compare = false;
+  refreshCompare();
+}
+function setReference(asset: DropSweatAsset, name: string, start: number) {
+  dropReference();
+  reference = new Reference(renderer, {
+    asset, name, start, host: host!, material: supportMaterial(ts.material), aspect: { ...aspect }, solver: params,
+    metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0, debugView: qn('wetdebug', 0), maxInstances: field!.maxInstances,
+  });
+  state.compare = true;
+  refreshCompare();
+}
+/** le fichier affiché ou baké devient A : on peut alors changer les réglages et voir B à côté */
+function keepAsReference() {
+  if (!player) { notify('Rien à garder comme A : baker une boucle ou en ouvrir une d\'abord.'); return; }
+  setReference(player.asset, bakedName, bakeStart);
+  notify('Boucle gardée à gauche (A). Changer l\'ambiance ou l\'aspect ne touche plus que B, à droite.');
+}
+function openReference(name: string, bytes: Uint8Array) {
+  try {
+    const asset = parseDropSweat(bytes), g = host!.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    const off = supportMismatch(asset.meta.mesh, g.boundingBox!.min.toArray(), g.boundingBox!.max.toArray());
+    // comparer deux supports n'a pas de sens : refusé, contrairement à une boucle simplement ouverte
+    if (off) { notify(`${name} refusé comme A : ${off}.`, 'error'); return; }
+    setReference(asset, name, 0);
+  } catch (e) { notify(`${name} non chargé : ${reasonOf(e)}.`, 'error'); }
+}
+async function pickReference() {
+  try {
+    const file = (await pickFiles()).find((f) => kindOfFile(f.name) === 'loop');
+    if (file) openReference(file.name, new Uint8Array(file.data));
+  } catch (e) { notify(`Ouverture impossible : ${reasonOf(e)}.`, 'error'); }
+}
+function toggleCompare() {
+  if (!reference) keepAsReference(); else state.compare = !state.compare;
+  refreshCompare();
+}
+/** deux fichiers : B donne le départ commun, donc le même instant de boucle. Simulation : départ de A */
+const compareStart = () => (state.source === 'file' && player ? bakeStart : reference!.start);
+/** rideau et texte du panneau */
+function refreshCompare() {
+  if (!reference) { state.compareInfo = 'aucune boucle gardée comme A'; curtain.hide(); curtainView.release(); return; }
+  const file = state.source === 'file' && player ? player : null, a = reference.player.asset, begin = compareStart() * DT;
+  state.compareInfo = [
+    `A : ${reference.name}`, `    ${describeLoop(a)}`,
+    file ? `B : ${bakedName}` : 'B : simulation en direct', ...(file ? [`    ${describeLoop(file.asset)}`] : []),
+    ...(file ? (file.asset.meta.loopTicks === a.meta.loopTicks ? [] : ['durées différentes : même instant au premier tour seulement'])
+      : [begin > 0 ? `la boucle A commence à t = ${begin.toFixed(1)} s` : 'la boucle A commence à t = 0', state.periodic ? 'vent périodique, comme dans un bake' : 'vent libre : gouttes à d\'autres instants que dans A']),
+  ].join('\n');
+  if (state.compare) curtain.show(reference.name, file ? bakedName : 'simulation'); else { curtain.hide(); curtainView.release(); }
+}
 function downloadBake() {
   if (state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot) return;
   downloadBlob(bakedFilename(bakedSnapshot), new Blob([baked as BlobPart], { type: 'application/octet-stream' }));
@@ -1005,7 +1043,11 @@ async function exportGlb(): Promise<ArrayBuffer | null> {
   if (!glb) return null;
   const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
   const mesh = glb.mesh, mat = mesh.material, sk = mesh as THREE.SkinnedMesh;
-  if (field) mesh.remove(field);
+  // des images passent pendant l'export : le matériau de A ne doit pas être dessiné sans les attributs retirés plus bas
+  const compared = state.compare;
+  state.compare = false;
+  const fields = [field, reference?.field].flatMap((f) => (f ? [f] : []));
+  mesh.remove(...fields);
   mesh.material = glb.sourceMaterial;
   // masque peint et seuils de givre : attributs propres au Studio, pas exportés
   const own = ['dsMask', 'dsFrost'].flatMap((name) => { const a = mesh.geometry.getAttribute(name); return a ? [{ name, a }] : []; });
@@ -1021,7 +1063,8 @@ async function exportGlb(): Promise<ArrayBuffer | null> {
     for (const { b, p, q, s } of bones) { b.position.copy(p); b.quaternion.copy(q); b.scale.copy(s); }
     mesh.material = mat;
     for (const { name, a } of own) mesh.geometry.setAttribute(name, a);
-    if (field) mesh.add(field);
+    mesh.add(...fields);
+    state.compare = compared && reference !== null;
     applyDisplayPose();
   }
 }
@@ -1120,6 +1163,10 @@ async function downloadGlb() {
     out.sort((a, b) => b.rPx - a.rPx);
     return out.slice(0, 16);
   },
+  /** comparaison A | B (lot 6.6c) */
+  keepAsReference, openReference: (name: string, bytes: number[]) => openReference(name, new Uint8Array(bytes)),
+  setCurtain: (x: number) => curtain.move(x),
+  getCompare: () => (reference ? { on: state.compare, name: reference.name, curtain: curtain.position, time: reference.player.time, timeB: player?.time ?? null, info: state.compareInfo } : null),
   /** projet en texte, et ouverture d'un projet (lot 6.6a) */
   saveProject: async () => serializeProject(await captureProject()),
   loadProject: (text: string, name = 'projet.dsproj.json') => openProject(name, text, null),
@@ -1155,7 +1202,7 @@ else if (Q.has('dsweat')) {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`${url} → ${r.status}`);
     const bytes = new Uint8Array(await r.arrayBuffer());
-    const { file: f, meta } = useBaked(bytes, 0);
+    const { file: f, meta } = useBaked(bytes, 0, name);
     state.bake = `fichier ${name}\nboucle ${meta.loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
   } catch (e) {
     if (shot) throw e;
@@ -1222,6 +1269,12 @@ renderer.setAnimationLoop(() => {
     }
     // âge de la buée : ?fogage=s fixe (captures), sinon temps écoulé depuis « rembuer »
     wet.uniforms.fogAge.value = Q.has('fogage') ? qn('fogage', 1e6) : fogStart === null ? 1e6 : sim.tick * DT - fogStart;
+    if (reference && state.compare) {
+      reference.update({
+        time: (sim.tick - compareStart()) / 120, dt, intensity: state.intensity, dryness: state.dryness, frost: state.frost,
+        fogAge: wet.uniforms.fogAge.value, lightDir: ld,
+      }, camera);
+    }
     const now = performance.now();
     if (live.raster.dirty && (now - lastUpload > 50 || shot)) {
       live.raster.applyDilation();
@@ -1241,13 +1294,14 @@ renderer.setAnimationLoop(() => {
 fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${evalMs.toFixed(3)} ms` : '');
     if (pane?.viewOpen) gameView.report = describeView(gameView, dropDiameters(field.posRadius, field.instanceCount, host!.matrixWorld.getMaxScaleOnAxis()));
     updateHud();
+    refreshCompare();
     pane?.refresh();
   }
   present();
 });
 function present() {
   controls.update();
-  renderer.render(scene, camera);
+  if (reference && state.compare && field) curtainView.render(scene, camera, curtain.position, reference, field); else renderer.render(scene, camera);
   if (++frames >= 3 && bakeDone && !(window as any).__ready) {
     const sim = live!.sim;
     (window as any).__info = { uv: glb ? { channel: ts.uvChannel ?? 0, generated: glb.generatedUV, uv0: glb.uvAudit.ok ? 'ok' : glb.uvAudit.reasons.join(', ') } : null, clip: poseSrc ? { name: poseSrc.name, t: +clipTimeAt(sim.tick).toFixed(3) } : null, mask: painter && !painter.isFull() ? +painter.coverage().toFixed(3) : null, backend, src: state.source === 'file' && player ? 'file' : 'live', tau: player ? +player.time.toFixed(3) : null, instances: field!.instanceCount, t: +(sim.tick * DT).toFixed(2), alive: sim.alive, arcs: sim.arcCount, merged: sim.stats.merged, detached: sim.stats.detached, warmMs: Math.round(warmMs), tickMs: +(warmMs / Math.max(1, sim.tick)).toFixed(3) };

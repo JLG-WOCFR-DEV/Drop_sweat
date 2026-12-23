@@ -60,6 +60,10 @@ en pixels, et **Voir à cette échelle** place la caméra en conséquence. Racco
 **Ctrl+Z** annule un geste (curseur, ambiance, trait de pinceau), **Ctrl+Maj+Z** ou **Ctrl+Y** le rétablit. Changer de support
 vide cet historique.
 
+Comparer : la touche **C** garde la boucle affichée à gauche d'un rideau (A). L'ambiance et l'aspect ne changent plus que la
+droite (B), simulation ou nouveau bake, au même instant et sous le même angle. Dossier **Comparer A | B** : choisir A sur le
+disque, ralenti × 0,1 et × 0,25.
+
 Projet : **Ctrl+S** enregistre tout le réglage dans un fichier `.dsproj.json` (paramètres, masque peint, aspect, caméra,
 lumière), **Ctrl+O** ou un glisser-déposer le rouvre. Rebaker un projet rouvert redonne le même fichier, à l'octet près,
 et le Studio le confirme dans le bilan. Le modèle n'est pas dans le projet : garder le `.glb`. Un modèle de même nom mais

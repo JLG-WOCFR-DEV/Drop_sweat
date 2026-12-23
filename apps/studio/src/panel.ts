@@ -21,6 +21,7 @@ export interface PanelContext {
     setPaintMode(): void; showMask(): void; fillMask(v: number): void; invertMask(): void;
     saveProject(): void; openFiles(): void;
     startBake(): void; cancelBake(): void; downloadBake(): void; refreshBakeStatus(): void; applyWetSource(): void;
+    keepAsReference(): void; pickReference(): void; showCompare(): void;
   };
 }
 
@@ -63,7 +64,7 @@ export function buildPanel(ctx: PanelContext): Panel {
   fSim.addBinding(state, 'seed', { min: 1, max: 999, step: 1, label: 'graine' }).on('change', () => a.setSeed());
   fSim.addBinding(state, 'intensity', { min: 0, max: 1, step: 0.01, label: 'intensité' });
   fSim.addBinding(state, 'playing', { label: 'lecture' });
-  fSim.addBinding(state, 'speed', { min: 0.25, max: 4, step: 0.05, label: 'vitesse' });
+  fSim.addBinding(state, 'speed', { min: 0.1, max: 4, step: 0.05, label: 'vitesse' });
   fSim.addButton({ title: 'Recommencer' }).on('click', () => a.rebuildSim());
 
   const all = displayProxy(params, [...PARAM_GROUPS.flatMap((g) => g.controls), LOOP_CONTROL]);
@@ -82,6 +83,14 @@ export function buildPanel(ctx: PanelContext): Panel {
     fBake.addBinding(state, 'periodic', { label: 'vent périodique' }).on('change', () => a.rebuildSim()),
   ];
   const report = fBake.addBinding(state, 'bake', { readonly: true, multiline: true, rows: 5, label: 'bilan' });
+
+  const fC = pane.addFolder({ title: 'Comparer A | B', expanded: false });
+  const keep = fC.addButton({ title: 'Garder ce fichier comme A' }).on('click', () => a.keepAsReference());
+  fC.addButton({ title: 'Choisir A sur le disque…' }).on('click', () => a.pickReference());
+  const curtain = fC.addBinding(state, 'compare', { label: 'rideau (C)' }).on('change', () => a.showCompare());
+  const sideB = fC.addBinding(state, 'source', { options: { 'simulation': 'live', 'fichier baké': 'file' }, label: 'B, à droite' }).on('change', () => { a.applyWetSource(); a.showCompare(); });
+  fC.addBinding(state, 'speed', { options: { '× 0,1': 0.1, '× 0,25': 0.25, '× 1': 1 }, label: 'ralenti' });
+  fC.addBinding(state, 'compareInfo', { readonly: true, multiline: true, rows: 6, label: 'A et B' });
 
   const fParams = pane.addFolder({ title: 'Réglages (nouveau bake)', expanded: false });
   for (const g of PARAM_GROUPS) {
@@ -138,12 +147,16 @@ export function buildPanel(ctx: PanelContext): Panel {
     if (e.detail > 0 && t instanceof HTMLElement && t.matches('button, input[type="checkbox"]')) t.blur();
   });
 
-  let hasFile = false;
+  let hasFile = false, compared = false;
   const refresh = () => {
     tilt.hidden = state.scene !== 'plane';
     for (const b of forGlb) b.hidden = state.scene !== 'glb';
     for (const b of forBaked) b.hidden = !hasFile;
     report.hidden = state.bake === 'aucun bake';
+    keep.disabled = !hasFile; sideB.hidden = !hasFile;
+    curtain.hidden = state.compareInfo.startsWith('aucune');
+    if (state.compare && !compared) fC.expanded = true; // le dossier s'ouvre quand une comparaison commence
+    compared = state.compare;
     refreshing = true;
     try { pane.refresh(); } finally { refreshing = false; }
   };

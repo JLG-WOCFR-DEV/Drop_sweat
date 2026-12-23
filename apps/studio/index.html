@@ -30,11 +30,19 @@
   #notice { position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%); max-width: min(620px, 60vw); padding: 8px 14px; border-radius: 6px; background: #22282e; border: 1px solid #3b4650; color: #e8eaed; font-size: 13px; cursor: pointer; }
   #notice[data-kind="error"] { background: #40181a; border-color: #a2484c; }
   #notice[data-kind="busy"] { cursor: progress; }
-  body.shot #hud, body.shot #help, body.shot #notice, body.shot .tp-dfwv { display: none !important; }
+  #curtain { position: fixed; top: 0; bottom: 0; left: 50%; width: 16px; margin-left: -8px; cursor: ew-resize; touch-action: none; outline: none; }
+  #curtain[hidden] { display: none; }
+  #curtain::before { content: ''; position: absolute; inset: 0 7px; background: #fff; box-shadow: 0 0 3px #000; }
+  #curtain:focus-visible::before { background: #7fc4ff; }
+  #curtain span { position: absolute; top: 12px; padding: 3px 9px; border-radius: 4px; background: #14181cd9; color: #e8eaed; white-space: nowrap; pointer-events: none; }
+  #curtain-a { right: 16px; }
+  #curtain-b { left: 16px; }
+  body.shot #curtain, body.shot #hud, body.shot #help, body.shot #notice, body.shot .tp-dfwv { display: none !important; }
 </style>
 </head>
 <body>
 <canvas id="view"></canvas>
+<div id="curtain" role="slider" tabindex="0" aria-label="Rideau entre A et B" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden><span id="curtain-a"></span><span id="curtain-b"></span></div>
 <div id="hud"><span id="hud-text"></span><span id="hud-bake"></span><button id="undo" disabled>Annuler</button><button id="redo" disabled>Rétablir</button><span id="hud-help">? : raccourcis</span></div>
 <div id="drop">Déposer un projet, un modèle .glb ou une boucle .dsweat</div>
 <script type="module" src="/src/main.ts"></script>

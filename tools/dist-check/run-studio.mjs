@@ -313,7 +313,8 @@ try {
     })(),
   ]);
 
-  { // seul, après les autres : beaucoup de gestes chronométrés, un bake
+  // après les autres : beaucoup de gestes chronométrés, des bakes, des images comparées
+  const undoRedo = async () => {
     // annuler et rétablir (lot 6.6b) : vrais gestes de souris et de clavier, chaque état retrouvé dans les deux sens
     const { page, errors } = await open('?scene=ledge&preset=sweat&p=' + encodeURIComponent('{"loopDuration":3,"maxDrops":400}'));
     const look = () => page.evaluate(() => { const s = window.__studio; return JSON.stringify([s.getCurrentFingerprint(), s.params, s.aspect, s.getMaterialUniforms(), s.state.preset, s.state.support, s.state.intensity, s.getSimParams()]); });
@@ -364,7 +365,81 @@ try {
     check('autre support : historique vidé', await page.locator('#undo').isDisabled() && await page.locator('#redo').isDisabled());
     check('historique : aucune erreur de page', errors.length === 0, errors[0]);
     await page.close();
-  }
+  };
+
+  // comparaison A | B (lot 6.6c) : image comparée au pixel près, interface cachée, simulation en pause
+  const compare = async (backend) => {
+    const name = backend ? 'WebGL2' : 'WebGPU';
+    const { page, errors } = await open('?scene=ledge&preset=storm' + backend + '&p=' + encodeURIComponent('{"loopDuration":3,"maxDrops":600}'));
+    const show = (label) => page.locator('.tp-lblv', { has: page.locator('.tp-lblv_l', { hasText: /^affichage$/ }) }).locator('select').selectOption({ label });
+    const grab = async () => {
+      await page.evaluate(() => document.body.classList.add('shot'));
+      await page.waitForTimeout(400);
+      const png = (await page.screenshot()).toString('base64');
+      await page.evaluate(() => document.body.classList.remove('shot'));
+      return png;
+    };
+    /** octets différents à gauche et à droite du milieu. WebGL2 : un cran d'écart admis, il l'a aussi entre deux images identiques en pause */
+    const diff = (a, b) => page.evaluate(async ([noise, ...pngs]) => {
+      const [x, y] = await Promise.all(pngs.map(async (s) => {
+        const img = await createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob()), c = new OffscreenCanvas(img.width, img.height).getContext('2d');
+        c.drawImage(img, 0, 0);
+        return c.getImageData(0, 0, img.width, img.height);
+      }));
+      const n = [0, 0];
+      for (let k = 0; k < x.data.length; k++) if (Math.abs(x.data[k] - y.data[k]) > noise) n[(k >> 2) % x.width < x.width / 2 ? 0 : 1]++;
+      return n;
+    }, [backend ? 1 : 0, a, b]);
+    await page.evaluate(() => window.__studio.startBake());
+    await page.waitForFunction(() => window.__studio.getBakeStatus() === 'prêt', null, { timeout: 60000 });
+    await show('fichier baké');
+    await page.evaluate(() => { window.__studio.state.playing = false; });
+    const alone = await grab();
+    await page.keyboard.press('c');
+    const same = [];
+    for (const x of [0.5, 0, 1]) { await page.evaluate((v) => window.__studio.setCurtain(v), x); same.push(...await diff(alone, await grab())); }
+    check(`comparer, ${name} : A contre A redonne l'image simple, rideau au milieu et aux bords`, same.every((n) => n === 0), same.join(' '));
+    await page.evaluate(() => { const s = window.__studio; s.setCurtain(0.5); s.aspect.porosity = 0.9; s.aspect.darken = 0.2; s.syncAspect(); });
+    const look = await diff(alone, await grab());
+    await show('simulation');
+    const live = await diff(alone, await grab());
+    check(`comparer, ${name} : seule la moitié droite change avec B`, look[0] === 0 && live[0] === 0 && look[1] > 0 && live[1] > 0, `aspect ${look.join(' ')}, simulation ${live.join(' ')}`);
+    if (!backend) {
+      const box = await page.locator('#curtain').boundingBox();
+      await page.mouse.move(box.x + 8, 300); await page.mouse.down(); await page.mouse.move(320, 300, { steps: 4 }); await page.mouse.up();
+      const dragged = await page.evaluate(() => window.__studio.getCompare().curtain);
+      await page.locator('#curtain').focus(); await page.keyboard.press('ArrowRight');
+      const nudged = await page.evaluate(() => window.__studio.getCompare().curtain);
+      await page.keyboard.press('c');
+      const hidden = await page.locator('#curtain').isHidden();
+      check('rideau : souris, flèches, touche C', dragged === 0.25 && Math.abs(nudged - 0.26) < 1e-9 && hidden, `${dragged}, ${nudged}, caché ${hidden}`);
+      // garder A plusieurs fois ne remplit pas la carte graphique
+      const memory = [];
+      for (let k = 0; k < 4; k++) { memory.push(await page.evaluate(async () => { window.__studio.keepAsReference(); for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame); return window.__studio.getSupport().textures; })); }
+      check('comparer : textures stables quand A est remplacée', memory[1] === memory[3], memory.join(' '));
+      const before = await page.evaluate(() => window.__studio.getCompare().name);
+      await page.evaluate((bytes) => window.__studio.openReference('perso.dsweat', bytes), [...loop.subarray(0, 200)]);
+      const kept = await page.evaluate(() => window.__studio.getCompare()?.name);
+      await page.evaluate(async () => { window.__studio.state.scene = 'sphere'; await window.__studio.rebuildScene(); });
+      const gone = await page.evaluate(() => window.__studio.getCompare() === null);
+      await page.evaluate((bytes) => window.__studio.openReference('corniche.dsweat', bytes), [...loop]);
+      const other = await page.evaluate(() => window.__studio.getCompare() === null), said = await notice(page);
+      check('A illisible : l\'ancienne reste ; autre support : A retirée, et refusée si elle vient d\'un autre maillage', kept === before && gone && other && said?.kind === 'error', said?.text);
+    } else {
+      // export pendant une comparaison : même image ensuite (les attributs du Studio sont retirés un instant)
+      await page.evaluate(async (bytes) => { await window.__studio.loadGlbBytes('perso.glb', bytes); }, [...character]);
+      await page.evaluate(() => window.__studio.startBake());
+      await page.waitForFunction(() => window.__studio.getBakeStatus() === 'prêt', null, { timeout: 60000 });
+      await page.evaluate(() => window.__studio.keepAsReference());
+      const full = await grab();
+      await page.evaluate(() => window.__studio.exportedAttributes());
+      const after = await diff(full, await grab());
+      check('export pendant une comparaison : même image ensuite', after[0] + after[1] === 0, after.join(' '));
+    }
+    check(`comparer, ${name} : aucune erreur de page`, errors.length === 0, errors[0]);
+    await page.close();
+  };
+  await Promise.all([undoRedo(), compare(''), compare('&webgl=1')]);
 } finally {
   await browser?.close();
   if (srv.pid) { try { execSync(`taskkill /PID ${srv.pid} /T /F`, { stdio: 'ignore' }); } catch { srv.kill(); } }

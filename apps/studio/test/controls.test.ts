@@ -69,7 +69,7 @@ describe('raccourcis', () => {
     expect(actionOf(k('r', { ctrlKey: true }), 'none')).toBeNull();
     expect(actionOf(k('b', { repeat: true }), 'none')).toBeNull();
     expect(actionOf(k('+', { repeat: true }), 'none')).toBe('larger');
-    expect(HELP.length).toBe(12);
+    expect(HELP.length).toBe(13);
     expect(['z', 'Z', 'y'].map((c) => actionOf(k(c, { ctrlKey: true, shiftKey: c === 'Z', repeat: true }), 'none'))).toEqual(['undo', 'redo', 'redo']);
     expect(actionOf(k('z', { ctrlKey: true }), 'field')).toBeNull();
     expect(actionOf(k('s', { ctrlKey: true }), 'field')).toBe('save');
