@@ -54,6 +54,11 @@ export interface DropShapeConsts {
   k: number;
   dx: number;
   dy: number;
+  /** allongement pendant le long de la normale (surplomb) et retombée le long de la pente (bord), × hauteur */
+  eN: number;
+  eT: number;
+  /** part de la glisse dessinée, 0..1 : sous un surplomb en pente, seulement si la goutte descend */
+  glide: number;
 }
 
 const flat = (z: number, c: number) => {
@@ -77,10 +82,17 @@ export function dropShapeConsts(inst: DropShapeInstance, p: DropShapeParams): Dr
   // affaissement : cisaillement le long de la pente, proportionnel au nombre de Bond, apex à 0,35 a au plus
   const st = Math.hypot(inst.gT, inst.gB);
   const bo = (a / p.capillaryLength) ** 2;
-  const hF = h1 * (1 + 1.2 * inst.pend);
+  // pendante : l'allongement suit la gravité, pas la normale (sous un plafond, les deux se confondent)
+  const gl = Math.max(Math.hypot(st, inst.gN), 1e-9);
+  const e = (1.2 * inst.pend) / gl;
+  const eN = e * Math.max(0, inst.gN), eT = e * st;
+  // retenue au bord d'un surplomb, une goutte oscille en travers de la pente : elle ne traîne pas de queue
+  const sat = (v: number) => Math.min(1, Math.max(0, v));
+  const hF = h1 * (1 + eN);
   const k = Math.min(0.5 * p.sag * bo * st, (0.35 * a) / Math.max(hF, 1e-9));
   const inv = st > 1e-9 ? 1 / st : 0;
-  return { theta, R, h0, h1, loss, rhoMax, c, k, dx: inst.gT * inv, dy: inst.gB * inv };
+  const glide = 1 - sat((2 * inst.gN) / gl) * sat((3 * st) / gl) * (1 - sat(1.5 * inst.gT * inv));
+  return { theta, R, h0, h1, loss, rhoMax, c, k, dx: inst.gT * inv, dy: inst.gB * inv, eN, eT, glide };
 }
 
 /**
@@ -125,20 +137,23 @@ export function dropShapePoint(ca: number, sa: number, s: number, inst: DropShap
     nx = nr * ca; ny = (nr * sa) / ey; nz = nzp;
     // glisse : arrière allongé et resserré en coin au-delà d'un étirement de 1,3
     const back = x < 0;
-    const sx = back ? inst.stretch : 1;
-    const corner = back ? Math.min(0.7, Math.max(0, (inst.stretch - 1.3) / 0.9)) * Math.pow(Math.min(1, -x / a), 1.5) : 0;
+    const { k, dx, dy, eN, eT, glide } = k_;
+    const stretch = 1 + (inst.stretch - 1) * glide;
+    const sx = back ? stretch : 1;
+    const corner = back ? Math.min(0.7, Math.max(0, (stretch - 1.3) / 0.9)) * Math.pow(Math.min(1, -x / a), 1.5) : 0;
     x *= sx; y *= 1 - corner;
     nx /= sx; ny /= Math.max(1 - corner, 0.05);
     // hauteur basculée vers l'avant, pendante : allongement et col
-    const tilt = Math.max(0.2, 1 + (inst.asym * (x / sx)) / a);
-    const sz = (1 + 1.2 * inst.pend) * tilt;
+    const tilt = Math.max(0.2, 1 + (inst.asym * glide * (x / sx)) / a);
+    const sz = (1 + eN) * tilt;
     const neck = 1 - (0.25 * inst.pend * zz) / Math.max(h1, 1e-9);
     x *= neck; y *= neck; z = zz * sz;
     nx /= neck; ny /= neck; nz /= sz;
-    // affaissement : x_d += k·z le long de la pente (normale : n_z −= k·(d·n))
-    const { k, dx, dy } = k_;
-    x += k * dx * z; y += k * dy * z;
-    nz -= k * (dx * nx + dy * ny);
+    // affaissement et retombée : x_d += k·z + eT·zz²/h1 le long de la pente (normale : n_z −= dérivée × (d·n))
+    const q = (eT * zz) / Math.max(h1, 1e-9);
+    const shift = k * z + q * zz, slope = k + (2 * q) / sz;
+    x += dx * shift; y += dy * shift;
+    nz -= slope * (dx * nx + dy * ny);
   }
   const l = Math.hypot(nx, ny, nz) || 1;
   outPos[0] = x; outPos[1] = y; outPos[2] = z;

@@ -127,10 +127,17 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const rhoMax = select(theta.lessThanEqual(Math.PI / 2), a, R);
     const st = vec2(gT, gB).length();
     const bo = a.div(uCapillary).mul(a.div(uCapillary));
-    const hF = h1.mul(float(1).add(pend.mul(1.2)));
+    // pendante : l'allongement suit la gravité, pas la normale (sous un plafond, les deux se confondent)
+    const gl = vec2(st, gN).length().max(1e-9);
+    const ePend = pend.mul(1.2).div(gl);
+    const eN = ePend.mul(max(gN, 0)), eT = ePend.mul(st);
+    const hF = h1.mul(float(1).add(eN));
     const kS = min(uSag.mul(0.5).mul(bo).mul(st), a.mul(0.35).div(hF.max(1e-9)));
     const inv = select(st.greaterThan(1e-9), st.max(1e-9).reciprocal(), float(0));
     const sdx = gT.mul(inv), sdy = gB.mul(inv);
+    // retenue au bord d'un surplomb, une goutte oscille en travers de la pente : elle ne traîne pas de queue
+    const glide = float(1).sub(saturate(gN.mul(2).div(gl)).mul(saturate(st.mul(3).div(gl))).mul(float(1).sub(saturate(sdx.mul(1.5)))));
+    const stretchP = float(1).add(stretch.sub(1).mul(glide));
 
     // --- profil posé : calotte aplatie, anneaux tirés vers rhoMax ; disque de base pour s > 1
     const onCap = s.lessThanEqual(1.0001);
@@ -165,10 +172,10 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     // --- déformations des gouttes posées (glisse, coin, bascule, pendante)
     const x0 = rhoP.mul(ca);
     const back = x0.lessThan(0);
-    const sx = select(back, stretch, float(1));
-    const corner = select(back, clamp(stretch.sub(1.3).div(0.9), 0, 0.7).mul(pow(clamp(x0.negate().div(a), 0, 1), 1.5)), float(0));
-    const tilt = float(1).add(asym.mul(x0).div(a)).max(0.2);
-    const sz = float(1).add(pend.mul(1.2)).mul(tilt);
+    const sx = select(back, stretchP, float(1));
+    const corner = select(back, clamp(stretchP.sub(1.3).div(0.9), 0, 0.7).mul(pow(clamp(x0.negate().div(a), 0, 1), 1.5)), float(0));
+    const tilt = float(1).add(asym.mul(glide).mul(x0).div(a)).max(0.2);
+    const sz = float(1).add(eN).mul(tilt);
     const neck = float(1).sub(pend.mul(0.25).mul(zP).div(h1.max(1e-9)));
     const Xp = x0.mul(sx).mul(neck);
     const Yp = rhoP.mul(sa).mul(ey).mul(float(1).sub(corner)).mul(neck);
@@ -176,13 +183,16 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const nxP = nrP.mul(ca).div(sx).div(neck);
     const nyP = nrP.mul(sa).div(ey).div(float(1).sub(corner).max(0.05)).div(neck);
     const nzP2 = nzP.div(sz);
+    // affaissement (kS) et retombée d'une goutte pendante (eT), le long de la pente
+    const qP = eT.mul(zP).div(h1.max(1e-9));
+    const shift = kS.mul(Zp).add(qP.mul(zP)), slope = kS.add(qP.mul(2).div(sz));
 
-    const X = select(isFalling, rhoF.mul(ca), Xp.add(kS.mul(sdx).mul(Zp)));
-    const Y = select(isFalling, rhoF.mul(sa).mul(ey), Yp.add(kS.mul(sdy).mul(Zp)));
+    const X = select(isFalling, rhoF.mul(ca), Xp.add(sdx.mul(shift)));
+    const Y = select(isFalling, rhoF.mul(sa).mul(ey), Yp.add(sdy.mul(shift)));
     const Z = select(isFalling, a.mul(cos(phiF)).mul(stretch), Zp);
     const nX = select(isFalling, sin(phiF).mul(ca), nxP);
     const nY = select(isFalling, sin(phiF).mul(sa).div(ey), nyP);
-    const nZ = select(isFalling, cos(phiF).div(stretch), nzP2.sub(kS.mul(sdx.mul(nxP).add(sdy.mul(nyP)))));
+    const nZ = select(isFalling, cos(phiF).div(stretch), nzP2.sub(slope.mul(sdx.mul(nxP).add(sdy.mul(nyP)))));
 
     // bord : 0 à l'apex, 1 à l'angle de contact ; échelle écran de la goutte pour la loupe
     vRim.assign(select(isFalling, float(0.5), select(onCap, clamp(float(1).sub(nzP.sub(cosT).div(float(1).sub(cosT).max(1e-4))), 0, 1), float(1))));

@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -166,8 +166,8 @@ Cocher ici, détailler dans le journal.
 | 6.9b Composant Unreal : reprises, dégel | fait (25 décembre) : commandes d'un abonné pendant la diffusion, copie gelée à identité propre ; impacts inchangés (Q7 : non) |
 | 6.9c Pont météo de Raider | fait (25 décembre) : porteur caché jamais figé, support sous abri sec d'emblée, sueur et pluie sur un même acteur |
 | 6.4i Gouttes noires sous la brume | fait (25 décembre) : gouttes dessinées avant le flou de profondeur, plus aucun point noir pendant un éclair |
-| **6.4d.1 Goutte couchée au bord d'une feuille** | **à faire, lot suivant, éliminatoire pour la feuille** |
-| 6.4e.0 Buée étirée, une échelle par axe | à faire, éliminatoire pour la canette |
+| 6.4d.1 Goutte couchée au bord d'une feuille | fait (25 décembre) : plus de traîne horizontale au bord, goutte pendante allongée vers la gravité |
+| **6.4e.0 Buée étirée, une échelle par axe** | **à faire, lot suivant, éliminatoire pour la canette** |
 | 6.9d Lecteur Web et mode live | à faire |
 | 6.9e Studio | à faire |
 | 6.7 Recette finale | commencée, en pause depuis le 23 décembre ; reprend **après** les lots ci-dessus. Bancs seulement avec l'accord de l'utilisateur |

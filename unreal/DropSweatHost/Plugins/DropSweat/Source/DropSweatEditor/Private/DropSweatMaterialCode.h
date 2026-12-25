@@ -239,9 +239,16 @@ float H1 = H0 * Fa, Loss = 1.0 - Fa;
 float RhoMax = Theta <= 1.5707963 ? A : R;
 float Stt = length(float2(GT, GB));
 float Bo = (A / Capillary) * (A / Capillary);
-float HF = H1 * (1.0 + 1.2 * Pend);
+// pendante : l'allongement suit la gravité, pas la normale (sous un plafond, les deux se confondent)
+float Gl = max(length(float2(Stt, GN)), 1e-9);
+float EPend = 1.2 * Pend / Gl;
+float EN = EPend * max(0.0, GN), ET = EPend * Stt;
+float HF = H1 * (1.0 + EN);
 float Ks = min(0.5 * Sag * Bo * Stt, 0.35 * A / max(HF, 1e-9));
 float2 Dd = Stt > 1e-9 ? float2(GT, GB) / Stt : float2(0, 0);
+// retenue au bord d'un surplomb, une goutte oscille en travers de la pente : elle ne traîne pas de queue
+float Glide = 1.0 - saturate(2.0 * GN / Gl) * saturate(3.0 * Stt / Gl) * (1.0 - saturate(1.5 * Dd.x));
+float StP = 1.0 + (St - 1.0) * Glide;
 // point du dôme (dropShapePoint)
 float S = saturate(UV.x);
 float Az = UV.y * 6.28318530718;
@@ -270,20 +277,22 @@ float Rim = saturate(1.0 - (Nzp - CosT) / max(1.0 - CosT, 1e-4));
 float X = Rho * Ca, Y = Rho * Sa * Ey;
 float Nx = Nr * Ca, Ny = Nr * Sa / Ey, Nz = Nzp;
 // glisse : arrière allongé et resserré en coin au-delà d'un étirement de 1,3
-float Sx = X < 0 ? St : 1.0;
-float Corner = X < 0 ? min(0.7, max(0.0, (St - 1.3) / 0.9)) * pow(min(1.0, -X / A), 1.5) : 0.0;
+float Sx = X < 0 ? StP : 1.0;
+float Corner = X < 0 ? min(0.7, max(0.0, (StP - 1.3) / 0.9)) * pow(min(1.0, -X / A), 1.5) : 0.0;
 X *= Sx; Y *= 1.0 - Corner;
 Nx /= Sx; Ny /= max(1.0 - Corner, 0.05);
 // hauteur basculée vers l'avant, pendante : allongement et col
-float Tilt = max(0.2, 1.0 + Asym * (X / Sx) / A);
-float Sz = (1.0 + 1.2 * Pend) * Tilt;
+float Tilt = max(0.2, 1.0 + Asym * Glide * (X / Sx) / A);
+float Sz = (1.0 + EN) * Tilt;
 float Neck = 1.0 - 0.25 * Pend * Zz / max(H1, 1e-9);
 X *= Neck; Y *= Neck;
 float Zf = Zz * Sz;
 Nx /= Neck; Ny /= Neck; Nz /= Sz;
-// affaissement le long de la pente
-X += Ks * Dd.x * Zf; Y += Ks * Dd.y * Zf;
-Nz -= Ks * (Dd.x * Nx + Dd.y * Ny);
+// affaissement (Ks) et retombée d'une goutte pendante (ET), le long de la pente
+float Qp = ET * Zz / max(H1, 1e-9);
+float Shift = Ks * Zf + Qp * Zz;
+X += Dd.x * Shift; Y += Dd.y * Shift;
+Nz -= (Ks + 2.0 * Qp / Sz) * (Dd.x * Nx + Dd.y * Ny);
 float3 Nl = normalize(float3(Nx, Ny, Nz));
 ShapeN = normalize(Tw * Nl.x + Bw * Nl.y + Nw * Nl.z);
 RimFz = float2(Rim, clamp(CFrozen, 0.0, 2.0));

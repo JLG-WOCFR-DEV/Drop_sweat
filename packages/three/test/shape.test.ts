@@ -74,10 +74,29 @@ describe('forme selon la taille (PLAN §13.1)', () => {
     expect(prev).toBeGreaterThan(0.25);
   });
 
+  it('goutte pendante : allongée vers la gravité, inchangée sous un plafond (lot 6.4d.1)', () => {
+    const a = 1e-3, pos = [0, 0, 0], n = [0, 0, 0];
+    const apex = (g: [number, number, number], pend: number) => { dropShapePoint(1, 0, 0, inst(a, g, { pend }), P, pos, n); return [...pos]; };
+    const h = apex([0, 0, 1], 0)[2];
+    expect(apex([0, 0, 1], 1)).toEqual([0, 0, h * 2.2]); // plafond : le long de la normale, comme avant
+    const flat = apex([1, 0, 0], 0), edge = apex([1, 0, 0], 1);
+    expect(edge[2]).toBeCloseTo(flat[2], 9); // tranche verticale : pas plus loin du support
+    expect(edge[0] - flat[0]).toBeCloseTo(1.2 * h, 9); // mais plus bas
+    expect(apex([0.8, 0, -0.6], 1)[2]).toBeGreaterThan(0); // face du dessus : jamais dans le support
+  });
+
+  it('traîne de glisse : effacée en travers d\'un surplomb en pente, gardée ailleurs (lot 6.4d.1)', () => {
+    const glide = (g: [number, number, number]) => dropShapeConsts(inst(1.5e-3, g, { stretch: 2.5 }), P).glide;
+    for (const g of [FLOOR, WALL, [0, 0, 1], [0.7, 0, 0.7], [0, 0.7, -0.7]] as [number, number, number][]) expect(glide(g)).toBeCloseTo(1, 9);
+    expect(glide([0, 0.7, 0.7])).toBeCloseTo(0, 9);
+    expect(glide([-0.5, 0.5, 0.7])).toBeCloseTo(0, 9);
+  });
+
   it('normales cohérentes avec la surface (différences finies)', () => {
     const cases: DropShapeInstance[] = [
       inst(0.5e-3, FLOOR), inst(4e-3, FLOOR), inst(2e-3, WALL), inst(2e-3, [0.6, 0.3, 0.74]),
-      inst(2e-3, [0, 0, -1], { stretch: 1.25 }),
+      inst(2e-3, [0, 0, -1], { stretch: 1.25 }), inst(1e-3, [0, 0, 1], { pend: 1 }), inst(1e-3, WALL, { pend: 1 }),
+      inst(1e-3, [0.6, 0.3, 0.74], { pend: 0.6 }),
       { ...inst(2e-3, [0, 0, -1]), falling: true, stretch: 1.5 },
     ];
     const p0 = [0, 0, 0], pa = [0, 0, 0], pb = [0, 0, 0], n = [0, 0, 0], tmp = [0, 0, 0];
@@ -95,7 +114,8 @@ describe('forme selon la taille (PLAN §13.1)', () => {
         if (l < 1e-18) continue;
         worst = Math.min(worst, Math.abs((cx * n[0] + cy * n[1] + cz * n[2]) / l));
       }
-      expect(worst).toBeGreaterThan(0.97);
+      // pendante : le resserrement du col n'est pas compté dans la normale
+      expect(worst).toBeGreaterThan(i.pend > 0 ? 0.93 : 0.97);
     }
   });
 });

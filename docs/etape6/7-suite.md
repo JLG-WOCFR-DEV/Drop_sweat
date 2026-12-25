@@ -16,6 +16,7 @@ Rien ici ne bloque la livraison B. Chaque lot s'ouvre après la décision 6.7, d
 |---|---|
 | Goutte qui tombe d'un bord libre : l'arc part le long de la normale du triangle, pas vers l'extérieur du bord (`sim.ts:738`) | lu ; conséquence non prouvée |
 | Détachement partiel : le reliquat garde le rayon, `D` et `pend` d'avant jusqu'à la fin du tick (`sim.ts:480-505`) | lu ; un tick de retard, effet sans doute faible |
+| Goutte retenue au bord d'un surplomb : elle reste « en glisse » et oscille sans avancer (464 des 847 gouttes en glisse de la plante). Le dessin le cache depuis 6.4d.1, la position tremble encore d'environ 1 mm | mesuré le 25 décembre |
 | Normales lissées à travers les deux faces d'une feuille mince | non contrôlé |
 | `parent[b]` après réutilisation d'un indice, `buildSites` trop dense sous un masque étroit, `merge()` avec `mergeFactor > 1` | non contrôlé |
 | Boucle approchée : dépôts des périodes supprimées restés dans la carte ; frôlements qui chassent une vraie traînée (`WetMapRasterizer.ts`) ; direction au raccord | non contrôlé, sauf la règle des frôlements, lue |
@@ -48,6 +49,7 @@ Ordre : 7.2a, 7.2d, 7.2b, puis 7.2e, et 7.2c en dernier recours. S'arrêter dès
 | 6.4e, étapes 1 à 4 | Buée sans quadrillage |
 | 7.3a Relief des traînées | Aujourd'hui le relief dépend de la distance : les dérivées de position sont normalisées (`wetness.ts`, `perturbed`, et le HLSL). Passer à une pente réelle, en mètres par mètre, dans les deux moteurs. L'aspect change à toute distance : captures à 0,3, 1,1 et 3,5 m, puis choix de l'utilisateur |
 | 7.3b Saut au gel | Une goutte qui court saute de 0,58 cm au plus sur une image quand elle gèle. L'ancre prend une seule des deux clés. Ancrer sur la position dessinée |
+| 7.3c Facettes Web | La calotte `game` (3 anneaux, 8 secteurs) se voit sur les plus grosses gouttes en gros plan. Essayer plus de secteurs, mesurer le coût |
 | 6.4c, 6.4f | Ombre de contact, rides : seulement si la recette 6.7 le demande |
 
 ## 7.4 : poids Web

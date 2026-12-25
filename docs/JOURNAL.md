@@ -4026,3 +4026,35 @@ Non fait : cycles, paquet Shipping et témoin non rejoués, seul un réglage du 
 Tests gardés : aucun.
 
 Lot suivant : 6.4d.1.
+
+## 2026-12-25 — Lot 6.4d.1 : goutte couchée au bord d'une feuille
+
+Premier essai, insuffisant : l'allongement `pend` suit la gravité au lieu de la normale, comme la fiche le demandait. L'image a peu
+bougé. Lecture des valeurs : les deux gouttes du film ont un `pend` de 0 à 0,16. Leur défaut vient d'ailleurs.
+
+Cause principale : au bord d'un surplomb en pente, le solveur garde la goutte « en glisse » et la fait osciller en travers, sans
+qu'elle avance. Le dessin lui donnait une traîne horizontale, étirée jusqu'à 2,7 fois, qui changeait de côté.
+
+| Boucle | Gouttes en glisse relevées | Traîne effacée | dont avançant vraiment (plus de 5 mm en 0,5 s) |
+| --- | --- | --- | --- |
+| plante | 847 | 464 | 2 |
+| personnage | 21 095 | 35 | 1 |
+| rebord | 217 | 1 | 0 |
+
+Correction dans la forme seulement, à l'identique en TypeScript, TSL et HLSL (`docs/SHAPE.md`, version 2) : la traîne s'efface
+quand la goutte bouge en travers d'un surplomb en pente, et l'allongement pendant suit la gravité. Sol, paroi, plafond et descente
+gardent leur traîne. Solveur, fichier et empreintes inchangés.
+
+Film `feuille`, 300 images, autour des deux gouttes du bord : différence moyenne d'une image à la suivante de 3,3 à 3,5 avant, 2,2
+après en WebGPU et en WebGL2 ; de 3,1 à 3,6 avant, 1,9 à 2,1 après dans Unreal. Même forme dans les deux moteurs à l'image.
+Personnage dans Unreal : écart moyen 0,62/255, du même ordre que le bruit entre deux films. Contrôles : `pnpm typecheck`,
+191 tests TypeScript, 42 tests Unreal. Tests gardés : deux, forme pendante et traîne.
+
+Constaté : un test de `packages/three` a échoué une fois, juste après les films, et son nom n'a pas été relevé. Huit passages suivants
+ont réussi, dont quatre en même temps. Des tests de ce dossier comparent une durée à un seuil ; c'est une piste, pas une preuve.
+
+Non fait : la position de la goutte tremble encore d'environ 1 mm, c'est le solveur (7.1b). Les facettes de la calotte Web `game`
+restent visibles en gros plan (7.3c). Niagara, qui n'a pas la forme par goutte, garde l'ancien allongement. Films `givre` et `lent`
+non rejoués avec la version finale.
+
+Lot suivant : 6.4e.0.
