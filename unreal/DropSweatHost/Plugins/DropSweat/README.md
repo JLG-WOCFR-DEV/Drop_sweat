@@ -237,6 +237,8 @@ début de `TG_PostUpdateWork`, quand la pose de l'image est connue, et tous les 
 - Support statique : une propriété changée par le jeu après `TG_PrePhysics` (`Intensity`, `Dryness`, `Frost`,
   `ForcedLod`…) compte à l'image suivante.
 - `Seek` et `Refresh` concluent d'abord l'évaluation en cours.
+- Un abonné d'`OnEvaluated` peut appeler `Seek`, `SyncToClipTime` ou `Refresh`, ou détruire le composant. `Refresh` attend
+  alors la fin de la mise à jour en cours et n'est fait qu'une fois : la nouvelle trame n'est pas encore là à son retour.
 - `GetCurrentFrame()` appelé pendant l'évaluation attend la tâche.
 - Support skinné : aucun retard sur la pose. Si le jeu corrige la pose dans un tick de `TG_PostUpdateWork`, déclarer ce
   tick comme prérequis du composant (`AddTickPrerequisite…`) : l'évaluation passe alors après lui, dans le tick principal.

@@ -133,6 +133,7 @@ void UDropSweatComponent::OnUnregister()
 	WaitAsync();
 	AsyncTask = UE::Tasks::FTask();
 	AsyncState = EAsyncState::Idle;
+	bRefreshRequested = false;
 	CancelFrostPrep();
 	DestroyRenderComponents();
 	// composant retiré ou détruit : le support ne garde ni eau ni givre (réécrits à la mise à jour qui suit un réenregistrement)
@@ -170,11 +171,38 @@ void UDropSweatComponent::Seek(float Seconds)
 
 void UDropSweatComponent::Refresh()
 {
+	if (bBroadcasting)
+	{
+		// demandé par un abonné d'OnEvaluated : la mise à jour en cours s'achève d'abord (ses instances ne sont pas écrites)
+		bRefreshRequested = true;
+		return;
+	}
 	SettleAsync();
+	UpdateNow();
+	RunRequestedRefresh();
+}
+
+void UDropSweatComponent::UpdateNow()
+{
 	Evaluate(0.f, false);
+	if (!IsRegistered()) return; // détruit par un abonné : rien à recréer
 	UpdateInstances();
 	UpdateAutoDirectLight(0.f);
 	UpdateMaterials();
+}
+
+void UDropSweatComponent::RunRequestedRefresh()
+{
+	if (!bRefreshRequested) return;
+	if (IsRegistered()) UpdateNow();
+	// demande répétée pendant cette mise à jour : oubliée, sinon un abonné qui demande toujours bloquerait le jeu
+	bRefreshRequested = false;
+}
+
+void UDropSweatComponent::BroadcastFrame()
+{
+	TGuardValue<bool> Guard(bBroadcasting, true);
+	OnEvaluated.Broadcast(Frame);
 }
 
 void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -191,15 +219,23 @@ void UDropSweatComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	// suspendue au lancement, ou déjà conclue par Seek ou Refresh : le temps a avancé
 	if (State != EAsyncState::Idle) return;
 	const float Dt = bAutoPlay ? DeltaTime : 0.f;
-	if (PauseIfNotRendered(Dt, DeltaTime)) return;
+	if (PauseIfNotRendered(Dt, DeltaTime))
+	{
+		RunRequestedRefresh();
+		return;
+	}
 	bPaused = false;
 	// le gel avance au temps réel, même boucle en pause (captures figées, ralenti)
 	FrostDeltaSeconds = DeltaTime;
 	Evaluate(Dt, true);
-	UpdateInstances();
-	UpdateAutoDirectLight(DeltaTime);
-	UpdateMaterials();
+	if (IsRegistered())
+	{
+		UpdateInstances();
+		UpdateAutoDirectLight(DeltaTime);
+		UpdateMaterials();
+	}
 	StatAsyncMs = 0;
+	RunRequestedRefresh();
 }
 
 bool UDropSweatComponent::PauseIfNotRendered(float Dt, float RealDt)
@@ -226,7 +262,7 @@ bool UDropSweatComponent::PauseIfNotRendered(float Dt, float RealDt)
 	{
 		// la dernière trame reste lisible et poussée (pont Niagara) : sans ses impacts, sinon l'éclaboussure se répète
 		Frame.Impacts.Reset();
-		if (bFrameLive) OnEvaluated.Broadcast(Frame);
+		if (bFrameLive) BroadcastFrame();
 	}
 	return true;
 }
@@ -309,6 +345,7 @@ void UDropSweatComponent::KickAsync(float DeltaTime, bool bAfterPose)
 	if (PauseIfNotRendered(Dt, DeltaTime))
 	{
 		AsyncState = EAsyncState::Paused;
+		RunRequestedRefresh();
 		return;
 	}
 	bPaused = false;
@@ -345,6 +382,7 @@ void UDropSweatComponent::FinishAsync()
 	StatEvalMs = AsyncKickMs + (FPlatformTime::Seconds() - T0) * 1e3;
 	StatAsyncMs = AsyncJob.TaskMs;
 	EndEvaluate(AsyncJob);
+	if (!IsRegistered()) return; // détruit par un abonné : plus d'ISM, support déjà sec
 	const double T1 = FPlatformTime::Seconds();
 	if (AsyncJob.bInstances)
 	{
@@ -357,13 +395,15 @@ void UDropSweatComponent::FinishAsync()
 		StatUpdateMs = 0;
 	}
 	UpdateMaterials();
+	RunRequestedRefresh();
 }
 
 void UDropSweatComponent::SettleAsync()
 {
 	if (AsyncState != EAsyncState::Launched) return;
-	FinishAsync();
+	// conclue avant la diffusion : un abonné qui rappelle Seek ou SyncToClipTime ne la relance pas
 	AsyncState = EAsyncState::Consumed;
+	FinishAsync();
 }
 
 double UDropSweatComponent::AdvanceTime(float DeltaSeconds)
@@ -943,7 +983,7 @@ bool UDropSweatComponent::BeginEvaluate(float DeltaSeconds, bool bCollectImpacts
 		{
 			// asset retiré : une trame vide aux consommateurs (pont Niagara), qui garderaient les dernières gouttes
 			bFrameLive = false;
-			OnEvaluated.Broadcast(Frame);
+			BroadcastFrame();
 		}
 		return false;
 	}
@@ -1000,7 +1040,7 @@ void UDropSweatComponent::EndEvaluate(const FEvalJob& Job)
 	if (!Job.bLod2) { INC_DWORD_STAT_BY(STAT_DropSweatDrops, Frame.Num); }
 	bHasPrev = true;
 	bFrameLive = true;
-	OnEvaluated.Broadcast(Frame);
+	BroadcastFrame();
 }
 
 double UDropSweatComponent::GetFadePxPerCm() const
@@ -1401,6 +1441,7 @@ void UDropSweatComponent::FlushInstances()
 	StatWritten = 0;
 	if (!bFlushPending) return;
 	bFlushPending = false;
+	if (!CapInstances || !SphereInstances) return; // retirés par un abonné pendant la diffusion
 	Flush(CapInstances, CapSlots);
 	Flush(SphereInstances, SphereSlots);
 	bInstancesEmpty = Frame.Num == 0;

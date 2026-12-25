@@ -1,6 +1,6 @@
 // Bilan du 22 décembre 2026 : invariants du lecteur Unreal, chacun né d'un défaut constaté. Fichier refusé plutôt que lu
 // hors bornes (docs/FORMAT.md, « Contrôles à la lecture »), lecture arrière, asset remplacé ou réimporté, suspension,
-// tick espacé, givre préparé, matériaux du support, soleil porté par un composant, support à l'échelle.
+// tick espacé, givre préparé, matériaux du support, soleil porté par un composant, support à l'échelle, reprise par un abonné.
 // Équivalents Web : packages/format/test/robustness.test.ts, packages/three/test/robustness.test.ts.
 #include "DropSweatFile.h"
 #include "DropSweatSceneUtil.h"
@@ -350,6 +350,106 @@ bool FDropSweatRobustFrostTest::RunTest(const FString& Parameters)
 			// même signe : une face tournée vers le ciel l'est aussi pour le calcul des seuils
 			TestTrue(FString::Printf(TEXT("%s : face %s (%.3f, %.3f)"), *Scale.ToCompactString(), *N.ToCompactString(), World, File), World * File >= 0);
 		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatRobustReentryTest, "DropSweat.Robust.Reentry", TestFlags)
+bool FDropSweatRobustReentryTest::RunTest(const FString& Parameters)
+{
+	// lot 6.9b : un abonné d'OnEvaluated commande le composant pendant la diffusion
+	constexpr float Dt = 1 / 60.f;
+	// gouttes de la trame sans instance à leur place, plus instances en trop (gouttes disparues restées à l'écran)
+	auto Wrong = [](const FLedgeScene& S)
+	{
+		const FDropSweatFrame& F = S.Frame();
+		const TArray<FVector> Seen = VisibleInstances(S.Actor);
+		int32 Missing = 0;
+		for (int32 I = 0; I < F.Num; ++I)
+		{
+			const FVector P = UDropSweatComponent::ComputeDropTransform(F, I, 70.0, 70.0).GetTranslation();
+			Missing += Seen.ContainsByPredicate([&](const FVector& Q) { return FVector::DistSquared(P, Q) < 1e-4; }) ? 0 : 1;
+		}
+		return Missing + FMath::Abs(Seen.Num() - F.Num);
+	};
+	constexpr int32 MaxCalls = 50; // garde du test : sans correction, la relance est sans fin
+
+	// 1. Seek puis Refresh à chaque diffusion, évaluation en tâche de fond conclue par Seek, par Refresh ou par le tick
+	for (int32 How = 0; How < 3; ++How)
+	{
+		FLedgeScene S;
+		if (!S.Init(*this)) return false;
+		S.Drops->SetComponentTickEnabled(true);
+		S.Drops->Seek(2.f);
+		S.Tick(Dt);
+		int32 Calls = 0;
+		S.Drops->OnEvaluated.AddLambda([&](const FDropSweatFrame&)
+		{
+			if (++Calls > MaxCalls) return;
+			S.Drops->Seek(1.f);
+			S.Drops->SyncToClipTime(0.f);
+			S.Drops->Refresh();
+		});
+		S.Drops->KickAsync(Dt);
+		if (!TestTrue(TEXT("évaluation en tâche de fond lancée"), S.Drops->IsAsyncPending())) return false;
+		if (How == 0) S.Drops->Seek(3.f);
+		else if (How == 1) S.Drops->Refresh();
+		else S.Tick(Dt);
+		// une diffusion, plus une pour la demande de l'abonné (Refresh en ajoute deux : la sienne et la demande qui suit)
+		TestTrue(FString::Printf(TEXT("reprise %d : %d diffusions"), How, Calls), Calls <= (How == 1 ? 4 : 2));
+		TestEqual(FString::Printf(TEXT("reprise %d : instant demandé"), How), S.Drops->LoopTime, How == 0 ? 3.f : 1.f);
+		if (How) TestEqual(FString::Printf(TEXT("reprise %d : instances fausses"), How), Wrong(S), 0);
+	}
+
+	// 2. Refresh demandé à chaque tick : les instances restent celles de la trame, en tâche de fond comme sur place
+	for (const bool bAsync : { true, false })
+	{
+		FLedgeScene S;
+		if (!S.Init(*this)) return false;
+		S.Drops->SetComponentTickEnabled(true);
+		S.Drops->Seek(1.f);
+		S.Tick(Dt);
+		bool bInside = false;
+		S.Drops->OnEvaluated.AddLambda([&](const FDropSweatFrame&)
+		{
+			if (bInside) return;
+			TGuardValue<bool> Guard(bInside, true);
+			S.Drops->Refresh();
+		});
+		int32 Worst = 0;
+		for (int32 I = 0; I < 120; ++I)
+		{
+			if (bAsync) S.Drops->KickAsync(Dt);
+			S.Tick(Dt);
+			Worst = FMath::Max(Worst, Wrong(S));
+		}
+		TestEqual(FString::Printf(TEXT("Refresh pendant la diffusion (%s) : instances fausses au pire"), bAsync ? TEXT("tâche de fond") : TEXT("sur place")), Worst, 0);
+	}
+
+	// 3. l'abonné détruit le composant : aucun ISM recréé, support sec
+	for (int32 How = 0; How < 4; ++How)
+	{
+		FLedgeScene S;
+		if (!S.Init(*this)) return false;
+		S.Drops->SetComponentTickEnabled(true);
+		S.Drops->Seek(2.f);
+		S.Tick(Dt);
+		UMaterialInstanceDynamic* Mid = HostMid(S);
+		TestTrue(TEXT("support mouillé avant la destruction"), HostScalar(Mid, TEXT("DropSweat_Intensity")) > 0.f);
+		int32 Calls = 0;
+		S.Drops->OnEvaluated.AddLambda([&](const FDropSweatFrame&)
+		{
+			if (++Calls > 1) return;
+			S.Drops->Refresh();
+			S.Drops->DestroyComponent();
+		});
+		if (How < 2) S.Drops->KickAsync(Dt);
+		if (How % 2) S.Drops->Refresh();
+		else S.Tick(Dt);
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		S.Actor->GetComponents(Isms);
+		TestEqual(FString::Printf(TEXT("destruction %d : ISM restants"), How), Isms.Num(), 0);
+		TestEqual(FString::Printf(TEXT("destruction %d : support sec"), How), HostScalar(Mid, TEXT("DropSweat_Intensity")), 0.f);
 	}
 	return true;
 }

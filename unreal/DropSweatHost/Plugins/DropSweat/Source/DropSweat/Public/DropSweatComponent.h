@@ -263,7 +263,8 @@ public:
 
 	/**
 	 * appelé après chaque évaluation ; une fois de plus, sans impacts, quand le composant se suspend hors champ, et avec
-	 * une trame vide quand l'asset est retiré
+	 * une trame vide quand l'asset est retiré. Un abonné peut appeler Seek, SyncToClipTime ou Refresh, ou détruire le
+	 * composant : Refresh est alors remis à la fin de la mise à jour en cours, et fait une seule fois.
 	 */
 	FOnDropSweatEvaluated OnEvaluated;
 
@@ -370,6 +371,13 @@ private:
 	void DestroyRenderComponents();
 	void Evaluate(float DeltaSeconds, bool bCollectImpacts);
 	void UpdateInstances();
+	/** évaluation et rendu à l'instant courant, sur place */
+	void UpdateNow();
+	/** OnEvaluated ; un Refresh demandé par un abonné attend la fin de la mise à jour (RunRequestedRefresh) */
+	void BroadcastFrame();
+	void RunRequestedRefresh();
+	bool bBroadcasting = false;
+	bool bRefreshRequested = false;
 
 	/** une évaluation : préparée sur le fil de jeu, exécutée sur place ou en tâche de fond, conclue sur le fil de jeu */
 	struct FEvalJob
