@@ -1,6 +1,6 @@
 // Bilan du 22 décembre 2026 : invariants du lecteur Unreal, chacun né d'un défaut constaté. Fichier refusé plutôt que lu
 // hors bornes (docs/FORMAT.md, « Contrôles à la lecture »), lecture arrière, asset remplacé ou réimporté, suspension,
-// tick espacé, givre préparé, matériaux du support, soleil porté par un composant, support à l'échelle, reprise par un abonné.
+// tick espacé, givre préparé, matériaux du support, soleil porté par un composant, support à l'échelle, reprise par un abonné, dégel.
 // Équivalents Web : packages/format/test/robustness.test.ts, packages/three/test/robustness.test.ts.
 #include "DropSweatFile.h"
 #include "DropSweatSceneUtil.h"
@@ -451,6 +451,53 @@ bool FDropSweatRobustReentryTest::RunTest(const FString& Parameters)
 		TestEqual(FString::Printf(TEXT("destruction %d : ISM restants"), How), Isms.Num(), 0);
 		TestEqual(FString::Printf(TEXT("destruction %d : support sec"), How), HostScalar(Mid, TEXT("DropSweat_Intensity")), 0.f);
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatRobustThawTest, "DropSweat.Robust.ThawSlots", TestFlags)
+bool FDropSweatRobustThawTest::RunTest(const FString& Parameters)
+{
+	// lot 6.9b : au dégel, une goutte et sa copie gelée sont dessinées ensemble. Boucle arrêtée, rien ne se déplace : une
+	// pose précédente éloignée de la pose courante est un faux vecteur de mouvement.
+	constexpr float Dt = 1 / 60.f;
+	FLedgeScene S;
+	if (!S.Init(*this)) return false;
+	S.Drops->Seek(1.f);
+	S.Drops->Frost = 0.6f;
+	for (int32 I = 0; I < 120; ++I) S.Tick(Dt); // les pistes s'éloignent sous leur copie gelée
+	S.Drops->bAutoPlay = false;
+	S.Tick(Dt);
+	S.Drops->Frost = 0.f;
+	int32 Thawing = 0, Twins = 0, Jumps = 0;
+	double Worst = 0;
+	for (int32 I = 0; I < 30; ++I)
+	{
+		S.Tick(Dt);
+		Thawing = FMath::Max(Thawing, S.Drops->GetThawingCount());
+		TSet<int32> Seen;
+		for (int32 K = 0; K < S.Frame().Num; ++K)
+		{
+			bool bTwin = false;
+			Seen.Add(S.Frame().Source[K], &bTwin);
+			Twins += bTwin ? 1 : 0;
+		}
+		TArray<UInstancedStaticMeshComponent*> Isms;
+		S.Actor->GetComponents(Isms);
+		for (const UInstancedStaticMeshComponent* Ism : Isms)
+		{
+			for (int32 K = 0; K < Ism->GetInstanceCount(); ++K)
+			{
+				FTransform X;
+				Ism->GetInstanceTransform(K, X, false);
+				const double Gap = FVector::Dist(X.GetTranslation(), Ism->PerInstancePrevTransform[K].GetOrigin());
+				Worst = FMath::Max(Worst, Gap);
+				Jumps += Gap > 0.1 ? 1 : 0; // la copie et sa piste sont à 0,4 cm au moins
+			}
+		}
+	}
+	TestTrue(FString::Printf(TEXT("copies en dégel : %d"), Thawing), Thawing > 0);
+	TestEqual(TEXT("identités en double dans une trame"), Twins, 0);
+	TestEqual(FString::Printf(TEXT("instances qui sautent (au pire %.3f cm)"), Worst), Jumps, 0);
 	return true;
 }
 

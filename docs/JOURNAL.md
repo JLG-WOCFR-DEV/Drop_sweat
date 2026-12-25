@@ -3931,3 +3931,32 @@ Non mesuré : un vrai modèle exporté de Blender ou de Mixamo. Le test construi
 bakée avant ce jour depuis un tel modèle est à refaire.
 
 Lot suivant : 6.9b.
+
+## 2026-12-25 — Lot 6.9b : composant Unreal, reprises et dégel
+
+Fait, premier commit : un abonné d'`OnEvaluated` peut appeler `Seek`, `SyncToClipTime` ou `Refresh`, ou détruire le composant. Un
+`Refresh` demandé pendant la diffusion attend la fin de la mise à jour en cours, et n'est fait qu'une fois.
+
+Fait, second commit : la copie gelée d'une goutte a sa propre identité (`Source` négative, `~source` de sa piste). `Id` ne change pas.
+
+Constaté : la fiche ne prévoyait que la relance sans fin. Le test a montré deux autres défauts. Un `Refresh` pendant la diffusion
+d'une évaluation en tâche de fond perdait des emplacements déjà préparés : jusqu'à 64 instances ne correspondaient plus à la trame.
+Un composant détruit par l'abonné recréait ses deux ISM et remouillait son support.
+
+| Contrôle | Résultat | Avant la correction |
+| --- | --- | --- |
+| `Robust.Reentry`, `Seek` puis `Refresh` à chaque diffusion | réussi, 2 diffusions au plus (4 si `Refresh` conclut la tâche) | sans fin, débordement de pile |
+| `Robust.Reentry`, `Refresh` à chaque tick, 120 images | réussi, 0 instance fausse | 64 au pire |
+| `Robust.Reentry`, composant détruit par l'abonné | réussi, 0 ISM, support sec | 2 ISM recréés, support mouillé |
+| `Robust.ThawSlots`, boucle arrêtée, 30 images de dégel | réussi, aucun saut | 116 sauts, 5,7 cm au pire, 108 identités en double |
+| `build.ps1 -Test` | réussi, 42 tests | |
+| `-Cycles` | réussi, objets revenus à 59 594, mémoire + 1,75 % du 3e au 10e cycle | |
+| `-Package -Witness` Shipping, ISM puis Niagara `drops` | réussi, 0 écart de compte, d'étiquette ou de position ; retard au squelette 0,57 cm | |
+
+Web : il n'a pas de vecteurs de mouvement, donc pas ce défaut de dégel. Rien à y changer.
+
+Non fait : les impacts des gouttes invisibles (Q7 sans réponse, le comportement actuel reste). Non mesuré : l'effet visible du dégel
+sous TSR, et le coût. La table des emplacements double, soit 8 octets de plus par source. Une autre session Unreal tournait pendant
+`-Cycles` et le témoin ; leurs verdicts ne dépendent pas du temps.
+
+Lot suivant : 6.9c.

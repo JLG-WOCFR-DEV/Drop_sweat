@@ -169,7 +169,8 @@ struct DROPSWEAT_API FDropSweatFrame
 
 	/**
 	 * Source de la goutte dans le fichier, unique dans une trame et stable au raccord de boucle (6.1b) :
-	 * piste J copie stable S → J·Copies + S, arc J copie stable S → (pistes + J)·Copies + S.
+	 * piste J copie stable S → J·Copies + S, arc J copie stable S → (pistes + J)·Copies + S. Copie gelée (FDropSweatFrostHold) : ~source de sa piste, donc
+	 * négative, car les deux sont dessinées ensemble au dégel.
 	 */
 	TArray<int32> Source;
 

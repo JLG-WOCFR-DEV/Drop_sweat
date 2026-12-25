@@ -518,7 +518,7 @@ void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt, const FApplyConte
 			Prog *= Keep;
 		}
 		F.Misc[W].Y = -float(FMath::Max(1e-3, Prog));
-		F.Id[W] = Z.Id; F.Kind[W] = 0; F.Time[W] = Z.TrackTime; F.Source[W] = Kv.Key;
+		F.Id[W] = Z.Id; F.Kind[W] = 0; F.Time[W] = Z.TrackTime; F.Source[W] = ~Kv.Key; // la piste, dessinée aussi au dégel, garde la sienne
 		if (bHasAnchors) { F.AnchorTri[W] = Z.AnchorTri; F.AnchorUV[W] = FVector2f(Z.AnchorU, Z.AnchorV); }
 		++W;
 	}

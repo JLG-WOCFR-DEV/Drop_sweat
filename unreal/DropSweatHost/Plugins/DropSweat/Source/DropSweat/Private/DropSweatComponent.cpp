@@ -1281,8 +1281,10 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 	if (!bFlushPending) return;
 
 	// identité d'une goutte : sa source (nature, piste ou arc, copie), suivie d'une mise à jour à la suivante
+	// (copie gelée : source négative, rangée après toutes les autres)
 	const int32 Sources = Evaluator->GetSourceCount();
-	if (SlotTable.Num() != Sources) SlotTable.Init(FSlotEntry(), Sources);
+	if (SlotTable.Num() != 2 * Sources) SlotTable.Init(FSlotEntry(), 2 * Sources);
+	auto KeyOf = [Sources](int32 Source) { return uint32(Source < 0 ? Sources + ~Source : Source); };
 	const uint32 Stamp = ++SlotStamp;
 	SlotOf.SetNumUninitialized(Frame.Num);
 	Reused.SetNumUninitialized(Frame.Num);
@@ -1310,7 +1312,7 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 		uint8* const Re = Reused.GetData();
 		for (int32 I = 0; I < Frame.Num; ++I)
 		{
-			const uint32 Si = uint32(Src[I]);
+			const uint32 Si = KeyOf(Src[I]);
 			const int32 Ki = Kind[I] ? 1 : 0;
 			FSlotEntry* E = Si < TableNum ? &Table[Si] : nullptr;
 			const uint32 Slot = E ? uint32(E->Slot) : ~0u;
@@ -1346,7 +1348,7 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 			}
 			SlotOf[I] = Slot;
 			S.Used[Slot] = 1;
-			if (SlotTable.IsValidIndex(Frame.Source[I])) SlotTable[Frame.Source[I]] = FSlotEntry{ Stamp, Slot };
+			if (const uint32 Si = KeyOf(Src[I]); Si < TableNum) Table[Si] = FSlotEntry{ Stamp, Slot };
 		}
 	};
 	// 3. emplacements. Current, Matrices, PrevMatrices et Custom sont ce que l'ISM a reçu. Une goutte suivie est réécrite si sa pose

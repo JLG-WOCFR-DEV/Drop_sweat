@@ -35,7 +35,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 4 lectures de la carte par pixel) |
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (49 contrôles, 1 min 30 à 2 min, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -162,8 +162,8 @@ Cocher ici, détailler dans le journal.
 | 6.6b Annuler et rétablir | fait (23 décembre) : Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y ; un geste, une entrée |
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
 | 6.9a Modèles et fichiers quelconques | fait (25 décembre) : os sous une armature, version 0 et nombres non finis refusés |
-| **6.9b Composant Unreal : reprises, dégel** | **à faire, lot suivant** |
-| 6.9c Pont météo de Raider | à faire |
+| 6.9b Composant Unreal : reprises, dégel | fait (25 décembre) : commandes d'un abonné pendant la diffusion, copie gelée à identité propre ; impacts inchangés (Q7 ouverte) |
+| **6.9c Pont météo de Raider** | **à faire, lot suivant** |
 | 6.4i Gouttes noires sous la brume | à faire, éliminatoire dans Raider |
 | 6.4d.1 Goutte couchée au bord d'une feuille | à faire, éliminatoire pour la feuille |
 | 6.4e.0 Buée étirée, une échelle par axe | à faire, éliminatoire pour la canette |
@@ -268,6 +268,8 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Une seule copie du fond par rendu, quel que soit le nombre de supports | `robustness.test.ts` (6.5f) |
 | Un personnage évalué en tâche de fond suit la pose de l'image, sans retard ; ses vecteurs de mouvement partent de l'image d'avant | `DropSweat.Skinning.Async` |
 | Aucune goutte visible n'est sautée | `robustness.test.ts` : 1 500 orientations de caméra |
+| Un abonné d'`OnEvaluated` peut commander ou détruire le composant : pas de relance sans fin, instances = trame, support sec | `DropSweat.Robust.Reentry` |
+| Chaque goutte dessinée a sa propre `Source` ; au dégel, aucune instance ne saute | `DropSweat.Robust.ThawSlots` |
 | Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |
 | Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |

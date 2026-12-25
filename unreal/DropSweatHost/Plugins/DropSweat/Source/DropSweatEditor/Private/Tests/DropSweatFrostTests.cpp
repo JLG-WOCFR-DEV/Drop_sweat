@@ -130,7 +130,8 @@ bool FDropSweatFrostHoldTest::RunTest(const FString& Parameters)
 			F.AnchorUV[I] = FVector2f::ZeroVector;
 		}
 	};
-	auto Sources = [&F]() { TArray<int32> S(F.Source.GetData(), F.Num); S.Sort(); return S; };
+	// pistes dessinées, liquides ou gelées (copie gelée : ~source de sa piste)
+	auto Sources = [&F]() { TArray<int32> S; for (int32 I = 0; I < F.Num; ++I) S.Add(F.Source[I] < 0 ? ~F.Source[I] : F.Source[I]); S.Sort(); return S; };
 	const double Dt = 1.0 / 60.0;
 
 	Put({ 1, 2 }, { -4.f, 4.f });
@@ -144,7 +145,7 @@ bool FDropSweatFrostHoldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("une gelée"), Hold.FrozenCount(), 1);
 	TestEqual(TEXT("deux dessinées"), F.Num, 2);
 	TestEqual(TEXT("liquide d'abord"), F.Source[0], 2);
-	TestEqual(TEXT("gelée en fin"), F.Source[1], 1);
+	TestEqual(TEXT("gelée en fin, identité distincte de sa piste"), F.Source[1], ~1);
 	TestTrue(TEXT("déjà prise"), F.Misc[1].Y < -0.99f);
 
 	// la piste continue sous la glace (éloignée de 1,0 > 4*0,1), la copie ne bouge pas ; la 3 née après le front est cachée
@@ -160,7 +161,7 @@ bool FDropSweatFrostHoldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("deux gelées"), Hold.FrozenCount(), 2);
 	for (int32 I = 0; I < F.Num; ++I)
 	{
-		if (F.Source[I] == 2) TestTrue(TEXT("prise progressive"), -F.Misc[I].Y <= Dt / FDropSweatFrostHold::FreezeSeconds + 1e-6);
+		if (F.Source[I] == ~2) TestTrue(TEXT("prise progressive"), -F.Misc[I].Y <= Dt / FDropSweatFrostHold::FreezeSeconds + 1e-6);
 	}
 
 	// tout gelé : une goutte en vol est cachée (elle resterait suspendue)
