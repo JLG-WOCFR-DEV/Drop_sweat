@@ -74,6 +74,41 @@ export function metersPerUVOf(positions: ArrayLike<number>, indices: ArrayLike<n
   return A2 > 0 ? Math.sqrt(A3 / A2) : 1;
 }
 
+/**
+ * Étirement des UV par axe : mètres par unité de U et de V, en multiples de `metersPerUV`. Médianes pondérées par
+ * l'aire : la zone la plus étendue du support est juste, les petites zones étirées autrement ne la faussent pas. À moins
+ * de 10 % d'écart entre les deux axes : [1, 1] exactement (plan, atlas : jusqu'à 6 % mesurés, rendu inchangé). `uvs` par
+ * sommet, ou par coin de triangle avec `corners` (bloc PXUV). Même calcul dans FDropSweatFile::UVStretch (Unreal).
+ */
+export function uvStretchOf(positions: ArrayLike<number>, indices: ArrayLike<number> | undefined, uvs: ArrayLike<number>, metersPerUV: number, corners = false): [number, number] {
+  const P = positions, U = uvs, n = indices ? indices.length : P.length / 3;
+  // histogrammes en log2 : 64 classes par octave (précision 0,5 %), de 2⁻²⁰ à 2²⁰ m
+  const BINS = 2560, hu = new Float64Array(BINS), hv = new Float64Array(BINS);
+  const bin = (x: number) => Math.min(BINS - 1, Math.max(0, Math.floor((Math.log2(x) + 20) * 64)));
+  let total = 0;
+  for (let i = 0; i + 2 < n; i += 3) {
+    const i0 = indices ? indices[i] : i, i1 = indices ? indices[i + 1] : i + 1, i2 = indices ? indices[i + 2] : i + 2;
+    const t0 = corners ? i : i0, t1 = corners ? i + 1 : i1, t2 = corners ? i + 2 : i2;
+    const ax = P[i1 * 3] - P[i0 * 3], ay = P[i1 * 3 + 1] - P[i0 * 3 + 1], az = P[i1 * 3 + 2] - P[i0 * 3 + 2];
+    const bx = P[i2 * 3] - P[i0 * 3], by = P[i2 * 3 + 1] - P[i0 * 3 + 1], bz = P[i2 * 3 + 2] - P[i0 * 3 + 2];
+    const ux = U[t1 * 2] - U[t0 * 2], uy = U[t1 * 2 + 1] - U[t0 * 2 + 1], vx = U[t2 * 2] - U[t0 * 2], vy = U[t2 * 2 + 1] - U[t0 * 2 + 1];
+    const area = Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx), det = Math.abs(ux * vy - uy * vx);
+    if (!(area > 0 && det > 0)) continue;
+    // |∂P/∂U| et |∂P/∂V|
+    hu[bin(Math.hypot(ax * vy - bx * uy, ay * vy - by * uy, az * vy - bz * uy) / det)] += area;
+    hv[bin(Math.hypot(bx * ux - ax * vx, by * ux - ay * vx, bz * ux - az * vx) / det)] += area;
+    total += area;
+  }
+  if (!(total > 0 && metersPerUV > 0)) return [1, 1];
+  const median = (h: Float64Array) => {
+    let k = 0;
+    for (let s = h[0]; s < total / 2 && k < BINS - 1; s += h[++k]);
+    return Math.pow(2, (k + 0.5) / 64 - 20);
+  };
+  const mu = median(hu), mv = median(hv);
+  return Math.abs(mv / mu - 1) > 0.1 ? [mu / metersPerUV, mv / metersPerUV] : [1, 1];
+}
+
 /** Aire de la surface (unités du maillage au carré) ; triangles indexés ou suite de triangles. */
 export function surfaceArea(positions: ArrayLike<number>, indices?: ArrayLike<number>): number {
   const P = positions, n = indices ? indices.length : P.length / 3;

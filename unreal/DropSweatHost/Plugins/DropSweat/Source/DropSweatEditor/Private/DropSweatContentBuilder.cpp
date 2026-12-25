@@ -484,6 +484,8 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	auto* WetRough = P(TEXT("DropSweat_WetRoughness"), 0.08f);
 	auto* Film = P(TEXT("DropSweat_FilmHeight"), 1.f);
 	auto* Mpu = P(TEXT("DropSweat_MetersPerUV"), 1.f);
+	auto* StretchU = P(TEXT("DropSweat_UVStretchU"), 1.f);
+	auto* StretchV = P(TEXT("DropSweat_UVStretchV"), 1.f);
 	auto* MicroDensity = P(TEXT("DropSweat_MicroDensity"), 0.f);
 	auto* MicroMask = P(TEXT("DropSweat_MicroMask"), 1.f);
 	auto* Regrow = P(TEXT("DropSweat_RegrowTime"), 6.f);
@@ -536,7 +538,8 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 		  { TEXT("LocalPosM"), FPin(LocalPosV) }, { TEXT("FrostSeed"), FPin(FrostSeed, 1) },
 		  { TEXT("Time"), FPin(Time) }, { TEXT("Loop"), FPin(Loop) }, { TEXT("DryTime"), FPin(DryTime) },
 		  { TEXT("Intensity"), FPin(Intensity) }, { TEXT("Dryness"), FPin(Dryness) }, { TEXT("FilmHeight"), FPin(Film) },
-		  { TEXT("MetersPerUV"), FPin(Mpu) }, { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MicroMask"), FPin(MaskMap, 1) },
+		  { TEXT("MetersPerUV"), FPin(Mpu) }, { TEXT("UVStretchU"), FPin(StretchU) }, { TEXT("UVStretchV"), FPin(StretchV) },
+		  { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MicroMask"), FPin(MaskMap, 1) },
 		  { TEXT("LodMask"), FPin(MicroMask) }, { TEXT("RegrowTime"), FPin(Regrow) }, { TEXT("WetOverride"), FPin(Override) },
 		  { TEXT("Condensation"), FPin(Condensation) }, { TEXT("FogAge"), FPin(FogAge) }, { TEXT("FogScale"), FPin(FogScale) },
 		  { TEXT("FogVeil"), FPin(FogVeil) }, { TEXT("Frost"), FPin(Frost) },

@@ -57,6 +57,10 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
 	float MetersPerUV = 0.f;
 
+	/** étirement des UV de la carte selon U et V, en multiples de MetersPerUV, calculé au chargement : (1, 1) = UV carrées */
+	UPROPERTY(VisibleAnywhere, Transient, BlueprintReadOnly, Category = "DropSweat|Fichier")
+	FVector2f UVStretch = FVector2f(1.f, 1.f);
+
 	/** durée de séchage (s), paramètre du bake */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "DropSweat|Fichier")
 	float DryTime = 0.f;

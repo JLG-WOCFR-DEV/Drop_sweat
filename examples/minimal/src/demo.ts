@@ -70,13 +70,23 @@ function plantMaterial(): THREE.Material {
   m.colorNode = plantColorNode();
   return m;
 }
+// LatheGeometry donne à chaque segment du profil la même part de V : le flanc serait étiré quatre fois. V suit ici la
+// longueur du profil, comme sur un modèle déplié à la main.
+function canGeometry(): THREE.BufferGeometry {
+  const profile = [
+    [0, 0], [0.024, 0], [0.029, 0.002], [0.0325, 0.008], [0.033, 0.014], [0.033, 0.104],
+    [0.031, 0.112], [0.028, 0.118], [0.027, 0.122], [0, 0.122],
+  ].map(([r, y]) => new THREE.Vector2(r, y - 0.061));
+  const at = [0];
+  for (let i = 1; i < profile.length; i++) at.push(at[i - 1] + profile[i].distanceTo(profile[i - 1]));
+  const g = new THREE.LatheGeometry(profile, 64), uv = g.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) uv.setY(i, at[i % profile.length] / at[at.length - 1]);
+  return g;
+}
 const SHAPES: Record<string, Shape> = {
   // 66 × 122 mm, épaulements arrondis
   can: {
-    geometry: () => new THREE.LatheGeometry([
-      [0, 0], [0.024, 0], [0.029, 0.002], [0.0325, 0.008], [0.033, 0.014], [0.033, 0.104],
-      [0.031, 0.112], [0.028, 0.118], [0.027, 0.122], [0, 0.122],
-    ].map(([r, y]) => new THREE.Vector2(r, y - 0.061)), 64),
+    geometry: canGeometry,
     color: 0xb3262e, metalness: 0.85, roughness: 0.3, radius: 0.07, preset: 'condensation',
   },
   sphere: { geometry: () => new THREE.SphereGeometry(0.06, 96, 64), color: 0xc8a27e, metalness: 0, roughness: 0.55, radius: 0.06, preset: 'sweat' },

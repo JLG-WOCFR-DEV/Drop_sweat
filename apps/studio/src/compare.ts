@@ -52,7 +52,7 @@ export class Reference {
     // matériau de A : construit sur le support, puis rangé ; `render` le pose le temps d'un rendu
     const shown = o.host.material;
     o.host.material = o.material;
-    try { this.wet = applyWetness(o.host, source, { uvChannel: o.uvChannel }); } finally { o.host.material = shown; }
+    try { this.wet = applyWetness(o.host, source, { uvChannel: o.uvChannel, metersPerUV: o.metersPerUV }); } finally { o.host.material = shown; }
     this.field = new DropField({ maxInstances: o.maxInstances });
     this.field.commit(0);
     o.host.add(this.field);

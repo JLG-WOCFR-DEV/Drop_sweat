@@ -125,7 +125,7 @@ const float OT1[3] = { 1.0, 0.75, 0.4 };
 const float OSalt[3] = { 31.7, 17.3, 5.1 };
 [unroll] for (int O = 0; O < 3; ++O)
 {
-	float2 Q = UV * (MetersPerUV / (FogScale * OCell[O]));
+	float2 Q = UV * (MetersPerUV / (FogScale * OCell[O])) * float2(UVStretchU, UVStretchV);
 	float2 Cell = floor(Q);
 	float H0 = Hs.H(Cell.x * 157.1 + Cell.y * 311.7 + OSalt[O]);
 	float H1 = Hs.H(Cell.x * 91.3 + Cell.y * 47.9 + OSalt[O] + 7.0);

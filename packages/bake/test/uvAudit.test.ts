@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildProxy, boxAtlas, atlasChannel, fingerprint } from '@drop-sweat/core';
 import { grid, icosphere, uvSphere } from '../../core/test/meshes.ts';
-import { auditUVs } from '../src/index.ts';
+import { auditUVs, uvStretchOf } from '../src/index.ts';
 
 // Supports sans UV propres (étape 4.3) : contrôle des UV et atlas dédié dans un second canal.
 describe('auditUVs', () => {
@@ -34,6 +34,22 @@ describe('auditUVs', () => {
     const a = auditUVs(buildProxy(s));
     expect(a.seams).toBeGreaterThan(0);
     expect(a.seams).toBeLessThan(0.1); // méridien et éventails des pôles
+  });
+});
+
+describe('uvStretchOf', () => {
+  it('étirement des UV : exactement 1 sur un plan carré, un facteur par axe ailleurs, le même par sommet et par coin', () => {
+    const g = grid(0.2, 6);
+    expect(uvStretchOf(g.positions, g.indices, g.uvs!, 0.2)).toEqual([1, 1]);
+    // V couvre un quart de l'image : 0,2 m par unité de U, 0,8 m par unité de V
+    const uvs = g.uvs!.map((x, i) => (i % 2 ? x / 4 : x));
+    const s = uvStretchOf(g.positions, g.indices, uvs, 0.4);
+    expect(Math.abs(s[0] / 0.5 - 1)).toBeLessThan(0.01);
+    expect(Math.abs(s[1] / 2 - 1)).toBeLessThan(0.01);
+    const corners = Array.from(g.indices).flatMap((v) => [uvs[v * 2], uvs[v * 2 + 1]]);
+    expect(uvStretchOf(g.positions, g.indices, corners, 0.4, true)).toEqual(s);
+    // UV réduites à un point : pas de valeur infinie
+    expect(uvStretchOf(g.positions, g.indices, uvs.map(() => 0.5), 0.4)).toEqual([1, 1]);
   });
 });
 

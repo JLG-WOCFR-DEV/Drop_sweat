@@ -421,7 +421,8 @@ ISM sauf mention, `-NoTrace`, 2 000 images par phase, second passage (le premier
 
 Paramètres (groupe `DropSweat`) : le composant écrit `DropSweat_WetMap`, `DropSweat_MaskMap` (masque de l'asset, ou
 défaut plein), `DropSweat_LoopTime`,
-`DropSweat_LoopSeconds`, `DropSweat_DryTime`, `DropSweat_MetersPerUV`, `DropSweat_UVChannel`, `DropSweat_Intensity` et
+`DropSweat_LoopSeconds`, `DropSweat_DryTime`, `DropSweat_MetersPerUV`, `DropSweat_UVStretchU`
+et `DropSweat_UVStretchV` (étirement des UV par axe, 1 = carrées), `DropSweat_UVChannel`, `DropSweat_Intensity` et
 `DropSweat_Dryness`. Les réglages de rendu restent dans l'instance de matériau : `DropSweat_Darken` (0,6),
 `DropSweat_Porosity` (0,5), `DropSweat_WetRoughness` (0,08), `DropSweat_FilmHeight` (1), buée
 (`DropSweat_MicroDensity`, `DropSweat_FogScale`, `DropSweat_FogVeil`, `DropSweat_MicroMask`, `DropSweat_RegrowTime` ;

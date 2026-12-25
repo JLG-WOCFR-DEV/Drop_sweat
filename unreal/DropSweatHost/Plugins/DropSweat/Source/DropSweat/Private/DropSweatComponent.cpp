@@ -68,14 +68,14 @@ namespace
 
 	// paramètres DropSweat_* des matériaux pilotés : indices de FMaterialCache::Scalars et noms, construits une fois
 	enum EScalar { ContactAngle, DrawnContact, CapillaryLen, SagS, DirectLightS, CausticGainS, RimSideS, RimViewS,
-		LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVChannel, IntensityS, DrynessS,
+		LoopTimeS, LoopSeconds, DryTime, MetersPerUV, UVStretchU, UVStretchV, UVChannel, IntensityS, DrynessS,
 		FrostS, CondensationS, FogAgeS, MicroMask, WetOverride, AbsorbMinS, NumScalars };
 	const FName& ScalarName(int32 Index)
 	{
 		static const FName Names[NumScalars] = { TEXT("DropSweat_ContactAngle"), TEXT("DropSweat_DrawnContact"), TEXT("DropSweat_CapillaryLength"),
 			TEXT("DropSweat_Sag"), TEXT("DropSweat_DirectLight"), TEXT("DropSweat_CausticGain"), TEXT("DropSweat_RimSide"), TEXT("DropSweat_RimView"),
 			TEXT("DropSweat_LoopTime"), TEXT("DropSweat_LoopSeconds"), TEXT("DropSweat_DryTime"), TEXT("DropSweat_MetersPerUV"),
-			TEXT("DropSweat_UVChannel"), TEXT("DropSweat_Intensity"), TEXT("DropSweat_Dryness"), TEXT("DropSweat_Frost"), TEXT("DropSweat_Condensation"),
+			TEXT("DropSweat_UVStretchU"), TEXT("DropSweat_UVStretchV"), TEXT("DropSweat_UVChannel"), TEXT("DropSweat_Intensity"), TEXT("DropSweat_Dryness"), TEXT("DropSweat_Frost"), TEXT("DropSweat_Condensation"),
 			TEXT("DropSweat_FogAge"), TEXT("DropSweat_MicroMask"), TEXT("DropSweat_WetOverride"),
 			TEXT("DropSweat_AbsorbMin") };
 		return Names[Index];
@@ -778,6 +778,8 @@ void UDropSweatComponent::UpdateMaterials()
 		Scalar(C, LoopSeconds, Evaluator ? float(Evaluator->GetLoopSeconds()) : Asset->LoopDuration);
 		if (Meta.DryTime > 0) Scalar(C, DryTime, float(Meta.DryTime));
 		if (Meta.MetersPerUV > 0) Scalar(C, MetersPerUV, float(Meta.MetersPerUV));
+		Scalar(C, UVStretchU, Asset->UVStretch.X);
+		Scalar(C, UVStretchV, Asset->UVStretch.Y);
 		// canal d'UV de la carte (étape 4.3) : lu par l'entrée UV de MF_DropSweat_Wetness laissée débranchée
 		Scalar(C, UVChannel, float(Meta.UVChannel));
 		Scalar(C, IntensityS, Intensity);

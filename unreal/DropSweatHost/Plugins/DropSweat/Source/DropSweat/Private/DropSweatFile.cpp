@@ -161,6 +161,39 @@ namespace
 	}
 }
 
+FVector2d FDropSweatFile::UVStretch() const
+{
+	const FVector2d One(1.0, 1.0);
+	if (CornerUV.Num() != Indices.Num() || !(Meta.MetersPerUV > 0)) return One;
+	// médianes pondérées par l'aire : histogrammes en log2, 64 classes par octave, de 2^-20 à 2^20 m
+	constexpr int32 Bins = 2560;
+	TArray<double> Hu, Hv;
+	Hu.SetNumZeroed(Bins);
+	Hv.SetNumZeroed(Bins);
+	auto Bin = [](double X) { return FMath::Clamp(FMath::FloorToInt32((FMath::Log2(X) + 20.0) * 64.0), 0, Bins - 1); };
+	double Total = 0;
+	for (int32 I = 0; I + 2 < Indices.Num(); I += 3)
+	{
+		const FVector3d P0(Positions[Indices[I]]), A = FVector3d(Positions[Indices[I + 1]]) - P0, B = FVector3d(Positions[Indices[I + 2]]) - P0;
+		const FVector2d T0(CornerUV[I]), U = FVector2d(CornerUV[I + 1]) - T0, V = FVector2d(CornerUV[I + 2]) - T0;
+		const double Area = FVector3d::CrossProduct(A, B).Size(), Det = FMath::Abs(U.X * V.Y - U.Y * V.X);
+		if (!(Area > 0 && Det > 0)) continue;
+		// dérivées de la position selon U et V
+		Hu[Bin((A * V.Y - B * U.Y).Size() / Det)] += Area;
+		Hv[Bin((B * U.X - A * V.X).Size() / Det)] += Area;
+		Total += Area;
+	}
+	if (!(Total > 0)) return One;
+	auto Median = [Total](const TArray<double>& H)
+	{
+		int32 K = 0;
+		for (double Sum = H[0]; Sum < Total / 2 && K < Bins - 1; Sum += H[++K]) {}
+		return FMath::Pow(2.0, (K + 0.5) / 64.0 - 20.0);
+	};
+	const double Mu = Median(Hu), Mv = Median(Hv);
+	return FMath::Abs(Mv / Mu - 1.0) > 0.1 ? FVector2d(Mu, Mv) / Meta.MetersPerUV : One;
+}
+
 bool FDropSweatFile::Decode(TConstArrayView<uint8> Bytes, FDropSweatFile& Out, FString& OutError)
 {
 	Out = FDropSweatFile();

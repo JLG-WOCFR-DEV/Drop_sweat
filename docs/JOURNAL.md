@@ -4058,3 +4058,43 @@ restent visibles en gros plan (7.3c). Niagara, qui n'a pas la forme par goutte, 
 non rejoués avec la version finale.
 
 Lot suivant : 6.4e.0.
+
+## 2026-12-25 — Lot 6.4e.0 : buée ronde sur des UV étirées
+
+Les trous de la buée sont ronds sur la canette, dans les deux moteurs. Une seule échelle, `metersPerUV`, servait aux deux axes des
+UV. Il y en a maintenant une par axe.
+
+Premier essai, insuffisant : un rapport moyen par maillage. La canette passait de 3,88 à 2,10 seulement, car ses épaulements et ses
+fonds, étirés autrement, faussaient la moyenne. Version gardée : la médiane pondérée par l'aire, pour chaque axe. La zone la plus
+étendue est juste.
+
+Mesure : buée seule, vue droite de 2 cm, une centaine de trous par image, médiane de la hauteur sur la largeur. Mêmes valeurs en
+WebGPU et en WebGL2.
+
+| Support | Avant | Après |
+| --- | --- | --- |
+| canette, UV de `LatheGeometry` | 3,88 | 1,00 |
+| canette de la démo, UV corrigées | sans objet | 1,00 |
+| plan de 40 × 10 cm | 0,25 | 1,00 |
+| sphère, à l'équateur | 0,50 | 0,86 |
+| plan carré | 1,00 | 1,00, image identique à l'octet |
+
+La taille des trous de la canette est corrigée aussi : les grands font 26 pixels, comme sur le plan (24), au lieu de 20 × 78.
+
+Unreal : canette importée avec les mêmes UV, bouclée par `bake-cli`, liée par `-Bind`. Même image que le Web à l'œil, et trous de
+4,0 à 1,1, sur 22 et 12 trous seulement. L'état « avant » vient d'une boucle sans UV, qui garde l'échelle unique. Fichiers d'essai
+retirés du projet.
+
+- **Seuil de 10 %.** Un atlas de boîte n'est pas tout à fait carré : jusqu'à 6 % d'écart mesuré sur le personnage et le visage. Sous
+  10 %, l'échelle reste exactement 1. Les sept captures `fog53` du Studio ne bougent pas (écart moyen 0,000).
+- **Canette de la démo.** `LatheGeometry` donne la même part de V à chaque segment du profil. V suit maintenant la longueur du
+  profil, ce qui rend aussi la buée régulière sur les épaulements.
+- **Format inchangé.** L'étirement est calculé au chargement, à partir du maillage sur le Web et des UV du fichier dans Unreal.
+
+Contrôles : `pnpm typecheck`, 192 tests TypeScript, 42 tests Unreal. Tests gardés : un en TypeScript, et des lignes ajoutées au test
+Unreal `DropSweat.UV.Channel`.
+
+Non fait : coût GPU non mesuré (une multiplication de plus par octave) ; coupure de la buée sur la couture des UV, déjà là avant ;
+rangées visibles de la grille, suite du lot 6.4e. La copie de Raider n'a pas reçu ce lot. La démo en ligne n'est pas republiée.
+
+Lot suivant : 6.9d.

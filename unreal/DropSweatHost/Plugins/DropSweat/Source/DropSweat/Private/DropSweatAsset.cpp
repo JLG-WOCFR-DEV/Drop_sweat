@@ -61,6 +61,7 @@ bool UDropSweatAsset::DecodeFileData(FString& OutError)
 	ProxyTriangles = File->NumTris();
 	WetMean = float(M.WetMean);
 	MetersPerUV = float(M.MetersPerUV);
+	UVStretch = FVector2f(File->UVStretch());
 	DryTime = float(M.DryTime);
 	PoseClip = M.PoseClip;
 	PoseDuration = float(M.PoseDuration);

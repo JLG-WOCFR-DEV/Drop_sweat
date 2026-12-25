@@ -1,5 +1,6 @@
-import { DataTexture, FloatType, UnsignedByteType, RGBAFormat, RedFormat, NearestFilter, LinearFilter, ClampToEdgeWrapping, NoColorSpace, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
+import { DataTexture, Vector2, FloatType, UnsignedByteType, RGBAFormat, RedFormat, NearestFilter, LinearFilter, ClampToEdgeWrapping, NoColorSpace, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
+import { uvStretchOf } from '@drop-sweat/bake';
 // Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
 // on les désactive ici, les shaders sont vérifiés par les captures.
 const TSL: any = TSLTyped;
@@ -117,6 +118,8 @@ export interface WetnessOptions {
   dryTime?: number;
   /** mètres par unité d'UV (métadonnées de l'atlas) : convertit les tailles physiques en UV */
   metersPerUV?: number;
+  /** étirement des UV selon U et V, en multiples de `metersPerUV` (défaut : calculé sur le maillage ; [1, 1] = UV carrées) */
+  uvStretch?: [number, number];
   /** buée : part des cellules occupées par une gouttelette (0 = aucune ; au-delà de 0,3, voile entre les gouttelettes) */
   microDensity?: number;
   /** temps de repousse après le passage d'une goutte, s */
@@ -127,6 +130,16 @@ export interface WetnessOptions {
   fogScale?: number;
   /** force du voile */
   fogVeil?: number;
+}
+
+/** étirement des UV du maillage dans le canal de la carte ; [1, 1] sans UV */
+function meshUVStretch(mesh: Mesh, channel: number, metersPerUV: number): [number, number] {
+  const g = mesh.geometry, p = g.getAttribute('position'), t = g.getAttribute(channel ? `uv${channel}` : 'uv');
+  if (!p || !t) return [1, 1];
+  const P = new Float32Array(p.count * 3), U = new Float32Array(t.count * 2);
+  for (let i = 0; i < p.count; i++) { P[i * 3] = p.getX(i); P[i * 3 + 1] = p.getY(i); P[i * 3 + 2] = p.getZ(i); }
+  for (let i = 0; i < t.count; i++) { U[i * 2] = t.getX(i); U[i * 2 + 1] = t.getY(i); }
+  return uvStretchOf(P, g.index?.array, U, metersPerUV);
 }
 
 /** propriétés d'identité, jamais recopiées ; `reflectivity` : sens différent selon le matériau source (indice optique ici) */
@@ -188,6 +201,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     wetRoughness: uniform(opts.wetRoughness ?? 0.08),
     filmHeight: uniform(opts.filmHeight ?? 1),
     metersPerUV: uniform(opts.metersPerUV ?? 1),
+    /** étirement des UV par axe : garde rondes les gouttelettes de buée */
+    uvStretch: uniform(new Vector2(...(opts.uvStretch ?? meshUVStretch(mesh, opts.uvChannel ?? 0, opts.metersPerUV ?? 1)))),
     microDensity: uniform(opts.microDensity ?? 0),
     /** niveau de détail : 0 retire les gouttelettes de buée (le voile reste) */
     microMask: uniform(1),
@@ -310,7 +325,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
       const height = float(0).toVar(), cover = float(0).toVar(), rim = float(0).toVar(), unresolved = float(0).toVar();
       const free = float(1).toVar(); // part non chassée par une gouttelette plus grosse
       for (const o of OCT) {
-        const q = uvNode.mul(u.metersPerUV.div(u.fogScale.mul(o.cell)));
+        const q = uvNode.mul(u.metersPerUV.div(u.fogScale.mul(o.cell))).mul(u.uvStretch);
         const cell = floor(q);
         const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)).add(o.salt));
         const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(o.salt + 7.0));

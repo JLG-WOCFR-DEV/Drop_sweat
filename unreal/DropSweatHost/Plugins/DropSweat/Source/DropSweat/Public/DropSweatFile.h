@@ -136,6 +136,9 @@ struct DROPSWEAT_API FDropSweatFile
 	int32 NumTris() const { return Indices.Num() / 3; }
 	/** copies simultanées possibles d'une même source : partie entière de la plus longue vie / boucle, + 2 (copiesOf) */
 	int64 NumCopies() const;
+	/** étirement des UV selon U et V, en multiples de Meta.MetersPerUV ; (1, 1) si les UV sont
+	 *  carrées ou absentes ; même calcul que uvStretchOf (packages/bake/src/uvChoice.ts) */
+	FVector2d UVStretch() const;
 
 	/** Décode et valide (mêmes contrôles que validateDsweat et parseMeta, docs/FORMAT.md). Faux et message en cas d'erreur. */
 	static bool Decode(TConstArrayView<uint8> Bytes, FDropSweatFile& Out, FString& OutError);

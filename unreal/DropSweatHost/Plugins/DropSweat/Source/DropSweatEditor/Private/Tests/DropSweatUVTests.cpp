@@ -63,6 +63,18 @@ bool FDropSweatUVChannelTest::RunTest(const FString& Parameters)
 	float Default = -1.f;
 	TestTrue(TEXT("M_DropSweat_DemoHost : DropSweat_UVChannel"), Host && Host->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("DropSweat_UVChannel")), Default));
 	TestEqual(TEXT("DropSweat_UVChannel par défaut"), Default, 0.f);
+	// étirement des UV (lot 6.4e.0) : rectangle de 40 × 10 cm sur l'image entière, puis atlas du personnage (UV carrées)
+	FDropSweatFile Rect;
+	Rect.Positions = { { 0, 0, 0 }, { 0.4f, 0, 0 }, { 0.4f, 0.1f, 0 }, { 0, 0.1f, 0 } };
+	Rect.Indices = { 0, 1, 2, 0, 2, 3 };
+	Rect.CornerUV = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
+	Rect.Meta.MetersPerUV = 0.2;
+	const FVector2d Stretch = Rect.UVStretch();
+	TestNearlyEqual(TEXT("étirement selon U d'un rectangle"), Stretch.X, 2.0, 0.02);
+	TestNearlyEqual(TEXT("étirement selon V d'un rectangle"), Stretch.Y, 0.5, 0.005);
+	TestTrue(TEXT("UV de l'atlas : carrées"), Asset->UVStretch == FVector2f(1.f, 1.f));
+	TestTrue(TEXT("M_DropSweat_DemoHost : DropSweat_UVStretchU"), Host && Host->GetScalarParameterDefaultValue(FHashedMaterialParameterInfo(TEXT("DropSweat_UVStretchU")), Default));
+	TestEqual(TEXT("DropSweat_UVStretchU par défaut"), Default, 1.f);
 	return true;
 }
 
