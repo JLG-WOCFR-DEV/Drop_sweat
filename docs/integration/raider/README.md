@@ -15,9 +15,12 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   `Intensity = Rain × RainToIntensity`, gardée tant que la surface sèche (6.4b) ; `Dryness` monte en `DryUnderShelterSeconds` (6 s) sous abri, en
   `DryAfterRainSeconds` (30 s) quand la pluie passe sous `RainThreshold`, et redescend en `WetSeconds` (1,5 s).
   L'abri est `AV17Weather::IsSheltered`, interrogé toutes les 0,5 s au-dessus des bornes du support, décalé de
-  `ShelterProbeOffset`.
+  `ShelterProbeOffset`. Au premier relevé, un support sous abri est sec d'emblée ; ensuite, une pluie qui forcit ne le
+  remouille pas (6.9c).
 - `URaiderDropSweatWeather::AddDropsTo(Mesh, Asset, Binding, bRain)` pose des gouttes sur un maillage déjà dans le monde
-  (le visage `Face` de `BP_Spring_PlayableVisual`) et le raccord sur son acteur.
+  (le visage `Face` de `BP_Spring_PlayableVisual`) et le raccord sur son acteur. `bRain` faux (sueur) : la météo ne touche
+  pas à ces gouttes, le jeu règle leur `Intensity`. Un même acteur peut porter sueur et pluie. `bFollowRain` coupe la
+  météo pour tout l'acteur ; `AddDropsTo` ne le modifie pas.
 - `ARaiderDropSweatSupport::SpawnSupport(…)` pose un porteur : maillage statique sans collision ni ombre, gouttes, raccord.
   Matériau nul : porteur invisible (gouttes seules) ; sinon porteur visible (film d'eau translucide de l'essai).
 - `DescribeDrops` et `SetDropsVisible` servent aux relevés et aux captures « avec / sans ».
@@ -55,7 +58,9 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
 - **Vitrages.** Les vitres de Raider sont des plans à une face tournés vers l'intérieur, en matériau opaque (invisibles
   depuis la cour). Un bake du vitrage pose les gouttes côté intérieur : retourner le porteur (échelle Y −1, le plan
   étant à y = 0 dans le repère du vantail).
-- **Porteur invisible.** Jamais dessiné, il n'est jamais suspendu par `bPauseWhenNotRendered` : ses gouttes sont
-  évaluées même hors champ.
+- **Porteur invisible.** Le moteur ne le dessine jamais, donc `SetCarrierMaterial` coupe `bPauseWhenNotRendered` : sinon ses
+  gouttes se figent après 0,5 s. Elles sont donc évaluées même hors champ. Pour l'appui, 6 000 gouttes au niveau 0, caméra
+  tournée : 0,20 ms de fil de jeu et 0,44 ms de tâche de fond à chaque image. Au loin, le niveau 2 n'évalue rien. Pour
+  éviter ce coût, donner un matériau au porteur.
 - **Exports glTF.** `GLTFExporter` écrit `(x, z, y) / 100` ; l'import Interchange rend les coordonnées de l'asset
   d'origine, d'où un porteur posé à la transformation de l'acteur d'origine, sans correction.

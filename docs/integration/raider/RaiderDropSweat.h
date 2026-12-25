@@ -10,12 +10,13 @@ class UStaticMesh;class UStaticMeshComponent;class UMeshComponent;class UMateria
 
 // Pilote les UDropSweatComponent de son acteur depuis le directeur météo AV17Weather :
 // Intensity suit State().Rain, gardée pendant le séchage ; Dryness monte en quelques secondes sous abri (IsSheltered), plus lentement quand la
-// pluie s'arrête, et redescend vite quand la pluie revient.
+// pluie s'arrête, et redescend vite quand la pluie revient. Au premier relevé, un support sous abri est déjà sec.
 UCLASS(ClassGroup=(DropSweat),meta=(BlueprintSpawnableComponent))
 class KERGDEMO_API URaiderDropSweatWeather : public UActorComponent {
  GENERATED_BODY()
 public:
  URaiderDropSweatWeather();
+ virtual void BeginPlay() override;
  virtual void TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction) override;
 
  // false : ni Intensity ni Dryness ne sont touchés (sueur réglée par le jeu) ; pluie et abri restent relevés
@@ -40,7 +41,8 @@ public:
  UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") float WetIntensity=0;
  UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") bool bWeatherFound=false;
 
- // Ajoute des gouttes sur un maillage déjà dans le monde (visage, mains) et ce raccord sur son acteur.
+ // Ajoute des gouttes sur un maillage déjà dans le monde (visage, mains) et ce raccord sur son acteur. bRain faux (sueur) :
+ // la météo ne touche pas à ces gouttes-là, le jeu règle leur Intensity ; les autres gouttes de l'acteur gardent leur réglage.
  UFUNCTION(BlueprintCallable,Category="DropSweat")
  static UDropSweatComponent* AddDropsTo(UMeshComponent* Mesh,UDropSweatAsset* Asset,UDropSweatBinding* Binding,bool bRain);
  // Relevé de tous les composants DropSweat du monde, en JSON : instances, LOD, px/mm, pause, temps du fil de jeu (ms)
@@ -50,12 +52,14 @@ public:
  UFUNCTION(BlueprintCallable,Category="DropSweat",meta=(WorldContext="WorldContext"))
  static int32 SetDropsVisible(UObject* WorldContext,bool bVisible);
 private:
+ void Apply();
  TWeakObjectPtr<AV17Weather> Weather;
  float PollClock=0;
+ bool bStarted=false;
 };
 
 // Support porteur : un maillage statique posé à l'endroit d'un morceau du décor (vitre, appui), qui porte les gouttes.
-// Matériau nul : porteur invisible, gouttes seules sur la pierre déjà mouillée par Raider.
+// Matériau nul : porteur invisible, gouttes seules sur la pierre déjà mouillée par Raider ; jamais suspendues hors champ.
 UCLASS()
 class KERGDEMO_API ARaiderDropSweatSupport : public AActor {
  GENERATED_BODY()

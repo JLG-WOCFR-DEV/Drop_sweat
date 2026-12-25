@@ -42,7 +42,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Lier une boucle à un maillage | `unreal/build.ps1 -Bind -Dsweat <f.dsweat> -Glb <f.glb> -Mesh /Game/…/SM_X [-Report f.json]` |
 | Capturer une liaison quelconque | `unreal/build.ps1 -Shots -Binding /Game/…/DSB_X` |
 | Parcours glb → Studio → Unreal → Web | `node tools/dist-check/run-pipeline.mjs` (19 contrôles, une dizaine de minutes) |
-| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre\|pierre\|meteo\|sol\|installe` (`pierre` : après `tools/raider-trial/materiau_pierre.py` ; `meteo` : après `materiau_facade.py` puis `materiau_pierre.py` ; `sol` : après `materiau_facade.py` et `materiau_sol.py` ; `installe` : après `materiau_sol.py` avec `SOL_INSTALLER=1` ; scripts lancés avec `-AllowCommandletRendering`) ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
+| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre\|pierre\|meteo\|sol\|installe\|pont` (`pont` : raccord météo, 5 contrôles en 1 min 20 de jeu, `--res 1280x720` ; `pierre` : après `tools/raider-trial/materiau_pierre.py` ; `meteo` : après `materiau_facade.py` puis `materiau_pierre.py` ; `sol` : après `materiau_facade.py` et `materiau_sol.py` ; `installe` : après `materiau_sol.py` avec `SOL_INSTALLER=1` ; scripts lancés avec `-AllowCommandletRendering`) ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
 | Découper un glb exporté d'Unreal | `pnpm bake-cli:cut <in.glb> <out.glb> [--prim 1] [--box-ue x0,y0,z0,x1,y1,z1]` |
 | Banc de charge UE (6.3d) | `unreal/build.ps1 -Load plant\|character\|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights]` ; CSV et rapport dans `tools/bench/out/load-ue-*` ; matériaux secs par `-Content` |
 | Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build] [--no-pause]` (`--no-pause` : supports hors champ évalués, pour comparer) ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
@@ -163,8 +163,8 @@ Cocher ici, détailler dans le journal.
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
 | 6.9a Modèles et fichiers quelconques | fait (25 décembre) : os sous une armature, version 0 et nombres non finis refusés |
 | 6.9b Composant Unreal : reprises, dégel | fait (25 décembre) : commandes d'un abonné pendant la diffusion, copie gelée à identité propre ; impacts inchangés (Q7 ouverte) |
-| **6.9c Pont météo de Raider** | **à faire, lot suivant** |
-| 6.4i Gouttes noires sous la brume | à faire, éliminatoire dans Raider |
+| 6.9c Pont météo de Raider | fait (25 décembre) : porteur caché jamais figé, support sous abri sec d'emblée, sueur et pluie sur un même acteur |
+| **6.4i Gouttes noires sous la brume** | **à faire, lot suivant, éliminatoire dans Raider** |
 | 6.4d.1 Goutte couchée au bord d'une feuille | à faire, éliminatoire pour la feuille |
 | 6.4e.0 Buée étirée, une échelle par axe | à faire, éliminatoire pour la canette |
 | 6.9d Lecteur Web et mode live | à faire |

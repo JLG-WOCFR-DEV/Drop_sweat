@@ -16,6 +16,20 @@ URaiderDropSweatWeather::URaiderDropSweatWeather(){
  PrimaryComponentTick.TickGroup=TG_PrePhysics;
 }
 
+// gouttes que la météo ne touche pas (sueur réglée par le jeu), posées par AddDropsTo sur un acteur qui a déjà ce raccord
+static const FName NoRainTag(TEXT("RaiderNoRain"));
+
+void URaiderDropSweatWeather::BeginPlay(){
+ Super::BeginPlay();
+ // rien de mouillé avant le premier relevé : les gouttes partent sinon à Intensity 1
+ if(bFollowRain)Apply();
+}
+
+void URaiderDropSweatWeather::Apply(){
+ TInlineComponentArray<UDropSweatComponent*> Comps(GetOwner());
+ for(UDropSweatComponent* C:Comps)if(!C->ComponentHasTag(NoRainTag)){C->Intensity=WetIntensity;C->Dryness=Dryness;}
+}
+
 void URaiderDropSweatWeather::TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction){
  Super::TickComponent(Dt,TickType,ThisTickFunction);
  if(!Weather.IsValid()){
@@ -36,14 +50,17 @@ void URaiderDropSweatWeather::TickComponent(float Dt,ELevelTick TickType,FActorC
  }
  const bool bDry=bSheltered||Rain<RainThreshold;
  const float Seconds=bDry?(bSheltered?DryUnderShelterSeconds:DryAfterRainSeconds):WetSeconds;
+ // premier relevé : sec d'emblée sous abri ou sans pluie, mouillé d'emblée sous la pluie
+ if(!bStarted){bStarted=true;Dryness=bDry?1.f:0.f;}
  Dryness=FMath::FInterpConstantTo(Dryness,bDry?1.f:0.f,Dt,1.f/FMath::Max(Seconds,.01f));
  if(!bFollowRain)return;
  // lot 6.4b : la surface garde la force de la dernière pluie pendant qu'elle sèche (Dryness), sinon la pierre
- // s'éclaircirait dès la dernière goutte ; sous une pluie plus faible, elle redescend au rythme du séchage
+ // s'éclaircirait dès la dernière goutte ; sous une pluie plus faible, elle redescend au rythme du séchage. Sous abri,
+ // une pluie qui forcit ne la remouille pas
  const float Target=FMath::Clamp(Rain*RainToIntensity,0.f,1.f);
- if(Target>WetIntensity||Dryness>=1.f)WetIntensity=Target;
+ if((!bDry&&Target>WetIntensity)||Dryness>=1.f)WetIntensity=Target;
  else if(!bDry)WetIntensity=FMath::FInterpConstantTo(WetIntensity,Target,Dt,1.f/FMath::Max(DryAfterRainSeconds,.01f));
- for(UDropSweatComponent* C:Comps){C->Intensity=WetIntensity;C->Dryness=Dryness;}
+ Apply();
 }
 
 UDropSweatComponent* URaiderDropSweatWeather::AddDropsTo(UMeshComponent* Mesh,UDropSweatAsset* Asset,UDropSweatBinding* Binding,bool bRain){
@@ -51,6 +68,7 @@ UDropSweatComponent* URaiderDropSweatWeather::AddDropsTo(UMeshComponent* Mesh,UD
  AActor* Owner=Mesh->GetOwner();
  UDropSweatComponent* C=NewObject<UDropSweatComponent>(Owner,NAME_None,RF_Transient);
  C->Asset=Asset;C->Binding=Binding;
+ if(!bRain)C->ComponentTags.Add(NoRainTag);
  C->SetupAttachment(Mesh);
  // RegisterComponent appelle BeginPlay si l'acteur joue déjà
  C->RegisterComponent();
@@ -61,7 +79,7 @@ UDropSweatComponent* URaiderDropSweatWeather::AddDropsTo(UMeshComponent* Mesh,UD
   W->RegisterComponent();
   Owner->AddInstanceComponent(W);
  }
- W->bFollowRain=bRain;
+ if(bRain&&W->bFollowRain)W->Apply();
  C->Refresh();
  return C;
 }
@@ -130,6 +148,8 @@ void ARaiderDropSweatSupport::SetCarrierMaterial(UMaterialInterface* CarrierMate
  if(CarrierMaterial)for(int32 i=0;i<Carrier->GetNumMaterials();++i)Carrier->SetMaterial(i,CarrierMaterial);
  // porteur invisible : SetVisibility sans propagation, les gouttes (enfants) restent dessinées
  Carrier->SetVisibility(CarrierMaterial!=nullptr,false);
+ // jamais dessiné, un porteur caché passerait pour hors champ et ses gouttes se figeraient
+ Drops->bPauseWhenNotRendered=CarrierMaterial!=nullptr;
 }
 
 ARaiderDropSweatSupport* ARaiderDropSweatSupport::SpawnSupport(UObject* WorldContext,const FTransform& Transform,UStaticMesh* Mesh,UDropSweatAsset* Asset,UDropSweatBinding* Binding,UMaterialInterface* CarrierMaterial){

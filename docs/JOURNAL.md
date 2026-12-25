@@ -3960,3 +3960,33 @@ sous TSR, et le coût. La table des emplacements double, soit 8 octets de plus p
 `-Cycles` et le témoin ; leurs verdicts ne dépendent pas du temps.
 
 Lot suivant : 6.9c.
+
+## 2026-12-25 — Lot 6.9c : pont météo de Raider
+
+Fait, dans `docs/integration/raider/` et dans la copie du jeu :
+
+- Un porteur sans matériau ne suspend plus ses gouttes (`bPauseWhenNotRendered` coupé par `SetCarrierMaterial`).
+- Au premier relevé, un support sous abri ou sans pluie est sec d'emblée. Avant ce relevé, rien n'est mouillé. Sous abri, une pluie
+  qui forcit ne remouille plus le support.
+- `AddDropsTo` ne modifie plus `bFollowRain`. Des gouttes posées avec `bRain` faux portent une étiquette que la météo respecte :
+  c'est plus court que deux ponts, et un même acteur peut porter sueur et pluie.
+
+Contrôle : nouveau mode `pont` de `essai.py`, joué dans la copie de Raider, hors écran, 1280 × 720, avant puis après.
+
+| Contrôle | Avant | Après |
+| --- | --- | --- |
+| Porteur sans matériau, 6 s après la pose | suspendu, 0 goutte sur 806 bouge en 1 s | 73 à 80 sur 825 bougent, comme le porteur visible (78 à 80) |
+| Support posé sous abri pendant l'orage | mouillé 287 images, 0,97 au pire | 0 image mouillée |
+| Sueur réglée à 0,4, puis pluie ajoutée au même visage | sueur à 1,0 | sueur à 0,4, pluie à 1,0 |
+| Pluie 0,7 à 1,0 pendant le séchage sous abri | non mesuré | l'eau baisse à chaque image, de 0,70 à 0,20 en 4 s |
+| Après la pluie, 5 s | non mesuré | intensité gardée à 1,0, sécheresse 0,175 |
+
+Coût du porteur caché, caméra tournée (médiane de 60 images, 6 000 gouttes, niveau 0) : 0,20 ms de fil de jeu et 0,44 à 0,48 ms de
+tâche de fond, contre 0 avant. C'est le prix d'un porteur que le moteur ne dessine pas. Un porteur visible reste suspendu hors champ.
+
+Constaté : une autre session Unreal tournait pendant le premier essai (chargement de 265 s). Les temps ci-dessus sont indicatifs.
+Le plugin de la copie est maintenant celui des lots 6.9a et 6.9b.
+
+Non fait : rien n'est livré au vrai projet Raider, que ce lot n'a pas ouvert. Non regardé : un porteur caché au niveau 1.
+
+Lot suivant : 6.4i.

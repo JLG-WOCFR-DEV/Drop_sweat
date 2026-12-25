@@ -560,7 +560,82 @@ def eclair():
         yield from wait(4)
 
 
-MODES = {'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Lot 6.9c : le raccord météo lui-même (RaiderDropSweatWeather, porteurs). Valeurs seules, aucune mesure de temps comparée.
+def positions(acteur):
+    """Positions des gouttes dessinées d'un porteur, une par emplacement d'instance."""
+    out = {}
+    for c in acteur.get_components_by_class(unreal.InstancedStaticMeshComponent):
+        for i in range(0, c.get_instance_count(), 7):
+            t = c.get_instance_transform(i, False)
+            t = t[1] if isinstance(t, tuple) else t
+            if t and t.scale3d.x > 1e-6: out[(c.get_name(), i)] = (t.translation.x, t.translation.y, t.translation.z)
+    return out
+
+
+def pont():
+    """Porteur sans matériau, support sous abri dès le départ, sueur et pluie sur un même acteur."""
+    w = S['world']; s = SUPPORTS['appui']
+    def porteur(materiau, abri):
+        a = unreal.RaiderDropSweatSupport.spawn_support(w, unreal.Transform(unreal.Vector(*s['loc'])), charger(s['mesh']), charger(s['asset']), charger(s['binding']), materiau)
+        a.get_editor_property('weather_link').set_editor_property('shelter_probe_offset', unreal.Vector(*abri))
+        return a, a.get_editor_property('drops')
+    def etat(d):
+        i, sec = d.get_editor_property('intensity'), d.get_editor_property('dryness')
+        return {'intensity': round(i, 3), 'dryness': round(sec, 3), 'mouille': round(i * (1 - sec), 3)}
+    def suivi(a):
+        x = next(x for x in releve() if x['owner'] == a.get_name())
+        return {k: x[k] for k in ('intensity', 'dryness', 'paused', 'instances', 'lod', 'eval_ms', 'update_ms', 'material_ms', 'async_ms')}
+    yield from cmd('hour', value=12); yield from cmd('weather', preset='orage', transition=0)
+    yield from cmd('flyto', **PRISES['appui-0.6m'][1]); yield from wait(3)
+
+    # 1. sous abri, orage déjà là : relevé à chaque image pendant 8 s (point testé au ras de l'appui, sous l'avant-toit)
+    a, d = porteur(charger('MI_EssaiPierre'), (0, 0, 0)); t0 = S['t']; pire = 0; images = []; mouillees = 0
+    while S['t'] < t0 + 8:
+        yield
+        e = etat(d); pire = max(pire, e['mouille']); mouillees += 1 if e['mouille'] > 0 else 0
+        if len(images) < 3: images.append(e)
+    note('abri', {'mouille_max': pire, 'images_mouillees': mouillees, 'premieres': images, 'fin': etat(d),
+                  'abrite': a.get_editor_property('weather_link').get_editor_property('sheltered')})
+    a.destroy_actor()
+
+    # 2. porteur sans matériau, puis porteur visible : gouttes en mouvement après 5 s, suspension caméra tournée
+    r = {}
+    for nom, materiau in (('sans_materiau', None), ('visible', charger('MI_EssaiPierre'))):
+        a, d = porteur(materiau, s['abri']); yield from wait(6)
+        p0 = positions(a); yield from wait(1); p1 = positions(a); e = suivi(a)
+        communes = [k for k in p0 if k in p1]
+        e['suivies'] = len(communes); e['bougent'] = sum(1 for k in communes if max(abs(x - y) for x, y in zip(p0[k], p1[k])) > 1e-3)
+        yield from capture('porteur-' + nom)
+        yield from cmd('flyto', x=480, y=515, z=152, value=90, pitch=0); yield from wait(3)
+        ms = []
+        for _ in range(60):
+            yield
+            ms.append(suivi(a))
+        e['dos_tourne'] = {**ms[-1], **{k: round(sorted(x[k] for x in ms)[30], 3) for k in ('eval_ms', 'update_ms', 'material_ms', 'async_ms')}}
+        r[nom] = e; note('porteurs', r)
+        a.destroy_actor(); yield from cmd('flyto', **PRISES['appui-0.6m'][1]); yield from wait(1)
+
+    # 3. mouillé par la pluie, mis sous abri quand elle forcit (l'eau ne doit que baisser), puis séchage après la pluie
+    yield from cmd('weather', preset='pluie', transition=0); a, d = porteur(None, s['abri']); yield from wait(2)
+    lien = a.get_editor_property('weather_link'); depart = etat(d)
+    lien.set_editor_property('shelter_probe_offset', unreal.Vector(0, 0, 0)); yield from cmd('weather', preset='orage', transition=0)
+    suite = []; t0 = S['t']
+    while S['t'] < t0 + 4: yield; suite.append(etat(d))
+    note('forcit_sous_abri', {'depart': depart, 'fin': suite[-1], 'pluie': round(lien.get_editor_property('rain'), 3), 'remontee': round(max(y['mouille'] - x['mouille'] for x, y in zip([depart] + suite, suite)), 4)})
+    lien.set_editor_property('shelter_probe_offset', unreal.Vector(*s['abri'])); yield from wait(4); depart = etat(d)
+    yield from cmd('weather', preset='clair', transition=0); yield from wait(5)
+    note('apres_pluie', {'depart': depart, 'apres_5s': etat(d), 'pluie': round(lien.get_editor_property('rain'), 3)})
+    a.destroy_actor(); yield from cmd('weather', preset='orage', transition=0); yield from wait(1)
+
+    # 4. sueur réglée par le jeu, puis pluie, sur le même maillage
+    visage = next(c for c in unreal.ObjectIterator(unreal.SkeletalMeshComponent) if c.get_world() == w and c.get_name() == 'Face' and 'FaceMesh' in c.get_skinned_asset().get_path_name())
+    f = lambda pluie: unreal.RaiderDropSweatWeather.add_drops_to(visage, charger(VISAGE['asset']), charger(VISAGE['binding']), pluie)
+    sueur = f(False); sueur.set_editor_property('intensity', .4); yield from wait(1)
+    seule = etat(sueur); pluie = f(True); yield from wait(3)
+    note('deux_usages', {'sueur_seule': seule, 'sueur': etat(sueur), 'pluie': etat(pluie)})
+
+
+MODES = {'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():
