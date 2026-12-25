@@ -135,6 +135,28 @@ bool FDropSweatRobustFormatTest::RunTest(const FString& Parameters)
 		SetU32(Bad, BlockAt(Bad, "ARCS") + 4, 0xFFFFFFFFu);
 		TestFalse(TEXT("arc de 2³² ticks (copies démesurées) refusé"), FDropSweatFile::Decode(Bad, F, Error));
 	}
+	for (const uint32 Version : { 0u, 2u })
+	{
+		TArray<uint8> Bad = Bytes;
+		SetU32(Bad, 4, Version);
+		TestFalse(FString::Printf(TEXT("version %u refusée"), Version), FDropSweatFile::Decode(Bad, F, Error));
+		TestTrue(TEXT("message de version"), Error.Contains(TEXT("non prise en charge")));
+	}
+	// NaN et infini : une position, puis chaque nombre du premier arc (u, v, décalage, vitesse, gravité)
+	for (const uint32 Bits : { 0x7FC00000u, 0x7F800000u })
+	{
+		TArray<uint8> Bad = Bytes;
+		SetU32(Bad, BlockAt(Bad, "PXPS") + 4, Bits);
+		TestFalse(TEXT("position non finie refusée"), FDropSweatFile::Decode(Bad, F, Error));
+		TestEqual(TEXT("message"), Error, FString(TEXT("PXPS : nombre non fini")));
+		for (int32 At = 12; At < 56; At += 4)
+		{
+			Bad = Bytes;
+			SetU32(Bad, BlockAt(Bad, "ARCS") + At, Bits);
+			TestFalse(FString::Printf(TEXT("arc, octet %d non fini refusé"), At), FDropSweatFile::Decode(Bad, F, Error));
+			TestEqual(TEXT("message"), Error, FString(TEXT("arc 0 : nombre non fini")));
+		}
+	}
 	return true;
 }
 

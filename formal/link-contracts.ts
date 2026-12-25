@@ -11,6 +11,7 @@ import * as contracts from './contracts.rt';
 type Fn = (...a: number[]) => number;
 const duration = contracts.track_duration as unknown as Fn, slice = contracts.key_slice_count as unknown as Fn;
 const cell = contracts.wetgrid_cell_index as unknown as Fn, slot = contracts.copy_slot as unknown as Fn;
+const readable = contracts.readable_version as unknown as Fn;
 const accepts = (f: () => unknown) => { try { f(); return true; } catch { return false; } };
 
 const bytes = new Uint8Array(readFileSync(new URL('../tools/golden/sphere-sweat.dsweat', import.meta.url)));
@@ -75,5 +76,12 @@ for (let i = 0; i < 2000; i++) {
   compared++;
 }
 assert.ok(inside.cap > 16, 'la table n\'a pas grandi');
+
+// 5. En-tête : le lecteur accepte exactement les versions du contrat
+for (const version of [0, 1, 2, 255, 0xffffffff]) {
+  const b = Uint8Array.from(bytes); new DataView(b.buffer).setUint32(4, version, true);
+  assert.equal(accepts(() => decodeDsweat(b)), accepts(() => readable(version)), `version ${version}`);
+  compared++;
+}
 
 console.log(`Contrats liés au code : ${compared} comparaisons (lecteur, évaluateur, grille d'humidité)`);

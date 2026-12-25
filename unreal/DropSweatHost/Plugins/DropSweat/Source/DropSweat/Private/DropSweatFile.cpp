@@ -63,6 +63,15 @@ namespace
 	bool Validate(const FDropSweatFile& F, FString& OutError)
 	{
 		const uint32 NVerts = uint32(F.NumVerts()), NTris = uint32(F.NumTris());
+		// ContainsNaN de FVector : vrai pour NaN et pour l'infini
+		for (const FVector3f& P : F.Positions)
+		{
+			if (P.ContainsNaN()) return Fail(OutError, TEXT("PXPS : nombre non fini"));
+		}
+		for (const FVector2f& P : F.CornerUV)
+		{
+			if (P.ContainsNaN()) return Fail(OutError, TEXT("PXUV : nombre non fini"));
+		}
 		for (int32 I = 0; I < F.Indices.Num(); ++I)
 		{
 			if (F.Indices[I] >= NVerts) return Fail(OutError, FString::Printf(TEXT("indice %d hors bornes"), I));
@@ -94,6 +103,10 @@ namespace
 			if (A.Duration < 1) return Fail(OutError, FString::Printf(TEXT("arc %d : durée nulle"), I));
 			const bool bBad = (A.Flags & DropSweat::ArcLanded) ? A.LandTri >= NTris : A.LandTri != DropSweat::NoTri;
 			if (bBad) return Fail(OutError, FString::Printf(TEXT("arc %d : triangle d'atterrissage incohérent"), I));
+			if (!FMath::IsFinite(A.U) || !FMath::IsFinite(A.V) || A.Offset.ContainsNaN() || A.V0.ContainsNaN() || A.G.ContainsNaN())
+			{
+				return Fail(OutError, FString::Printf(TEXT("arc %d : nombre non fini"), I));
+			}
 		}
 		return true;
 	}
@@ -129,9 +142,9 @@ namespace
 		const FReader R{ Bytes.GetData() };
 		if (FMemory::Memcmp(Bytes.GetData(), "DSWT", 4) != 0) return Fail(OutError, TEXT("signature DSWT absente"));
 		const uint32 Version = R.U32(4);
-		if (Version > DropSweat::FormatVersion)
+		if (Version < 1 || Version > DropSweat::FormatVersion)
 		{
-			return Fail(OutError, FString::Printf(TEXT("version %u non prise en charge (≤ %u)"), Version, DropSweat::FormatVersion));
+			return Fail(OutError, FString::Printf(TEXT("version %u non prise en charge (de 1 à %u)"), Version, DropSweat::FormatVersion));
 		}
 		const uint32 NBlocks = R.U32(8);
 		int64 O = 12;

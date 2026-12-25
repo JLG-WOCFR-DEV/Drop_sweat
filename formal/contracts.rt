@@ -44,3 +44,13 @@ pub fn copy_slot(track: u32, copy: u32, count: u32, copies: u32) -> u32
 {
     track * copies + copy
 }
+
+// 5. Version d'un fichier lu (packages/format/src/dsweat.ts — decodeDsweat) : de 1 à DSWEAT_VERSION.
+#[total]
+pub fn readable_version(version: u32) -> u32
+    requires { 0 < version }
+    requires { version ≤ 1 }
+    ensures { result ≡ version }
+{
+    version
+}

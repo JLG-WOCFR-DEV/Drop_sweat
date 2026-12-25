@@ -42,6 +42,24 @@ describe('META et temps du fichier', () => {
   });
 });
 
+describe('en-tête et nombres du fichier', () => {
+  it.each([0, 2])('version %i : refusée', (v) => {
+    const b = Uint8Array.from(golden); b[4] = v;
+    expect(() => decodeDsweat(b)).toThrow(`version ${v} non prise en charge`);
+  });
+
+  it.each([NaN, Infinity])('%s dans une position, une UV ou un arc : refusé', (x) => {
+    const arrays: [string, (f: DsweatFile) => Float32Array][] = [
+      ['PXPS', (f) => f.positions], ['PXUV', (f) => (f.cornerUV = new Float32Array(f.indices.length * 2))], ['arc 2', (f) => f.arcs.u], ['arc 2', (f) => f.arcs.v],
+      ['arc 0', (f) => f.arcs.offset], ['arc 0', (f) => f.arcs.v0], ['arc 0', (f) => f.arcs.g],
+    ];
+    for (const [where, of] of arrays) {
+      const f = fresh(); of(f)[2] = x;
+      expect(() => decodeDsweat(encodeDsweat(f)), where).toThrow(`${where} : nombre non fini`);
+    }
+  });
+});
+
 describe('propriété : tout fichier accepté se joue sans blocage ni accès hors bornes', () => {
   it('octets du fichier de référence altérés au hasard', () => {
     let accepted = 0;

@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -161,8 +161,8 @@ Cocher ici, détailler dans le journal.
 | 6.4c à 6.4f Effets optionnels | reste de 6.4d et 6.4e en 7.3 ; 6.4c et 6.4f si la recette le demande |
 | 6.6b Annuler et rétablir | fait (23 décembre) : Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y ; un geste, une entrée |
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
-| **6.9a Modèles et fichiers quelconques** | **à faire, premier lot** ; sans carte graphique |
-| 6.9b Composant Unreal : reprises, dégel | à faire |
+| 6.9a Modèles et fichiers quelconques | fait (25 décembre) : os sous une armature, version 0 et nombres non finis refusés |
+| **6.9b Composant Unreal : reprises, dégel** | **à faire, lot suivant** |
 | 6.9c Pont météo de Raider | à faire |
 | 6.4i Gouttes noires sous la brume | à faire, éliminatoire dans Raider |
 | 6.4d.1 Goutte couchée au bord d'une feuille | à faire, éliminatoire pour la feuille |
@@ -260,6 +260,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Calcul de l'humidité présent une seule fois dans le shader Web | `run-material.mjs` (`mapReads`) |
 | Au séchage, l'éclat part avant la teinte ; sec = matériau d'origine | `wetness.test.ts`, `run-material.mjs` |
 | Niveau 2 avec carte gardée : aucune goutte, traînées présentes | `player.test.ts`, `DropSweat.Robust.FarWetness` |
+| Pose bakée = pose du squelette de Three.js, quels que soient le parent des os et leur ordre | `gltf.test.ts` |
 | Un fichier accepté se joue sans blocage ni accès hors bornes, sinon il est refusé avec un message | `packages/format/test`, `DropSweat.Robust.Format` |
 | Le contrat et le code acceptent et refusent les mêmes entrées | `formal/link-contracts.ts` |
 | Un support invisible ne coûte rien, n'émet rien, et revient avec la même image | `robustness.test.ts` (6.5a), `DropSweat.Robust.Pause`, `NeverRendered` |

@@ -3905,3 +3905,29 @@ les gouttes noires de Raider : la copie du fond le contient déjà. La fiche 6.4
 Non contrôlé : plusieurs remarques sur le solveur, la carte des traînées et le Studio. Les fiches le disent.
 
 Reste ouvert : questions Q7 (impacts des gouttes invisibles) et Q8 (nouvelle référence du solveur). Lot suivant : 6.9a.
+
+## 2026-12-25 — Lot 6.9a : modèles et fichiers quelconques
+
+Fait : un clip dont les os sont rangés sous une armature donne la bonne pose. Les deux lecteurs refusent la version 0 et les nombres
+non finis de `PXPS`, `PXUV` et `ARCS`, avec le même message.
+
+Constaté : le calcul du parent écrasait la matrice locale de l'os (`clip.ts`). Le Studio et la ligne de commande partagent ce calcul :
+les deux étaient faux, donc leur accord ne prouvait rien. Le nouveau test compare les deux au squelette joué par Three.js.
+Les deux lecteurs acceptaient NaN et l'infini.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Pose contre Three.js : racine, armature, enfant listé d'abord, les deux | réussi | écart < 5e-6 ; trois cas sur quatre échouent sans la correction |
+| Version 0 et 2, NaN et infini, lecteur TypeScript | réussi | la version 0 et les nombres non finis étaient acceptés avant |
+| `DropSweat.Robust.Format` | réussi | échoue sans la correction |
+| Tests, types, lint, `verify:rattle` | réussi | 189 tests, contrat de version ajouté |
+| `build.ps1 -Build -Test` | réussi | 40 tests |
+| `pnpm assets` | réussi | 10 fichiers `.dsweat` et `.glb` identiques à l'octet |
+| Fichiers `.dsweat` déjà présents | réussi | 55 acceptés, aucun refusé |
+
+`pnpm assets` ne lit aucun clip : le personnage animé fabrique sa pose lui-même. C'est le test contre Three.js qui couvre `clip.ts`.
+
+Non mesuré : un vrai modèle exporté de Blender ou de Mixamo. Le test construit un glb avec la même hiérarchie. Une boucle animée
+bakée avant ce jour depuis un tel modèle est à refaire.
+
+Lot suivant : 6.9b.

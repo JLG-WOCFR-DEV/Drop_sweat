@@ -27,7 +27,7 @@ blocs, l'un après l'autre :
 ```
 
 Le fichier se termine exactement après le dernier bloc. Un lecteur **ignore les blocs dont il ne connaît pas le
-code** (en les sautant grâce à leur longueur) et refuse une version supérieure à la sienne. L'encodeur de référence
+code** (en les sautant grâce à leur longueur) et refuse la version 0 et toute version supérieure à la sienne. L'encodeur de référence
 écrit les blocs dans l'ordre : `META`, `PXPS`, `PXIX`, `PXUV`, `TRKS`, `KEYS`, `ARCS`, `WETM`, `MASK`, puis les blocs
 inconnus conservés à la lecture. Un même code n'apparaît qu'une fois.
 
@@ -223,6 +223,8 @@ Les deux lecteurs (`parseMeta` / `validateDsweat` et `FDropSweatFile::Decode`) r
 au lieu de le jouer. En plus de la structure des blocs et des indices :
 
 - `tickRate`, `loopDuration` et `loopTicks` sont finis et positifs, `loopTicks` est entier ;
+- la version va de 1 à celle du lecteur ;
+- les nombres à virgule de `PXPS`, `PXUV` et `ARCS` sont finis ;
 - `t0 < loopTicks` pour chaque piste et chaque arc ;
 - `(pistes + arcs) × copies ≤ 2²⁴`, où `copies = ⌊plus longue vie / loopTicks⌋ + 2` est le nombre de copies simultanées
   prévues par source. C'est une limite de mise en œuvre des lecteurs, pas du format : un bake en est à plusieurs ordres

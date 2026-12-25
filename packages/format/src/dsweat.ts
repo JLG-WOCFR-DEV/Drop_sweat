@@ -212,7 +212,7 @@ export function decodeDsweat(bytes: Uint8Array): DsweatFile {
   const ascii = (o: number) => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
   if (ascii(0) !== DSWEAT_MAGIC) throw new DsweatError('signature DSWT absente');
   const version = dv.getUint32(4, true);
-  if (version > DSWEAT_VERSION) throw new DsweatError(`version ${version} non prise en charge (≤ ${DSWEAT_VERSION})`);
+  if (version < 1 || version > DSWEAT_VERSION) throw new DsweatError(`version ${version} non prise en charge (de 1 à ${DSWEAT_VERSION})`);
   const nBlocks = dv.getUint32(8, true);
   const found = new Map<string, { o: number; n: number }>();
   const extra: { code: string; data: Uint8Array }[] = [];
@@ -294,6 +294,8 @@ export function decodeDsweat(bytes: Uint8Array): DsweatFile {
 /** Vérifie les invariants du contrat qui ne dépendent pas de l'ordre de lecture. */
 export function validateDsweat(f: DsweatFile): void {
   const nVerts = f.positions.length / 3, nTris = f.indices.length / 3;
+  if (!f.positions.every(Number.isFinite)) throw new DsweatError('PXPS : nombre non fini');
+  if (f.cornerUV && !f.cornerUV.every(Number.isFinite)) throw new DsweatError('PXUV : nombre non fini');
   for (let i = 0; i < f.indices.length; i++) if (f.indices[i] >= nVerts) throw new DsweatError(`indice ${i} hors bornes`);
   if (f.cornerUV && f.cornerUV.length !== nTris * 6) throw new DsweatError('PXUV : taille incohérente avec PXIX');
   const T = f.tracks, K = f.keys;
@@ -312,6 +314,8 @@ export function validateDsweat(f: DsweatFile): void {
     if (f.arcs.duration[i] < 1) throw new DsweatError(`arc ${i} : durée nulle`);
     const lt = f.arcs.landTri[i];
     if ((f.arcs.flags[i] & ARC_LANDED) !== 0 ? lt >= nTris : lt !== NO_TRI) throw new DsweatError(`arc ${i} : triangle d'atterrissage incohérent`);
+    const { u, v, offset, v0, g } = f.arcs, o = i * 3;
+    for (let c = 0; c < 3; c++) if (!Number.isFinite(u[i] + v[i] + offset[o + c] + v0[o + c] + g[o + c])) throw new DsweatError(`arc ${i} : nombre non fini`);
   }
 }
 
