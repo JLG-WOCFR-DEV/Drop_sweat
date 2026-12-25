@@ -171,7 +171,7 @@ Cocher ici, détailler dans le journal.
 | 6.9d Lecteur Web et mode live | à faire |
 | 6.9e Studio | à faire |
 | 6.7 Recette finale | commencée, en pause depuis le 23 décembre ; reprend **après** les lots ci-dessus. Bancs seulement avec l'accord de l'utilisateur |
-| 7.1 à 7.5 | après la livraison B, voir [7-suite.md](7-suite.md) |
+| 7.1 à 7.6 | après la livraison B, voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 

@@ -997,3 +997,4 @@ Fiche : [7-suite.md](docs/etape6/7-suite.md). L'ordre peut changer selon les ver
 | 7.3 Image | Col et lentille à la pointe, buée sans trame, relief indépendant de la distance | Une variante à la fois, captures à trois distances |
 | 7.4 Poids Web | Téléchargement mesuré, puis réduit | Format inchangé |
 | 7.5 Étalonnage | Jalon 6.8 | Facultatif, avant 7.1 si l'accrochage change |
+| 7.6 Boue | Taches de boue qui s'ajoutent, sèchent, craquellent et se lavent, avec un seul curseur | Couche à part, solveur et format inchangés. Captures montrées avant l'intégration au jeu |

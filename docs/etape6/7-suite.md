@@ -59,3 +59,31 @@ Lot 6.5g : mesurer d'abord le téléchargement réel, compressé (br et gzip). E
 ## 7.5 : étalonnage
 
 Jalon 6.8, facultatif, inchangé. À faire avant 7.1b si on touche aux réglages d'accrochage, sinon les boucles seraient refaites deux fois.
+
+## 7.6 : boue
+
+Demande de l'utilisateur du 25 décembre. Référence : [vidéo](https://x.com/iagooar/status/2136426890030137652) et [étapes](https://x.com/iagooar/status/2136427148705689688). Idée seulement, aucun code n'est publié avec ces messages.
+
+**But.** Salir un objet peu à peu : chaussures, bas de robe, pied d'un mur, roues. Un seul curseur `Mud`, de 0 à 1. La boue sèche, craquelle, et la pluie peut la laver.
+
+**Principe de la référence.** Environ 40 000 paquets de boue sont lancés sur un panneau, une seule fois, hors du jeu. Le résultat tient dans une texture de 1024 × 1024.
+
+| Canal | Contenu | Usage |
+|---|---|---|
+| Rouge | ordre du premier impact | le point est sale si `Mud × masque` dépasse cette valeur : les taches arrivent une à une |
+| Vert | épaisseur | relief et normale |
+| Bleu | craquelures | visibles quand la boue sèche |
+
+**Ce que nous avons déjà.** Un tirage déterministe, des chutes calculées, une météo et un séchage reliés à Raider, et une fonction de matériau commune aux deux moteurs.
+
+| Lot | Changement | Preuve |
+|---|---|---|
+| 7.6a Générateur | `tools/mud` : lancers à graine fixe, trajectoire, tache étalée selon la vitesse et l'angle, coulure courte, éclats autour. Texture répétable sans raccord | même graine, même fichier à l'octet ; part couverte croissante avec l'ordre ; image répétée 2 × 2 sans couture |
+| 7.6b Matériau | Fonction `Mud` en TSL et en HLSL : couverture, couleur, rugosité, relief, séchage. Projection en trois axes ou UV, au choix. Masque : hauteur au-dessus du sol, plus une texture facultative | captures à 0, 25, 50 et 100 %, à 0,3, 1,1 et 3,5 m ; `Mud` à 0 identique au pixel ; coût GPU mesuré |
+| 7.6c Jeu | Réglage par support dans le pont météo : monte sous la pluie près d'un sol mouillé, sèche ensuite, se lave sous une pluie forte | essai dans la copie de Raider, valeurs qui montent et descendent sans saut |
+
+**Limites choisies.** Pas de solveur ni de format `.dsweat` modifiés : la boue est une couche à part. Pas de boue qui coule en temps réel ni de sol déformé. Les gouttes ne transportent pas de boue dans une première version. Avec un maillage animé, la projection suit la pose de repos, sinon la boue glisse sur la peau.
+
+**Ordre.** 7.6a, puis 7.6b sur la pierre et la chaussure. Montrer les captures à l'utilisateur avant 7.6c. Ce jalon ne dépend pas des autres lots de l'étape 7 : il peut passer devant si l'utilisateur le veut.
+
+**Fini quand** le passage de 0 à 1 montre des taches qui s'ajoutent sans fondu, sans motif répété visible à 3,5 m, et que l'image est la même dans les deux moteurs.
