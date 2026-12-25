@@ -4,10 +4,14 @@ import { describe, it, expect } from 'vitest';
 import { Document, NodeIO } from '@gltf-transform/core';
 import { buildProxy } from '@drop-sweat/core';
 import { chooseUVChannel, metersPerUVOf, SkinPose } from '@drop-sweat/bake';
+import { loadGlbScene, sampleSkinPose as sampleStudioPose } from '../../../apps/studio/src/glbScene.ts';
 import { createIO, listCandidates, pickSupport, readSupport, readMask, sampleSkinPose, applyAtlas, objectGravity } from '../src/gltf.ts';
 
-/** colonne verticale de 2 × 3 sommets (x ∈ {0, 1}, y ∈ {0, 1, 2}), os 0 en bas, os 1 à y = 1 */
-function column(doc: Document, interp: 'LINEAR' | 'STEP' | 'CUBICSPLINE' = 'LINEAR') {
+/**
+ * colonne verticale de 2 × 3 sommets (x ∈ {0, 1}, y ∈ {0, 1, 2}), os 0 en bas, os 1 à y = 1. `armature` : os rangés sous un
+ * nœud tourné et réduit qui n'est pas un os (export de Blender) ; `childFirst` : os enfant listé avant son parent.
+ */
+function column(doc: Document, interp: 'LINEAR' | 'STEP' | 'CUBICSPLINE' = 'LINEAR', rig: { armature?: boolean; childFirst?: boolean } = {}) {
   const buf = doc.createBuffer();
   const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 2, 0, 1, 2, 0]);
   const idx = new Uint16Array([0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4]);
@@ -25,12 +29,14 @@ function column(doc: Document, interp: 'LINEAR' | 'STEP' | 'CUBICSPLINE' = 'LINE
   const j0 = doc.createNode('j0'), j1 = doc.createNode('j1').setTranslation([0, 1, 0]);
   j0.addChild(j1);
   const ibm = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1]);
-  const skin = doc.createSkin('skin').addJoint(j0).addJoint(j1).setInverseBindMatrices(acc('MAT4', ibm));
+  const [first, second] = rig.childFirst ? [j1, j0] : [j0, j1];
+  const skin = doc.createSkin('skin').addJoint(first).addJoint(second).setInverseBindMatrices(acc('MAT4', ibm));
   const holder = doc.createNode('column').setMesh(mesh).setSkin(skin);
   // décor non skinné plus grand : le support reste la colonne skinnée
   const big = doc.createPrimitive().setAttribute('POSITION', acc('VEC3', Float32Array.from({ length: 90 }, (_, i) => (i * 7919) % 13)));
   const deco = doc.createNode('deco').setMesh(doc.createMesh('deco').addPrimitive(big));
-  doc.createScene('s').addChild(holder).addChild(j0).addChild(deco);
+  const top = rig.armature ? doc.createNode('Armature').setTranslation([0.3, 0, -0.2]).setRotation([Math.SQRT1_2, 0, 0, Math.SQRT1_2]).setScale([0.5, 0.5, 0.5]).addChild(j0) : j0;
+  doc.createScene('s').addChild(holder).addChild(top).addChild(deco);
   // rotation de j1 autour de z, 0 → 90° en 1 s
   const h = Math.SQRT1_2;
   const times = new Float32Array([0, 1]);
@@ -85,6 +91,28 @@ describe('bake en ligne de commande : lecture glTF', () => {
       // sommet du bas : immobile
       const b = Array.from(px.proxyToSource).indexOf(1);
       expect([out[b * 3], out[b * 3 + 1], out[b * 3 + 2]]).toEqual([1, 0, 0]);
+    }
+  });
+
+  it.each([
+    ['os à la racine', {}], ['os sous une armature', { armature: true }], ['enfant listé avant son parent', { childFirst: true }],
+    ['armature et enfant d\'abord', { armature: true, childFirst: true }],
+  ])('pose : mêmes matrices que le squelette de three, %s', async (_n, rig) => {
+    const bytes = await new NodeIO().writeBinary(column(new Document(), 'LINEAR', rig));
+    const doc = await (await createIO()).readBinary(bytes);
+    const sup = pickSupport(listCandidates(doc));
+    const cli = sampleSkinPose(sup, readSupport(sup), doc.getRoot().listAnimations()[0])!;
+    const gs = await loadGlbScene(bytes.slice().buffer, 'colonne.glb');
+    expect(Array.from(sampleStudioPose(gs)!.matrices)).toEqual(Array.from(cli.matrices));
+    // three joue lui-même le clip : monde(os) · inverse de liaison(os)
+    const { bones, boneInverses } = (gs.mesh as typeof gs.mesh & { skeleton: { bones: (typeof gs.root)[]; boneInverses: (typeof gs.root.matrixWorld)[] } }).skeleton;
+    for (const k of [0, 17, 42]) {
+      gs.mixer!.setTime(k / cli.sampleRate);
+      gs.root.updateMatrixWorld(true);
+      bones.forEach((b, j) => {
+        const want = b.matrixWorld.clone().multiply(boneInverses[j]).elements;
+        for (let e = 0; e < 16; e++) expect(cli.matrices[(k * bones.length + j) * 16 + e]).toBeCloseTo(want[e], 5);
+      });
     }
   });
 

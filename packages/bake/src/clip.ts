@@ -119,9 +119,9 @@ export function sampleClipPose(rig: SkinRig, tracks: ClipTrack[], c: ClipSamplin
   const m = new Float64Array(16), tmp = [0, 0, 0, 0];
   const worldOf = (i: number): Float64Array => {
     if (done[i]) return world[i];
-    const p = rig.nodes[i].parent;
+    const p = rig.nodes[i].parent, up = p < 0 ? null : worldOf(p); // avant `compose` : le calcul du parent écrit aussi dans `local`
     compose(T[i], R[i], Sc[i], local);
-    if (p < 0) world[i].set(local); else mul(worldOf(p), local, world[i]);
+    if (up) mul(up, local, world[i]); else world[i].set(local);
     done[i] = 1;
     return world[i];
   };
