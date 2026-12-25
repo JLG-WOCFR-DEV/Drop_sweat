@@ -268,6 +268,9 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	// de scène à l'UV de la loupe, assombri au bord, plus l'éclairage spéculaire (reflets du ciel, du soleil) ; le
 	// diffus est nul (couleur de base noire). Pas de passe de distorsion (voir DropShape dans DropSweatMaterialCode.h).
 	M->BlendMode = BLEND_Translucent;
+	// avant le flou de profondeur (lot 6.4i) : le fond est lu dans la scène avant les effets plein écran. Dessinée après
+	// (réglage par défaut du moteur), la goutte recouvrirait la brume et le flou posés sur son support : un point noir.
+	M->TranslucencyPass = MTP_BeforeDOF;
 	M->SetShadingModel(MSM_DefaultLit);
 	M->TranslucencyLightingMode = TLM_SurfacePerPixelLighting;
 	M->bOutputTranslucentVelocity = true; // vecteurs de mouvement : pas de traînée TSR sur les gouttes qui glissent

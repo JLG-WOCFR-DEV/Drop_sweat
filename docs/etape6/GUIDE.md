@@ -36,13 +36,13 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (49 contrôles, 1 min 30 à 2 min, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
 | Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b) |
-| Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7` |
+| Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7`, `-DropSweatHaze=0.6` (brume plein écran, éditeur seulement), `-DropSweatDof=1.4,300` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
 | Lier une boucle à un maillage | `unreal/build.ps1 -Bind -Dsweat <f.dsweat> -Glb <f.glb> -Mesh /Game/…/SM_X [-Report f.json]` |
 | Capturer une liaison quelconque | `unreal/build.ps1 -Shots -Binding /Game/…/DSB_X` |
 | Parcours glb → Studio → Unreal → Web | `node tools/dist-check/run-pipeline.mjs` (19 contrôles, une dizaine de minutes) |
-| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre\|pierre\|meteo\|sol\|installe\|pont` (`pont` : raccord météo, 5 contrôles en 1 min 20 de jeu, `--res 1280x720` ; `pierre` : après `tools/raider-trial/materiau_pierre.py` ; `meteo` : après `materiau_facade.py` puis `materiau_pierre.py` ; `sol` : après `materiau_facade.py` et `materiau_sol.py` ; `installe` : après `materiau_sol.py` avec `SOL_INSTALLER=1` ; scripts lancés avec `-AllowCommandletRendering`) ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
+| Essai dans la copie de Raider (6.3c) | `node tools/raider-trial/lancer.mjs <out> --mode temoin\|captures\|perf\|abri\|vitre\|pierre\|meteo\|sol\|installe\|pont\|voile` (`voile` : éclair figé à 1,1 m du visage, 4 min avec le chargement ; `pont` : raccord météo, 5 contrôles en 1 min 20 de jeu, `--res 1280x720` ; `pierre` : après `tools/raider-trial/materiau_pierre.py` ; `meteo` : après `materiau_facade.py` puis `materiau_pierre.py` ; `sol` : après `materiau_facade.py` et `materiau_sol.py` ; `installe` : après `materiau_sol.py` avec `SOL_INSTALLER=1` ; scripts lancés avec `-AllowCommandletRendering`) ; export glb : `tools/raider-trial/exporter.ps1` ; liaison : `tools/raider-trial/lier.ps1` ; CSV : `node tools/raider-trial/profil.mjs` |
 | Découper un glb exporté d'Unreal | `pnpm bake-cli:cut <in.glb> <out.glb> [--prim 1] [--box-ue x0,y0,z0,x1,y1,z1]` |
 | Banc de charge UE (6.3d) | `unreal/build.ps1 -Load plant\|character\|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights]` ; CSV et rapport dans `tools/bench/out/load-ue-*` ; matériaux secs par `-Content` |
 | Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build] [--no-pause]` (`--no-pause` : supports hors champ évalués, pour comparer) ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
@@ -101,6 +101,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | `WasRecentlyRendered` en pas fixe | La date de rendu arrive une à deux images plus tard : tolérance de 0,1 s, pas 0,02 |
 | `renderer.info` de Three hors de `setAnimationLoop` | Remis à zéro seulement par la boucle d'animation : compteurs cumulés d'une image à l'autre. `info.autoReset = false` puis `info.reset()` avant chaque rendu |
 | Temps GPU WebGPU de Three 0.187 avec des gouttes | La réfraction (`viewportTexture`) coupe la passe pour copier l'image ; la reprise réécrit les mêmes requêtes et seul le dernier morceau est compté. Le banc (`load.ts`) fait écrire à la reprise la seule fin. WebGL2 n'est pas touché |
+| Passe d'un matériau translucide Unreal | Par défaut après le flou de profondeur, donc par-dessus les effets plein écran d'avant (brume du ciel). Un matériau qui recopie la scène doit être en `MTP_BeforeDOF`. Avec un flou, `r.Translucency.AutoBeforeDOF` cache le défaut derrière la distance de netteté |
 | `viewportSharedTexture` dans plusieurs matériaux | Une copie de l'écran par matériau et par rendu, malgré son nom : la texture est partagée, pas la copie. Un seul nœud `viewportTexture` et `.sample(uv)` dans chaque matériau |
 | Attente d'une tâche par le fil de jeu, un composant après l'autre | Les coûts s'additionnent. Lancer toutes les tâches d'abord : fonction de tick à part, `bHighPriority`, prérequis du tick qui reprend |
 | `BatchUpdateInstancesTransforms` à deux poses | Convertit chaque pose en matrice sur le fil de jeu. Préparer les matrices dans la tâche, copier `PerInstancePrevTransform`, puis `BatchUpdateInstancesData` |
@@ -162,10 +163,10 @@ Cocher ici, détailler dans le journal.
 | 6.6b Annuler et rétablir | fait (23 décembre) : Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y ; un geste, une entrée |
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
 | 6.9a Modèles et fichiers quelconques | fait (25 décembre) : os sous une armature, version 0 et nombres non finis refusés |
-| 6.9b Composant Unreal : reprises, dégel | fait (25 décembre) : commandes d'un abonné pendant la diffusion, copie gelée à identité propre ; impacts inchangés (Q7 ouverte) |
+| 6.9b Composant Unreal : reprises, dégel | fait (25 décembre) : commandes d'un abonné pendant la diffusion, copie gelée à identité propre ; impacts inchangés (Q7 : non) |
 | 6.9c Pont météo de Raider | fait (25 décembre) : porteur caché jamais figé, support sous abri sec d'emblée, sueur et pluie sur un même acteur |
-| **6.4i Gouttes noires sous la brume** | **à faire, lot suivant, éliminatoire dans Raider** |
-| 6.4d.1 Goutte couchée au bord d'une feuille | à faire, éliminatoire pour la feuille |
+| 6.4i Gouttes noires sous la brume | fait (25 décembre) : gouttes dessinées avant le flou de profondeur, plus aucun point noir pendant un éclair |
+| **6.4d.1 Goutte couchée au bord d'une feuille** | **à faire, lot suivant, éliminatoire pour la feuille** |
 | 6.4e.0 Buée étirée, une échelle par axe | à faire, éliminatoire pour la canette |
 | 6.9d Lecteur Web et mode live | à faire |
 | 6.9e Studio | à faire |

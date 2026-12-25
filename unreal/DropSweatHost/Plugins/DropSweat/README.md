@@ -454,6 +454,9 @@ SceneColor) à l'UV d'une loupe proportionnelle à la taille apparente de la gou
 la surface (`Surface ForwardShading`) et une fausse caustique (`DropSweat_Caustic`, direction `DropSweat_LightDir`
 écrite par le composant). Il sort la vélocité de translucidité, ce qui évite les traînées TSR.
 
+- Il est dessiné **avant le flou de profondeur** (`Translucency Pass` = Before DOF). Garder ce réglage dans un matériau
+  de remplacement qui lit SceneColor : sinon la goutte recouvre la brume plein écran et le flou de son support.
+
 - Il n'utilise pas la réfraction d'Unreal : la passe de distorsion relit la couleur de scène *après* la
   translucidité, et elle déplacerait l'éclairage de la goutte hors de sa silhouette.
 - Limite : le fond ne contient que les surfaces opaques (une goutte en vol devant une autre ne la voit pas).

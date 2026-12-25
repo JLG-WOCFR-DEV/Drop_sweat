@@ -826,7 +826,7 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 | Q4 | Accepter un nouveau réglage de `leafRain`, qui change la boucle de la plante ? | oui, après comparaison des deux boucles | 6.4d |
 | Q5 | Photos ou vidéos de référence : vitre, pierre, peau | descriptions écrites de la fiche 6.7 | 6.4a |
 | Q6 | Module éditeur utilisable sans Niagara (`UE-D6`) ? | reporté, Raider utilise Niagara | 6.3g |
-| Q7 | Taire les impacts des gouttes invisibles quand l'intensité baisse ? C'est un changement d'événement. | non, comportement actuel gardé | 6.9b |
+| Q7 | Taire les impacts des gouttes invisibles quand l'intensité baisse ? C'est un changement d'événement. | **non, tranché le 25 décembre** : comportement actuel gardé | fermée |
 | Q8 | Accepter une nouvelle référence du solveur, donc toutes les boucles régénérées une fois ? | non avant la livraison B | 7.1b |
 
 ### 14.1 Règles communes

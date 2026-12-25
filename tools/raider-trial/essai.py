@@ -635,7 +635,62 @@ def pont():
     note('deux_usages', {'sueur_seule': seule, 'sueur': etat(sueur), 'pluie': etat(pluie)})
 
 
-MODES = {'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Lot 6.4i : gouttes noires pendant un éclair. Un éclair qui voile l'image est figé, puis chaque suspect est coupé seul.
+def clarte(png, lignes=60):
+    """Niveau moyen des premières lignes d'une capture (ciel) ; décodage PNG partiel, sans bibliothèque."""
+    import struct, zlib
+    b = png.read_bytes(); w = struct.unpack('>I', b[16:20])[0]; n = {2: 3, 6: 4}[b[25]]; o, d = 8, b''
+    while o < len(b):
+        l = struct.unpack('>I', b[o:o + 4])[0]
+        if b[o + 4:o + 8] == b'IDAT': d += b[o + 8:o + 8 + l]
+        o += 12 + l
+    pas = w * n + 1; brut = zlib.decompressobj().decompress(d, pas * lignes); avant = bytearray(pas - 1); tot = 0
+    for y in range(lignes):
+        f = brut[y * pas]; r = bytearray(brut[y * pas + 1:(y + 1) * pas])
+        for i in range(len(r)):
+            a = r[i - n] if i >= n else 0; h = avant[i]; c = avant[i - n] if i >= n else 0
+            if f == 1: v = a
+            elif f == 2: v = h
+            elif f == 3: v = (a + h) >> 1
+            elif f == 4:
+                pa, pb, pc = abs(h - c), abs(a - c), abs(a + h - 2 * c); v = a if pa <= pb and pa <= pc else h if pb <= pc else c
+            else: v = 0
+            r[i] = (r[i] + v) & 255
+        avant = r
+    return sum(avant) / len(avant)
+
+
+def voile():
+    """Éclair figé (jeu en pause) à 1,1 m du visage : image telle quelle, sans matériaux de post-traitement, sans passe séparée."""
+    w = S['world']; seuil = float(os.environ.get('ESSAI_SEUIL', '165'))
+    yield from cmd('hour', value=12); yield from cmd('weather', preset='orage', transition=0); poser(); yield from wait(12)
+    yield from cadrer('perso-1.1m'); essais = []; tenu = False
+    for coup in range(12):
+        yield from cmd('weather', strike=1)
+        unreal.GameplayStatics.set_global_time_dilation(w, .1)
+        for i in range(14):
+            for _ in range(6): yield
+            yield from capture('sonde'); v = clarte(CAP / 'sonde.png', 4); essais.append((coup, i, round(v))); note('sondes', essais)
+            if v >= seuil: tenu = True; break
+        if tenu: break
+        unreal.GameplayStatics.set_global_time_dilation(w, 1.0); yield from wait(1)
+    note('voile_trouve', tenu)
+    unreal.GameplayStatics.set_game_paused(w, True); yield from wait(1)
+    suspects = {'tel-quel': [], 'sans-post-materiaux': ['ShowFlag.PostProcessMaterial 0'], 'sans-passe-separee': ['r.SeparateTranslucency 0'],
+                'sans-brouillard': ['ShowFlag.Fog 0'], 'fin': []}
+    for nom, cs in suspects.items():
+        for c in cs: console(c)
+        yield from wait(1.5); yield from capture(nom)
+        for c in cs: console(c.rsplit(' ', 1)[0] + (' 1' if c.startswith('r.') else ' 2'))
+    unreal.RaiderDropSweatWeather.set_drops_visible(w, False); yield from wait(1.5); yield from capture('sans-gouttes'); unreal.RaiderDropSweatWeather.set_drops_visible(w, True)
+    post = []
+    for m in unreal.ObjectIterator(unreal.Material):
+        if m.get_editor_property('material_domain') == unreal.MaterialDomain.MD_POST_PROCESS: post.append((m.get_name(), str(m.get_editor_property('blendable_location'))))
+    note('materiaux_post', post)
+    unreal.GameplayStatics.set_game_paused(w, False); unreal.GameplayStatics.set_global_time_dilation(w, 1.0)
+
+
+MODES = {'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

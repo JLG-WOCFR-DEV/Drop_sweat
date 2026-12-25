@@ -34,6 +34,13 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#if WITH_EDITOR
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant4Vector.h"
+#include "Materials/MaterialExpressionLinearInterpolate.h"
+#include "Materials/MaterialExpressionSceneTexture.h"
+#endif
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -82,6 +89,34 @@ namespace
 		if (APlayerController* PC = World->GetFirstPlayerController()) PC->SetViewTarget(Cam);
 		return CamC;
 	}
+
+#if WITH_EDITOR
+	/** Brume plein écran posée avant le flou de profondeur, comme celle du ciel de Raider (lot 6.4i) : clarté unie 0,8. */
+	UMaterial* MakeHazeMaterial(float Amount)
+	{
+		UMaterial* M = NewObject<UMaterial>(GetTransientPackage(), TEXT("M_DropSweatHaze"));
+		M->MaterialDomain = MD_PostProcess;
+		M->BlendableLocation = BL_SceneColorBeforeDOF;
+		auto Add = [M](UMaterialExpression* E) { E->Material = M; M->GetExpressionCollection().AddExpression(E); };
+		UMaterialExpressionSceneTexture* Scene = NewObject<UMaterialExpressionSceneTexture>(M);
+		Scene->SceneTextureId = PPI_PostProcessInput0;
+		UMaterialExpressionConstant4Vector* Haze = NewObject<UMaterialExpressionConstant4Vector>(M);
+		Haze->Constant = FLinearColor(0.8f, 0.8f, 0.8f, 0.f);
+		UMaterialExpressionConstant* Alpha = NewObject<UMaterialExpressionConstant>(M);
+		Alpha->R = Amount;
+		UMaterialExpressionLinearInterpolate* Mix = NewObject<UMaterialExpressionLinearInterpolate>(M);
+		Mix->A.Connect(0, Scene);
+		Mix->B.Connect(0, Haze);
+		Mix->Alpha.Connect(0, Alpha);
+		Add(Scene);
+		Add(Haze);
+		Add(Alpha);
+		Add(Mix);
+		M->GetEditorOnlyData()->EmissiveColor.Connect(0, Mix);
+		M->PostEditChange();
+		return M;
+	}
+#endif
 }
 
 ADropSweatShotMode::ADropSweatShotMode()
@@ -464,6 +499,29 @@ void ADropSweatShotMode::StartPlay()
 	}
 	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharLook || bBindingScene ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
+	// -DropSweatDof=ouverture,distance en cm (lot 6.4i) : flou de profondeur, coupé par défaut
+	FString DofArg;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatDof="), DofArg, false))
+	{
+		FString Fstop, Focus;
+		if (DofArg.Split(TEXT(","), &Fstop, &Focus))
+		{
+			FPostProcessSettings& PP = CamC->PostProcessSettings;
+			PP.bOverride_DepthOfFieldFstop = true;
+			PP.DepthOfFieldFstop = FCString::Atof(*Fstop);
+			PP.bOverride_DepthOfFieldFocalDistance = true;
+			PP.DepthOfFieldFocalDistance = FCString::Atof(*Focus);
+		}
+	}
+#if WITH_EDITOR
+	// -DropSweatHaze=0..1 (lot 6.4i, éditeur seulement) : brume plein écran, les gouttes doivent s'éclaircir avec leur support
+	float HazeArg = 0.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatHaze="), HazeArg) && HazeArg > 0.f)
+	{
+		CamC->PostProcessSettings.AddBlendable(MakeHazeMaterial(FMath::Min(HazeArg, 1.f)), 1.f);
+		Prefix += FString::Printf(TEXT("-haze%02d"), FMath::RoundToInt(HazeArg * 100.f));
+	}
+#endif
 	CameraActor = CamC->GetOwner();
 	SweepTarget = Target;
 	SweepAxis = (Eye - Target).GetSafeNormal();

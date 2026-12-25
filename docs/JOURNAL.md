@@ -3990,3 +3990,39 @@ Le plugin de la copie est maintenant celui des lots 6.9a et 6.9b.
 Non fait : rien n'est livré au vrai projet Raider, que ce lot n'a pas ouvert. Non regardé : un porteur caché au niveau 1.
 
 Lot suivant : 6.4i.
+
+## 2026-12-25 — Lot 6.4i : gouttes sous la brume
+
+Décision : Q7 est fermée, réponse non. L'utilisateur a laissé le choix. Les impacts des gouttes invisibles restent donc remontés.
+
+Défaut reproduit dans la copie de Raider sur un éclair figé, avec le nouveau mode `voile` de `essai.py`. La cause supposée par la
+fiche était fausse. La brume n'est pas une nappe translucide, c'est un effet plein écran du ciel, posé avant le flou de profondeur.
+Le matériau des gouttes gardait la passe par défaut du moteur, dessinée après. La goutte recouvrait donc la brume par un fond lu
+avant elle.
+
+Correction : une ligne, `TranslucencyPass = MTP_BeforeDOF` dans `BuildDropMaterial`, puis ressources régénérées. Elle vaut pour les
+ISM et pour Niagara, qui partagent ce matériau. L'hôte gagne `-DropSweatHaze` et `-DropSweatDof` pour reproduire les deux cas.
+
+| Contrôle | Avant | Après |
+| --- | --- | --- |
+| Raider, éclair figé, visage : pixels plus sombres que la peau voisine (plus de 15/255) | 3 372 | 9, comme sans gouttes |
+| Hôte, personnage, brume 0,6 : écart le plus sombre avec le même support sans goutte | 147/255 | 15/255 |
+| Hôte, flou de profondeur, netteté loin derrière la peau | gouttes nettes sur peau floue | gouttes floues comme la peau |
+| Coût GPU des gouttes, personnage, 2 560 × 1 440, médianes | 0,23 ms | 0,18 et 0,21 ms |
+
+Sans brume, films de 40 images à pas fixe, avant contre après : rebord 0,55/255 en moyenne, pour un bruit de 0,31 à 0,51 entre deux
+films identiques ; personnage 0,63, plante 0,34, gel 0,30. Netteté égale à 0,5 % près, pas de traînée sur l'image en mouvement regardée. `build.ps1 -Test` par
+filtres : 42 tests réussis.
+
+Web, page temporaire, WebGPU et WebGL2 : brouillard de scène et brume en post-traitement, aucune goutte noire (14/255 au pire en
+post-traitement). Une nappe translucide dessinée avant les gouttes laisse leur bord non voilé (44/255 au pire, comme sans nappe) : lui
+donner un `renderOrder` supérieur à 2. Rien à changer dans le paquet.
+
+Limites de la mesure : l'éclair d'après est moins fort (clarté du visage 52 contre 84), mais la brume y domine encore (5 sans elle).
+La première série de films « brume » était nulle, le matériau de test ne compilait pas ; elle a été refaite.
+Constaté, non traité : Niagara lève un `ensure` (`!bEnsureComplete`) quand l'hôte filme des gouttes Niagara, déjà avant ce lot.
+
+Non fait : cycles, paquet Shipping et témoin non rejoués, seul un réglage du matériau change. Le vrai projet Raider n'est pas modifié.
+Tests gardés : aucun.
+
+Lot suivant : 6.4d.1.
