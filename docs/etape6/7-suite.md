@@ -1,0 +1,59 @@
+# Étape 7 : après la livraison B
+
+Contrat : [PLAN §15](../../PLAN.md#etape-7). Règles et pièges : [GUIDE.md](GUIDE.md).
+
+Rien ici ne bloque la livraison B. Chaque lot s'ouvre après la décision 6.7, dans l'ordre ci-dessous, sauf avis contraire de l'utilisateur.
+
+## 7.1 : solveur, une seule nouvelle référence
+
+**Principe.** Toute correction du solveur change des empreintes `pnpm golden`, donc toutes les boucles. On les groupe : on prouve chaque défaut à part, puis on régénère une seule fois. **Demander l'accord avant de régénérer** (question Q8). TypeScript et Rust changent ensemble.
+
+**7.1a, sans changer d'empreinte.** Rayons parallèles à un axe : traiter à part une direction nulle dans `raycast` (`bvh.ts` et Rust). Si toutes les empreintes restent identiques, livrer seul. Sinon, passer le changement en 7.1b. Effet attendu : exposition à la pluie et chutes verticales justes sur les modèles faits de plans alignés (murs, vitres, corniches).
+
+**7.1b, avec changement.** Pour chaque ligne : un test qui échoue d'abord, puis l'effet compté sur la plante, le rebord et le personnage. Une ligne sans effet mesurable est abandonnée.
+
+| Piste | État |
+|---|---|
+| Goutte qui tombe d'un bord libre : l'arc part le long de la normale du triangle, pas vers l'extérieur du bord (`sim.ts:738`) | lu ; conséquence non prouvée |
+| Détachement partiel : le reliquat garde le rayon, `D` et `pend` d'avant jusqu'à la fin du tick (`sim.ts:480-505`) | lu ; un tick de retard, effet sans doute faible |
+| Normales lissées à travers les deux faces d'une feuille mince | non contrôlé |
+| `parent[b]` après réutilisation d'un indice, `buildSites` trop dense sous un masque étroit, `merge()` avec `mergeFactor > 1` | non contrôlé |
+| Boucle approchée : dépôts des périodes supprimées restés dans la carte ; frôlements qui chassent une vraie traînée (`WetMapRasterizer.ts`) ; direction au raccord | non contrôlé, sauf la règle des frôlements, lue |
+
+**7.1c, vitre.** Constat de 6.7 : coulures presque droites, gouttes fixes trop rondes, trace à peine visible. Ajouter une déviation lente, à grande longueur d'onde, réglée par preset et nulle par défaut. Comparer à une vraie vidéo de vitre. Comme le défaut vaut 0, seules les boucles de pluie sur vitre changent.
+
+**Fini quand** `validate:physics` passe, que chaque différence de `golden` a sa phrase d'explication, et que les anciennes boucles sont dans `tools/archive/`.
+
+## 7.2 : charge
+
+Point de départ, 23 décembre : 50 plantes, fil de jeu +2,40 ms (seuil 1,0) ; 10 personnages, +2,74 ms (seuil 1,5) ; tête skinnée en live, 5,5 ms (budget 4). Reprendre les chiffres de la recette 6.7 s'ils sont plus récents.
+
+| Lot | Changement | Preuve |
+|---|---|---|
+| 7.2a Shader Unreal | Buée et givre calculés seulement s'ils servent, comme le Web depuis 6.5e. Mesurer d'abord : les deux moteurs ne compilent pas pareil | percentile 2 de `gpu_ms` par paire ; capture identique |
+| 7.2b Envoi des instances | Tolérance d'envoi qui grandit avec la distance, au plus 0,25 pixel d'erreur | fil de jeu à 50 plantes ; vecteurs de mouvement corrects |
+| 7.2c Niveau 1 à mi-cadence | Une image sur deux, supports répartis | aucune saccade à 1,1 m ni à 3,5 m ; à refuser si visible |
+| 7.2d Distance à la boîte | Remplace la distance à la sphère englobante, dans les deux moteurs. La sphère bloque le niveau 0 dès que la caméra y entre (relevé 6.3c) | niveaux attendus sur la visite Web et dans Raider |
+| 7.2e Mode live | Un seul parcours des triangles par image au lieu de deux (`update` puis `setPose`), puis solveur WASM en option | tête skinnée sous 4 ms ; mêmes états au bit près |
+
+Ordre : 7.2a, 7.2d, 7.2b, puis 7.2e, et 7.2c en dernier recours. S'arrêter dès que les seuils sont tenus.
+
+**Grain des graines, à traiter avec 7.2a.** `uint(Seed)` d'un nombre négatif n'est pas défini en HLSL. Un support aux UV négatives peut avoir une buée uniforme. Reproduire avec des UV décalées de −3, puis comparer au Web.
+
+## 7.3 : image
+
+| Lot | Changement |
+|---|---|
+| 6.4d, étapes 2 à 4 | Gouttes pendantes, col, lentille |
+| 6.4e, étapes 1 à 4 | Buée sans quadrillage |
+| 7.3a Relief des traînées | Aujourd'hui le relief dépend de la distance : les dérivées de position sont normalisées (`wetness.ts`, `perturbed`, et le HLSL). Passer à une pente réelle, en mètres par mètre, dans les deux moteurs. L'aspect change à toute distance : captures à 0,3, 1,1 et 3,5 m, puis choix de l'utilisateur |
+| 7.3b Saut au gel | Une goutte qui court saute de 0,58 cm au plus sur une image quand elle gèle. L'ancre prend une seule des deux clés. Ancrer sur la position dessinée |
+| 6.4c, 6.4f | Ombre de contact, rides : seulement si la recette 6.7 le demande |
+
+## 7.4 : poids Web
+
+Lot 6.5g : mesurer d'abord le téléchargement réel, compressé (br et gzip). Essayer `wetRes` 512 et le partage de la carte entre supports. Aucun changement de format.
+
+## 7.5 : étalonnage
+
+Jalon 6.8, facultatif, inchangé. À faire avant 7.1b si on touche aux réglages d'accrochage, sinon les boucles seraient refaites deux fois.

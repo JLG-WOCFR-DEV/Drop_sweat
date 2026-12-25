@@ -1,6 +1,6 @@
 # Étape 6 — guide de l'exécutant
 
-Ce dossier découpe les jalons 6.3 à 6.7 en lots courts. Le contrat reste le [§14 du plan](../../PLAN.md#etape-6) : s'il contredit une fiche, le plan gagne, et l'écart se note dans le journal.
+Ce dossier découpe les jalons 6.3 à 6.7, 6.9 et l'étape 7 en lots courts. Le contrat reste le [§14 du plan](../../PLAN.md#etape-6) : s'il contredit une fiche, le plan gagne, et l'écart se note dans le journal.
 
 | Fichier | Contenu | Précision |
 |---|---|---|
@@ -8,7 +8,9 @@ Ce dossier découpe les jalons 6.3 à 6.7 en lots courts. Le contrat reste le [�
 | [6.4-image.md](6.4-image.md) | lumière, pierre et peau, ombre de contact, pointe de feuille, buée | formules de départ, les captures décident |
 | [6.5-performance.md](6.5-performance.md) | optimisations conditionnelles | un lot ne s'ouvre que si son seuil est dépassé en 6.3 |
 | [6.6-studio.md](6.6-studio.md) | projet enregistré, annulation, comparaison | complète pour les trois premiers lots |
+| [6.9-corrections.md](6.9-corrections.md) | défauts à corriger **avant** la recette, relevé de l'audit | complète |
 | [6.7-recette.md](6.7-recette.md) | recette finale et décision B | liste de contrôle |
+| [7-suite.md](7-suite.md) | après la livraison B : solveur, charge, image | directions, à préciser après 6.7 |
 
 ## 1. Routine d'une séance
 
@@ -156,10 +158,19 @@ Cocher ici, détailler dans le journal.
 | 6.5d Unreal, pose | fait (23 décembre) : personnages évalués en même temps, en tâche de fond. Composant à 10 personnages, 3,5 → 1,2 ms ; image identique |
 | 6.5e Web, humidité | fait (23 décembre) : calcul recopié quatre fois par three, puis buée et givre calculés sans servir. 50 plantes, 1,1 → 0,12 ms de GPU en WebGPU ; image identique |
 | 6.6a Projet enregistré | fait (23 décembre) : `.dsproj.json`, Ctrl+S et Ctrl+O ; même fichier baké après réouverture, à l'octet près |
-| 6.4c à 6.4f Effets optionnels | selon décision après 6.4b |
+| 6.4c à 6.4f Effets optionnels | reste de 6.4d et 6.4e en 7.3 ; 6.4c et 6.4f si la recette le demande |
 | 6.6b Annuler et rétablir | fait (23 décembre) : Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y ; un geste, une entrée |
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
-| **6.7 Recette finale** | **en cours, en pause le 23 décembre** : reprise en fin de journal |
+| **6.9a Modèles et fichiers quelconques** | **à faire, premier lot** ; sans carte graphique |
+| 6.9b Composant Unreal : reprises, dégel | à faire |
+| 6.9c Pont météo de Raider | à faire |
+| 6.4i Gouttes noires sous la brume | à faire, éliminatoire dans Raider |
+| 6.4d.1 Goutte couchée au bord d'une feuille | à faire, éliminatoire pour la feuille |
+| 6.4e.0 Buée étirée, une échelle par axe | à faire, éliminatoire pour la canette |
+| 6.9d Lecteur Web et mode live | à faire |
+| 6.9e Studio | à faire |
+| 6.7 Recette finale | commencée, en pause depuis le 23 décembre ; reprend **après** les lots ci-dessus. Bancs seulement avec l'accord de l'utilisateur |
+| 7.1 à 7.5 | après la livraison B, voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 
@@ -266,6 +277,8 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 **Ce que Rattle apporte ici.** Les contrats (`formal/contracts.rt`) portent sur des entiers `u32`. Leurs préconditions sont contrôlées à la compilation et à l'exécution, et le code réel leur est comparé. La preuve formelle (AnTT) n'est pas lancée : l'outil n'est pas installé. Les nombres à virgule du solveur restent hors de portée ; pour eux, la parité au bit près et les bilans de `validate:physics` font foi.
 
 ## 10. Limites connues, non planifiées
+
+Une remarque de relecture, même détaillée, est une piste. La contrôler dans le code ou par un essai avant de l'écrire ici ou dans une fiche.
 
 - Unreal en écran partagé : la vue du premier joueur choisit le niveau de détail.
 - Unreal n'a pas d'équivalent de `maxImpactStepSeconds` (Web, 0,25 s) : un pas de plusieurs secondes remonte tous ses impacts.

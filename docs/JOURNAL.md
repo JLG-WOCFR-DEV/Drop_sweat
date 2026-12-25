@@ -3881,3 +3881,27 @@ Pour reprendre :
 3. Écrire le dossier de livraison (SHA-256, cadrages de `tools/film/out/cadrages.json`, temps, écarts entre moteurs) et le tableau
    de verdicts avec la colonne « Livraison B ».
 4. Cocher le GUIDE et le plan, faire le commit `Jalon 6.7 : décision de livraison B`, supprimer `target/B67` et le clone Web temporaire.
+
+## 2026-12-25 — Feuille de route : audit contrôlé, jalon 6.9 et étape 7
+
+Fait : un second agent a relu le code et proposé une suite. Ses remarques ont été contrôlées une par une, sans carte graphique. Le plan
+et les fiches sont à jour. Aucun code n'a changé.
+
+Décision : corriger avant de finir la recette 6.7. Elle a déjà trouvé trois défauts éliminatoires, et toute correction rendrait ses
+mesures périmées. Le jalon 6.9 passe donc avant 6.7. Le solveur et la charge vont dans l'étape 7.
+
+| Contrôle (essai temporaire, retiré) | Résultat | Valeur |
+| --- | --- | --- |
+| Clip, os sous un parent qui n'est pas un os | défaut prouvé | translation 2 au lieu de 11 |
+| Clip, enfant listé avant son parent | défaut prouvé | 2 au lieu de 11 |
+| `raycast` vertical au-dessus des sommets d'une grille | défaut prouvé | 49 manqués sur 49 ; 0 avec 1e-9 d'inclinaison |
+| Fichier de version 0 | défaut prouvé | accepté par le lecteur TypeScript |
+| Impacts à l'intensité 0, 5 s de `ledge-storm` | défaut prouvé | 3 impacts, 0 goutte |
+| Clés au même tick | non reproduit | 0 dans 36 fichiers |
+
+Constaté : `character.glb` échappe au défaut du clip, ses parents sont calculés d'abord. Le brouillard de hauteur n'explique pas
+les gouttes noires de Raider : la copie du fond le contient déjà. La fiche 6.4i commence maintenant par l'ordre de dessin.
+
+Non contrôlé : plusieurs remarques sur le solveur, la carte des traînées et le Studio. Les fiches le disent.
+
+Reste ouvert : questions Q7 (impacts des gouttes invisibles) et Q8 (nouvelle référence du solveur). Lot suivant : 6.9a.

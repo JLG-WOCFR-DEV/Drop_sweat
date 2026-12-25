@@ -803,7 +803,8 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 | 6.4 Image | Lumière et mouillé corrigés (`6.4a`–`6.4b`), puis un ou deux effets choisis (`6.4c`–`6.4f`) | `6.4a`–`6.4b` après 6.3g (sans nouvel effet) ; `6.4c`–`6.4f` après 6.5 | [6.4](docs/etape6/6.4-image.md) |
 | 6.5 Performance | Réduire le coût dominant sans régression visuelle | après `6.4a`–`6.4b`, avant tout nouvel effet (`6.4c`–`6.4f`) | [6.5](docs/etape6/6.5-performance.md) |
 | 6.6 Studio | Projet enregistré, annulation, comparaison | après 6.3b, indépendant de 6.4 et 6.5 | [6.6](docs/etape6/6.6-studio.md) |
-| 6.7 Scènes cibles | Comparatif final et décision de livraison B par usage | en dernier | [6.7](docs/etape6/6.7-recette.md) |
+| 6.9 Corrections | Défauts qui fausseraient la recette, corrigés d'abord | **en cours, avant 6.7** | [6.9](docs/etape6/6.9-corrections.md) |
+| 6.7 Scènes cibles | Comparatif final et décision de livraison B par usage | après 6.9 | [6.7](docs/etape6/6.7-recette.md) |
 
 **Ce qui a changé dans cette révision**
 
@@ -825,6 +826,8 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 | Q4 | Accepter un nouveau réglage de `leafRain`, qui change la boucle de la plante ? | oui, après comparaison des deux boucles | 6.4d |
 | Q5 | Photos ou vidéos de référence : vitre, pierre, peau | descriptions écrites de la fiche 6.7 | 6.4a |
 | Q6 | Module éditeur utilisable sans Niagara (`UE-D6`) ? | reporté, Raider utilise Niagara | 6.3g |
+| Q7 | Taire les impacts des gouttes invisibles quand l'intensité baisse ? C'est un changement d'événement. | non, comportement actuel gardé | 6.9b |
+| Q8 | Accepter une nouvelle référence du solveur, donc toutes les boucles régénérées une fois ? | non avant la livraison B | 7.1b |
 
 ### 14.1 Règles communes
 
@@ -896,7 +899,7 @@ Pour la chute, distinguer la géométrie physique du filé artistique. Un allong
 
 ### 14.7 Jalon 6.5 — Optimiser selon le résultat du banc
 
-**Révision du 22 décembre 2026.** Ordre retenu : 6.4b, puis 6.5h, 6.5f, 6.5d, 6.5e, puis 6.6a. Faits : 6.4b, 6.5a, 6.5c, 6.5d, 6.5e, 6.5f, 6.5h, 6.6a, 6.6b, 6.6c, 6.6d. Fermé sans code : 6.5b, son seuil n'est plus atteint. 6.5h, l'évaluation des supports visibles sur le Web, était le premier facteur limitant : 5,1 → 1,9 ms au p95 pour 35 plantes visibles, sans changer un bit du résultat. 6.5f : l'image du fond était copiée une fois par support, elle l'est une fois par rendu ; GPU des gouttes de 50 plantes, 7,4 → 1,0 ms. 6.5d : dans Unreal, les personnages s'évaluent en même temps au lieu de se suivre ; composant à 10 personnages, 3,5 → 1,2 ms, image identique. 6.5e : le shader Web de l'humidité était recopié quatre fois par three ; 50 plantes, 1,1 → 0,12 ms de GPU, image identique. 6.6a : projet du Studio enregistré et relu, même fichier baké à l'octet près. Lot suivant : 6.7. Les invariants à garder sont au §9 du [guide](docs/etape6/GUIDE.md).
+**Révision du 22 décembre 2026.** Ordre retenu : 6.4b, puis 6.5h, 6.5f, 6.5d, 6.5e, puis 6.6a. Faits : 6.4b, 6.5a, 6.5c, 6.5d, 6.5e, 6.5f, 6.5h, 6.6a, 6.6b, 6.6c, 6.6d. Fermé sans code : 6.5b, son seuil n'est plus atteint. 6.5h, l'évaluation des supports visibles sur le Web, était le premier facteur limitant : 5,1 → 1,9 ms au p95 pour 35 plantes visibles, sans changer un bit du résultat. 6.5f : l'image du fond était copiée une fois par support, elle l'est une fois par rendu ; GPU des gouttes de 50 plantes, 7,4 → 1,0 ms. 6.5d : dans Unreal, les personnages s'évaluent en même temps au lieu de se suivre ; composant à 10 personnages, 3,5 → 1,2 ms, image identique. 6.5e : le shader Web de l'humidité était recopié quatre fois par three ; 50 plantes, 1,1 → 0,12 ms de GPU, image identique. 6.6a : projet du Studio enregistré et relu, même fichier baké à l'octet près. Suite : jalon 6.9 (§14.11), puis 6.7. Les invariants à garder sont au §9 du [guide](docs/etape6/GUIDE.md).
 
 Aucun travail par principe : chaque lot a un seuil d'ouverture chiffré dans [6.5-performance.md](docs/etape6/6.5-performance.md). Les pistes connues sont le coût GPU de l'humidité sur le Web, la pose des personnages sur le Web, et la mémoire.
 
@@ -932,6 +935,8 @@ Cinq cibles visuelles servent de jugement : vitre mouillée, pierre, peau, feuil
 
 **Dossier de livraison B.** Version exacte du modèle et de la boucle, cadrage reproductible, courte séquence côte à côte WebGPU / Unreal, contrôle WebGL2, temps de calcul, écarts connus. Verdict par usage : « validé sur cible », « validé sur démonstrateur », « à corriger » ou « non testé ». Mettre à jour les deux README et le journal avec les seules configurations vérifiées.
 
+**Révision du 25 décembre 2026.** Ce jalon passe après 6.9. Son début a trouvé trois défauts éliminatoires. Les juger puis les corriger obligerait à refaire la recette.
+
 ### 14.10 Jalon 6.8 — Étalonner l'accrochage et le glissement (facultatif)
 
 Le §4.5 vise un rendu juste à l'œil. Ce jalon vérifie seulement que les réglages par défaut restent dans des ordres de grandeur physiques. Il ne remplace pas la recette visuelle du jalon 6.7.
@@ -961,3 +966,34 @@ Le `pinRadius` doit rester de l'ordre de la longueur capillaire, environ 2,7 mm.
 - un test `core` qui fige les seuils calculés.
 
 Toute modification de loi passe par une révision calibrée et versionnée, comme le prévoit le jalon 6.6.
+
+### 14.11 Jalon 6.9 — Corriger avant la recette
+
+**Origine.** Le début de la recette 6.7, puis la relecture d'un second agent le 25 décembre 2026. Chaque remarque a été contrôlée : quatre prouvées par un essai, les autres lues dans le code, quelques-unes écartées. Le relevé est dans [6.9-corrections.md](docs/etape6/6.9-corrections.md).
+
+| Lot | Livrable | Condition de sortie |
+|---|---|---|
+| 6.9a Modèles et fichiers | Os justes sous un nœud qui n'est pas un os ; version 0 refusée | Même pose que Three.js ; `pnpm assets` identique à l'octet |
+| 6.9b Composant Unreal | Aucune boucle sans fin à la reprise ; emplacements stables au dégel | Tests qui échouent sans la correction |
+| 6.9c Pont météo de Raider | Porteur sans matériau vivant ; abri sec dès le lancement | Gouttes en mouvement après 5 s |
+| 6.4i Brume | Gouttes jamais plus sombres que la peau voisine | Film `visage` avec éclair ; image sans brume inchangée |
+| 6.4d.1 Feuille | Goutte pendante tournée vers la gravité | Même forme en TSL, HLSL et TypeScript ; plafond inchangé |
+| 6.4e.0 Canette | Buée ronde quelle que soit l'échelle des UV | Trous ronds sur la canette ; plan inchangé |
+| 6.9d Lecteur Web et live | Loupe juste sur un support agrandi ; réglages du live effectifs | Image par défaut identique au pixel |
+| 6.9e Studio | Fichier refusé sans effet ; givre sans retard | Un contrôle par défaut dans `run-studio` |
+
+**Règle.** Aucun changement du solveur, du format ni d'une référence. Un défaut qui en demande un va au §15.
+
+<a id="etape-7"></a>
+
+## 15. Étape 7 — Après la livraison B
+
+Fiche : [7-suite.md](docs/etape6/7-suite.md). L'ordre peut changer selon les verdicts de 6.7.
+
+| Jalon | Résultat attendu | Condition |
+|---|---|---|
+| 7.1 Solveur | Rayons parallèles aux axes, bords libres, coulures de vitre moins droites | Accord Q8. Une seule régénération, TypeScript et Rust ensemble |
+| 7.2 Charge | 50 plantes sous 1,0 ms et 10 personnages sous 1,5 ms de fil de jeu ; mode live sous 4 ms | Image inchangée, ou choix de l'utilisateur |
+| 7.3 Image | Col et lentille à la pointe, buée sans trame, relief indépendant de la distance | Une variante à la fois, captures à trois distances |
+| 7.4 Poids Web | Téléchargement mesuré, puis réduit | Format inchangé |
+| 7.5 Étalonnage | Jalon 6.8 | Facultatif, avant 7.1 si l'accrochage change |
