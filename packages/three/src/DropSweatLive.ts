@@ -18,9 +18,9 @@
  */
 import { Vector3, Quaternion, Matrix4, AttachedBindMode, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
 import { DropSim, buildProxy, frostGeometryBase, frostSeedFromBase, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy, type FrostBase } from '@drop-sweat/core';
-import { WetMapRasterizer, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH } from '@drop-sweat/bake';
+import { WetMapRasterizer, encodeMask, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH } from '@drop-sweat/bake';
 import { DropField, type DropQuality } from './DropField.ts';
-import { applyWetness, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
+import { applyWetness, maskTextureFromImage, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
 import { FrostHold, ProxyVertexGrid, objectUp, ensureUniqueFrostGeometry, releaseFrostGeometry, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
 import { hostPxPerMm, nextLod, lodDefaults, type DropSweatLodOptions, type DropSweatPlayerOptions } from './DropSweatPlayer.ts';
 
@@ -228,9 +228,13 @@ export interface DropSweatLiveOptions {
   rainBudgetMs?: number;
   /** ticks de 1/120 s au plus par image (défaut 4 : temps réel jusqu'à 30 images/s) */
   maxTicksPerFrame?: number;
-  /** temps de calcul au plus par image (ms, défaut 4) ; au-delà, les ticks restants sont abandonnés */
+  /**
+   * Temps au plus pour les ticks d'une image (ms, défaut 4) : au-delà, aucun nouveau tick ne démarre et les restants sont
+   * abandonnés (la simulation ralentit). Le tick en cours va au bout. La pose d'un support skinné et la pluie
+   * (`rainBudgetMs`) s'ajoutent : voir `stats.poseMs` et `stats.rainMs`.
+   */
   maxStepMs?: number;
-  /** masque d'émission par sommet de l'hôte (0..1) ; défaut : partout */
+  /** masque d'émission par sommet de l'hôte (0..1), pour les gouttes et la buée ; défaut : partout */
   mask?: Float32Array;
   /** humidité du support : résolution de la carte live (défaut 512), options du matériau ; `false` = sans humidité */
   wetness?: WetnessOptions | false;
@@ -276,7 +280,7 @@ export class DropSweatLive {
   /** 0..1 : part des gouttes visibles (rang) et force de l'humidité */
   intensity = 1;
   timeScale = 1;
-  /** 0..1 : séchage forcé de l'humidité (abri) */
+  /** 0..1 : séchage forcé, gouttes et humidité (abri) */
   dryness = 0;
   inertia: number;
   paused = false;
@@ -316,6 +320,7 @@ export class DropSweatLive {
   private readonly ownsWet: boolean;
   private disposed = false;
   private readonly wetTexture: { needsUpdate: boolean; dispose(): void } | null = null;
+  private readonly maskTexture: { dispose(): void } | null = null;
   private readonly ownsSeedAttr: boolean;
   private readonly restPos: Float32Array;
   private readonly rootBones: Object3D[] = [];
@@ -402,6 +407,13 @@ export class DropSweatLive {
       const microDensity = MICRO_DENSITY[opts.preset ?? 'sweat'] ?? 0;
       this.wet = applyWetness(host, source, { dryTime: this.sim.p.dryTime, metersPerUV: mpu, microDensity, ...opts.wetness, uvChannel: ch });
       this.ownsWet = true;
+      // la buée ne pousse que là où le support transpire, comme avec le bloc MASK d'un fichier
+      const mask = encodeMask(this.proxy, raster)?.image;
+      if (mask) {
+        const mt = maskTextureFromImage(mask.data, mask.width, mask.height);
+        this.wet.setMask(mt);
+        this.maskTexture = mt;
+      }
     } else {
       if (opts.wetness !== false && !multi) warn(`DropSweatLive : pas d'UV dans le canal ${ch} (${ch ? 'uv1' : 'uv'}) : humidité du support désactivée`);
       this.wet = null; this.raster = null; this.ownsWet = false;
@@ -488,11 +500,11 @@ export class DropSweatLive {
     this.trackInertia(dt);
     st.ticks = 0; st.dropped = 0; st.stepMs = 0; st.poseMs = 0; st.rainMs = 0; st.fillMs = 0;
 
-    const intensity = Math.min(1, Math.max(0, this.intensity));
+    const intensity = Math.min(1, Math.max(0, this.intensity)), dry = Math.min(1, Math.max(0, this.dryness));
     if (this.wet) {
       const u = this.wet.uniforms;
       u.intensity.value = Math.min(1, intensity * (this.opts.wetGain ?? 1.5));
-      u.dryness.value = Math.min(1, Math.max(0, this.dryness));
+      u.dryness.value = dry;
       u.microMask.value = this.lod === 0 ? 1 : 0;
       u.wetOverride.value = -1;
     }
@@ -535,7 +547,7 @@ export class DropSweatLive {
     st.stepMs = t2 - t1;
 
     // gouttes
-    st.instances = fillFromSim(this.sim, this.field, intensity, this.posed, this.blend, this.anchors);
+    st.instances = fillFromSim(this.sim, this.field, intensity * (1 - dry), this.posed, this.blend, this.anchors);
     if (this.frostHold.frost > 0 || this.frostHold.activeCount > 0) {
       if (!this.frostReady) this.prepareFrostSync();
       st.instances = this.frostHold.apply(this.field, st.instances, this.field.ids, dt, {
@@ -568,10 +580,11 @@ export class DropSweatLive {
   private followRain(t0: number): void {
     const px = this.proxy, sim = this.sim;
     if (!this.rainJob) {
-      _v.copy(this.worldRainDirection).applyQuaternion(_q);
+      // vecteur modifiable par l'hôte : unitaire ou non, seule sa direction compte ; nul, la pluie garde la sienne
+      _v.copy(this.worldRainDirection).normalize().applyQuaternion(_q);
+      if (_v.lengthSq() === 0) return;
       const rd = sim.p.rainDir, rl = Math.hypot(rd[0], rd[1], rd[2]) || 1;
       if ((_v.x * rd[0] + _v.y * rd[1] + _v.z * rd[2]) / rl >= Math.cos(((this.opts.rainUpdateAngle ?? 8) * Math.PI) / 180)) return;
-      _v.normalize();
       this.rainJob = { dir: [_v.x, _v.y, _v.z], ex: new Float64Array(px.nTris), next: 0 };
     }
     const job = this.rainJob, budget = this.opts.rainBudgetMs ?? 2, CHUNK = 256;
@@ -664,7 +677,7 @@ export class DropSweatLive {
     if (this.disposed) return;
     this.disposed = true;
     if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
-    if (this.ownsWet) { this.wet?.restore(); this.wetTexture?.dispose(); }
+    if (this.ownsWet) { this.wet?.restore(); this.wetTexture?.dispose(); this.maskTexture?.dispose(); }
     releaseFrostGeometry(this.host, this);
   }
 }

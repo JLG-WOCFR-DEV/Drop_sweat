@@ -4,7 +4,7 @@
 import * as THREE from 'three/webgpu';
 import * as TSL from 'three/tsl';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { absorbedMean, absorbedStrength, applyWetness, fakeWetTexture, wetClocks, wetSourceFromImage } from '@drop-sweat/three';
+import { DropField, absorbedMean, absorbedStrength, applyWetness, fakeWetTexture, wetClocks, wetSourceFromImage } from '@drop-sweat/three';
 
 const forceWebGL = new URLSearchParams(location.search).get('webgl') === '1';
 const W = 256, H = 256;
@@ -147,4 +147,36 @@ async function mapReads(): Promise<number> {
   scene.remove(mesh);
   return (fragmentShader.match(/\b(?:textureLoad|texelFetch)\s*\(/g) ?? []).length;
 }
-Object.assign(window, { __material: { backend, run, clocks, mapReads }, __ready: true });
+/**
+ * Lot 6.9d : gouttes devant un damier. Support agrandi 10 fois et vu 10 fois plus loin : même image, loupe comprise.
+ * Gravité nulle : les gouttes restent dessinées (une normale NaN les ferait disparaître).
+ */
+async function drops() {
+  const paper = tex((x, y) => { const c = checker(x, y); return [c, 0.5, 1 - c, 1]; });
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), new THREE.MeshBasicNodeMaterial({ map: paper }));
+  const field = new DropField({ maxInstances: 9 });
+  for (let i = 0; i < 9; i++) field.set(i, (i % 3 - 1) * 0.05, (Math.floor(i / 3) - 1) * 0.05, 0, 0.012 + 0.001 * i, 0, 0, 1, 1, 0, -1, 0, 0, 1, 0, 0.5, 0);
+  board.add(field);
+  const only = new THREE.Scene();
+  only.add(board);
+  const shot = async (k: number, n: number, g = 1) => {
+    board.scale.setScalar(k);
+    camera.position.set(0, 0, 0.35 * k);
+    // en WebGL2, la relecture précédente laisse son tampon de lecture branché et la copie du fond échouerait : un rendu
+    // dans la page, sans gouttes, remet les bons tampons (three 0.187)
+    field.commit(0);
+    renderer.render(only, camera);
+    field.commit(n);
+    field.material.dropUniforms.gravity.value.set(0, -g, 0);
+    renderer.setRenderTarget(rt);
+    renderer.render(only, camera);
+    renderer.setRenderTarget(null);
+    const half = (await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H)) as Uint16Array;
+    return Float32Array.from(half, (h) => THREE.DataUtils.fromHalfFloat(h) * 255);
+  };
+  const changed = (a: Float32Array, b: Float32Array) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (!(Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) <= 6)) n++; return n; };
+  const bare = await shot(1, 0), one = await shot(1, 9), ten = await shot(10, 9), afloat = await shot(1, 9, 0);
+  camera.position.set(0, 0, 0.35);
+  return { drops: changed(bare, one), scaled: changed(one, ten), weightless: changed(bare, afloat), finite: afloat.every(Number.isFinite) };
+}
+Object.assign(window, { __material: { backend, run, clocks, mapReads, drops }, __ready: true });

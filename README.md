@@ -181,8 +181,9 @@ renderer.setAnimationLoop(() => {
   Un saut de plus d'un mètre en une image (téléportation) remet l'accélération à zéro.
 - Support skinné (`SkinnedMesh`) : la pose des os de l'image est appliquée au proxy, transmise au solveur, et les
   gouttes sont dessinées sur la surface déformée.
-- Ticks fixes de 1/120 s, au plus `maxTicksPerFrame` (4) et `maxStepMs` (4 ms) par image : au-delà, le temps en
-  retard est abandonné et la simulation ralentit au lieu de faire chuter la cadence.
+- Ticks fixes de 1/120 s, au plus `maxTicksPerFrame` (4) et `maxStepMs` (4 ms, ticks seuls) par image : au-delà,
+  le temps en retard est abandonné et la simulation ralentit au lieu de faire chuter la cadence. La pose d'un support
+  skinné et la pluie s'ajoutent à cette durée.
 - Pluie : `worldRainDirection` est une direction monde. Quand l'hôte a tourné de plus de `rainUpdateAngle` (8°),
   l'exposition est recalculée par tranches de `rainBudgetMs` (2 ms) par image, puis remplace l'ancienne.
 - Humidité rastérisée au fil des dépôts, envoyée au GPU au plus toutes les 50 ms ; `wetness: false` la retire.

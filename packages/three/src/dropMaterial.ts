@@ -109,7 +109,8 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const T = normalize(select(dot(Tp, Tp).greaterThan(1e-12), Tp, cross(N, alt)));
     const B = cross(N, T);
     // gravité ramenée dans le repère du champ (celui de l'hôte), puis dans (T, B, N)
-    const gDir = normalize(modelWorldMatrixInverse.mul(vec4(uGravity, 0)).xyz);
+    const gH = modelWorldMatrixInverse.mul(vec4(uGravity, 0)).xyz;
+    const gDir = select(dot(gH, gH).greaterThan(0), normalize(gH), vec3(0)); // gravité nulle : forme sans poids
     const gL = gDir.mul(uGravity.length());
     const gT = dot(gL, T), gB = dot(gL, B), gN = dot(gL, N);
 

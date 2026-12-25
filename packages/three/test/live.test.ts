@@ -238,6 +238,45 @@ describe('DropSweatLive', () => {
     expect(facing).toBe(alias.tris.length);
   });
 
+  it('pluie : une direction modifiée sans être unitaire garde le même seuil ; nulle, elle est ignorée', () => {
+    const host = new Mesh(cylinder(), new MeshStandardMaterial());
+    const live = new DropSweatLive(host, { preset: 'lightRain', wetness: false, lod: { force: 0 }, worldRainDirection: new Vector3(0, -1, 0), rainBudgetMs: 1e9, maxStepMs: 1e9 });
+    live.worldRainDirection.set(0, -0.2, 0); // même direction, cinq fois plus courte
+    live.update(DT);
+    live.worldRainDirection.set(0, 0, 0);
+    live.update(DT);
+    expect(live.stats.rainRebuilds).toBe(0);
+    live.worldRainDirection.set(3, -3, 0); // 45°
+    live.update(DT);
+    expect(live.stats.rainRebuilds).toBe(1);
+    expect(live.sim.p.rainDir[0]).toBeCloseTo(Math.SQRT1_2, 12);
+  });
+
+  it('gravité nulle : gouttes finies, sans poids', () => {
+    const live = new DropSweatLive(new Mesh(cylinder(), new MeshStandardMaterial()), { params: FAST, wetness: false, lod: { force: 0 }, worldGravity: new Vector3(), maxStepMs: 1e9 });
+    for (let k = 0; k < 120; k++) live.update(DT);
+    const n = live.stats.instances;
+    expect(n).toBeGreaterThan(50);
+    expect(live.field.posRadius.subarray(0, n * 4).every(Number.isFinite)).toBe(true);
+    expect(live.field.dirPend.subarray(0, n * 4).every(Number.isFinite)).toBe(true);
+  });
+
+  it('séchage et masque : mêmes effets que le lecteur de boucle', () => {
+    const geo = cylinder(), pos = geo.getAttribute('position');
+    const mask = Float32Array.from({ length: pos.count }, (_, i) => (pos.getY(i) > 0 ? 1 : 0));
+    const live = new DropSweatLive(new Mesh(geo, new MeshStandardMaterial()), { params: FAST, mask, lod: { force: 0 }, wetRes: 64, maxStepMs: 1e9 });
+    for (let k = 0; k < 120; k++) live.update(DT);
+    const all = live.stats.instances;
+    live.dryness = 0.5; live.update(0);
+    expect(live.stats.instances).toBeLessThan(all * 0.8);
+    live.dryness = 1; live.update(0);
+    expect(live.stats.instances).toBe(0);
+    // la buée lit le masque : image pleine en haut du cylindre (v = 1), vide en bas
+    const m = (live as unknown as { maskTexture: { image: { data: Uint8Array } } }).maskTexture.image;
+    expect(m.data[62 * 64 + 32]).toBe(255);
+    expect(m.data[1 * 64 + 32]).toBe(0);
+  });
+
   it('humidité : carte rastérisée au fil des dépôts, envoyée au plus toutes les 50 ms ; reset', () => {
     const host = new Mesh(cylinder(), new MeshStandardMaterial());
     const live = new DropSweatLive(host, { params: FAST, lod: { force: 0 }, wetRes: 128, maxStepMs: 1e9 });
