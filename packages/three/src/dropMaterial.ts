@@ -200,7 +200,8 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     vHeight.assign(select(isFalling, a.mul(2), h1));
     vFrozen.assign(select(isFalling, float(0), clamp(misc.y.negate(), 0, 2)));
     const centerView = modelViewMatrix.mul(vec4(pr.xyz, 1));
-    vScale.assign(a.div(centerView.z.negate().max(1e-4)));
+    // rayon ramené au monde (support agrandi), le long de B comme AxisY dans DropShape (HLSL)
+    vScale.assign(a.mul(modelViewMatrix.mul(vec4(B, 0)).xyz.length()).div(centerView.z.negate().max(1e-4)));
     // fausse caustique et orientation du bord (lot 6.4a) :
     //   côté      = clamp(dot(side, Lt) / ltLen, −1, 1) × smoothstep(0.02, 0.3, ltLen)  (−1 opposé, +1 côté lumière)
     //   caustique = fond × uCaustic × uCausticGain × vCaustic × smoothstep(0.45, 0.9, vRim) × uDirect × (1 − gel)

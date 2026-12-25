@@ -52,9 +52,11 @@ try {
     // lot 6.5e : le calcul de l'humidité n'est présent qu'une fois dans le shader
     if (r.reads !== 4) failed++;
     lines.push(`  ${r.reads === 4 ? 'ok    ' : 'ÉCHEC '} lectures de la carte par pixel : ${r.reads} (4 attendues)`);
-    // lot 6.9d : les gouttes restent dessinées sans gravité
-    const d = r.drops, floatOk = d.finite && d.weightless > d.drops * 0.7;
+    // lot 6.9d : la loupe suit l'échelle du support ; les gouttes restent dessinées sans gravité
+    const d = r.drops, scaleOk = d.drops > 1000 && d.scaled < d.drops * 0.01, floatOk = d.finite && d.weightless > d.drops * 0.7;
+    if (!scaleOk) failed++;
     if (!floatOk) failed++;
+    lines.push(`  ${scaleOk ? 'ok    ' : 'ÉCHEC '} support × 10 vu 10 fois plus loin : ${d.scaled} pixels changés sur ${d.drops}`);
     lines.push(`  ${floatOk ? 'ok    ' : 'ÉCHEC '} gravité nulle : ${d.weightless} pixels de gouttes`);
     if (errors.length) failed++;
     console.log(`${mode}\n${lines.join('\n')}${errors.length ? `\n  erreurs : ${errors.slice(0, 3).join(' | ')}` : ''}`);

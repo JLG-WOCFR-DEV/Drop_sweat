@@ -27,7 +27,7 @@ Rien ici ne bloque la livraison B. Chaque lot s'ouvre après la décision 6.7, d
 
 ## 7.2 : charge
 
-Point de départ, 23 décembre : 50 plantes, fil de jeu +2,40 ms (seuil 1,0) ; 10 personnages, +2,74 ms (seuil 1,5) ; tête skinnée en live, 5,5 ms (budget 4). Reprendre les chiffres de la recette 6.7 s'ils sont plus récents.
+Point de départ, 23 décembre : 50 plantes, fil de jeu +2,40 ms (seuil 1,0) ; 10 personnages, +2,74 ms (seuil 1,5) ; tête skinnée en live, 5,5 ms (budget 4) ; à 30 images/s, elle ne simule que 63 % du temps réel (25 décembre). Reprendre les chiffres de la recette 6.7 s'ils sont plus récents.
 
 | Lot | Changement | Preuve |
 |---|---|---|

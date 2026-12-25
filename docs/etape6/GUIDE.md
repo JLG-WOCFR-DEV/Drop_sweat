@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -112,6 +112,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Consommateur isolé après un changement du paquet | Même version, donc même nom d'archive : `pnpm install --force`, sinon l'ancienne archive reste installée |
 | `dispose()` du lecteur Web | Rend depuis 6.3f le matériau, les nœuds et la géométrie d'origine du maillage. Appeler `dispose()` avant de créer un autre lecteur sur le même maillage (le Studio le fait dans `useBaked`) |
 | Relire une image avec gouttes dans une cible de rendu Three | La réfraction copie l'image en rgba16float : cible `HalfFloatType`, sinon la copie échoue (`copyFramebufferToTexture`, formats différents) |
+| Dessiner des gouttes juste après `readRenderTargetPixelsAsync`, en WebGL2 | Three 0.187 laisse son tampon de lecture branché : la copie du fond échoue (`Invalid copy texture format combination`) et la goutte garde un ancien fond, ou un fond noir. Faire un rendu dans la page entre les deux, comme `drops()` de `material.ts` |
 | `usedJSHeapSize` au fil de cycles | Croît par le code compilé de V8 et les entrées de minutage des ressources : juger sur les objets JS d'un instantané du tas (CDP), comme `run-cycles.mjs` |
 | Asset retiré d'un composant UE | Depuis 6.3f, `PrepareRender` vide les ISM et `UpdateMaterials` met l'intensité de l'hôte à 0 ; avant, les gouttes restaient affichées |
 | `-Shots -Niagara`, `-Witness` | Ouvrent une fenêtre : lancer `UnrealEditor.exe` (ou l'exécutable empaqueté) avec les mêmes arguments et `-RenderOffscreen -ForceRes` au lieu de `-windowed`. L'`ensure` Niagara `!bEnsureComplete` (particules relues pendant le tick asynchrone) existait déjà au 3.7 ; il ne fausse pas la comparaison |
@@ -168,8 +169,8 @@ Cocher ici, détailler dans le journal.
 | 6.4i Gouttes noires sous la brume | fait (25 décembre) : gouttes dessinées avant le flou de profondeur, plus aucun point noir pendant un éclair |
 | 6.4d.1 Goutte couchée au bord d'une feuille | fait (25 décembre) : plus de traîne horizontale au bord, goutte pendante allongée vers la gravité |
 | 6.4e.0 Buée étirée, une échelle par axe | fait le 25 décembre |
-| **6.9d Lecteur Web et mode live** | **à faire, lot suivant** |
-| 6.9e Studio | à faire |
+| 6.9d Lecteur Web et mode live | fait le 25 décembre |
+| **6.9e Studio** | **à faire, lot suivant** |
 | 6.7 Recette finale | commencée, en pause depuis le 23 décembre ; reprend **après** les lots ci-dessus. Bancs seulement avec l'accord de l'utilisateur |
 | 7.1 à 7.6 | après la livraison B, voir [7-suite.md](7-suite.md) |
 

@@ -4098,3 +4098,44 @@ Non fait : coût GPU non mesuré (une multiplication de plus par octave) ; coupu
 rangées visibles de la grille, suite du lot 6.4e. La copie de Raider n'a pas reçu ce lot. La démo en ligne n'est pas republiée.
 
 Lot suivant : 6.9d.
+
+## 2026-12-25 — Lot 6.9d : lecteur Web et mode live
+
+**Loupe.** Sur un support agrandi 10 fois et vu 10 fois plus loin, les gouttes n'agrandissaient plus le fond : le rayon était lu dans
+le repère du support. Il est maintenant ramené au monde. Dans Unreal, `DropShape` mesure déjà l'axe de la goutte dans le monde :
+rien à changer, constaté dans le code, pas par une capture.
+
+| Contrôle `run-material`, WebGPU et WebGL2 | Avant | Après |
+| --- | --- | --- |
+| support × 10 vu 10 fois plus loin, pixels changés | 7 988 sur 8 865 | 0 |
+| gravité nulle, pixels de gouttes | 0 | 9 186 |
+
+Support à l'échelle 1, sept captures du Studio dont une en WebGL2 : cinq identiques, et un écart de 1/255 sur un pixel de la canette et
+quatre du givre.
+
+**Gravité nulle.** `normalize(0)` donnait des positions NaN et toutes les gouttes disparaissaient. Elles sont dessinées sans poids.
+
+**`maxStepMs`.** Essai demandé par la fiche : compter la pose et la pluie dans le budget de 4 ms. La simulation ralentit, l'ancien
+calcul reste et la documentation dit maintenant ce qu'il compte. Mesure sur 320 images par cas, variantes alternées par blocs de 40.
+
+| Cas | Vitesse actuelle | Budget par image |
+| --- | --- | --- |
+| tête skinnée, 60 images/s | 99,4 % | 89,5 % |
+| tête skinnée, 30 images/s | 62,8 % | 45,8 % |
+| pluie légère, 60 images/s | 100 % | 96,9 % |
+| pluie légère, 30 images/s | 100 % | 79,2 % |
+
+La tête skinnée est donc déjà au ralenti à 30 images/s. Noté en 7.2.
+
+**Séchage et masque en direct.** `dryness` retire les gouttes et `mask` borne la buée, comme dans le lecteur. Vérifié sur une sphère
+masquée à moitié, dans les deux moteurs de rendu : voile de 207 en haut, 6 en bas.
+
+**Pluie.** `worldRainDirection` est normalisée à l'usage. Un vecteur nul est ignoré.
+
+Constaté : en WebGL2, un rendu qui suit une relecture de pixels ne copie plus le fond (Three 0.187). Premier passage du contrôle faussé
+pour cette raison. Contourné dans le contrôle, ajouté aux pièges du GUIDE, non signalé à l'extérieur.
+
+Contrôles : `pnpm typecheck`, 195 tests TypeScript, `run-material`, `run-web` et `run-cycles` réussis en WebGPU et WebGL2. Tests
+gardés : trois dans `live.test.ts`, deux lignes dans `run-material`. Unreal n'a pas changé, ses tests n'ont pas été rejoués.
+
+Lot suivant : 6.9e.
