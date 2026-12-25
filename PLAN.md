@@ -803,8 +803,8 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 | 6.4 Image | Lumière et mouillé corrigés (`6.4a`–`6.4b`), puis un ou deux effets choisis (`6.4c`–`6.4f`) | `6.4a`–`6.4b` après 6.3g (sans nouvel effet) ; `6.4c`–`6.4f` après 6.5 | [6.4](docs/etape6/6.4-image.md) |
 | 6.5 Performance | Réduire le coût dominant sans régression visuelle | après `6.4a`–`6.4b`, avant tout nouvel effet (`6.4c`–`6.4f`) | [6.5](docs/etape6/6.5-performance.md) |
 | 6.6 Studio | Projet enregistré, annulation, comparaison | après 6.3b, indépendant de 6.4 et 6.5 | [6.6](docs/etape6/6.6-studio.md) |
-| 6.9 Corrections | Défauts qui fausseraient la recette, corrigés d'abord | **en cours, avant 6.7** | [6.9](docs/etape6/6.9-corrections.md) |
-| 6.7 Scènes cibles | Comparatif final et décision de livraison B par usage | après 6.9 | [6.7](docs/etape6/6.7-recette.md) |
+| 6.9 Corrections | Défauts qui fausseraient la recette, corrigés d'abord | fait (25 décembre) | [6.9](docs/etape6/6.9-corrections.md) |
+| 6.7 Scènes cibles | Comparatif final et décision de livraison B par usage | **à reprendre** | [6.7](docs/etape6/6.7-recette.md) |
 
 **Ce qui a changé dans cette révision**
 

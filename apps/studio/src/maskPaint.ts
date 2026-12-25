@@ -78,7 +78,8 @@ export class MaskPainter {
 
   /**
    * Masque procédural pour les captures (`?mask=y+`, `x-`, …) : rampe le long d'un axe du repère du support, centrée
-   * sur la boîte englobante, de largeur 10 % de son étendue.
+   * sur la boîte englobante, de largeur 10 % de son étendue. Axe inconnu, ou support sans épaisseur sur cet axe :
+   * renvoie faux, le masque ne change pas.
    */
   procedural(spec: string): boolean {
     if (spec === 'sky') return this.sky();
@@ -86,6 +87,8 @@ export class MaskPainter {
     if (!m) return false;
     const a = 'xyz'.indexOf(m[1]), sign = m[2] === '+' ? 1 : -1, px = this.proxy;
     const lo = px.bboxMin[a], hi = px.bboxMax[a], mid = (lo + hi) / 2, w = 0.1 * (hi - lo);
+    const diagonal = Math.hypot(...[0, 1, 2].map((k) => px.bboxMax[k] - px.bboxMin[k]));
+    if (!(w > 1e-7 * diagonal)) return false;
     for (let v = 0; v < px.nVerts; v++) px.mask[v] = Math.min(1, Math.max(0, 0.5 + (sign * (px.pos[v * 3 + a] - mid)) / w));
     this.syncAttribute();
     return true;

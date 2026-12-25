@@ -4139,3 +4139,39 @@ Contrôles : `pnpm typecheck`, 195 tests TypeScript, `run-material`, `run-web` e
 gardés : trois dans `live.test.ts`, deux lignes dans `run-material`. Unreal n'a pas changé, ses tests n'ont pas été rejoués.
 
 Lot suivant : 6.9e.
+
+## 2026-12-25 — Lot 6.9e : Studio, fichiers et reprises
+
+Chaque défaut a d'abord un contrôle qui échoue, puis la correction. Rien ne change dans le solveur, le format ni les shaders.
+
+| Contrôle `run-studio --reprises` | Avant | Après |
+| --- | --- | --- |
+| boucle illisible pendant un bake | calcul arrêté, « en cours » sans fin | le bake finit |
+| givre passé de 0 à 1, gouttes figées à l'image suivante (fichier et A) | 0 et 0 | 820 et 820 |
+| `?mask=z+` sur le plan, part émettrice | NaN | 1, avec un message |
+| Ctrl+S, modèle de même nom et autre contenu | projet du premier réécrit | nouveau fichier demandé |
+| fichier ouvert puis simulation affichée | choix « affichage » caché, pas de retour | choix gardé |
+| autre support après un fichier | panneau sur « fichier baké », ancien bilan | simulation, « aucun bake » |
+| deux exports glb lancés ensemble | support sans gouttes ni matériau mouillé | intact |
+| modèle à 1100 os chargé quatre fois, textures | 13, 14, 15, 16 | 13, 13, 13, 13 |
+| erreur du fil de calcul | échec affiché, fil en vie | fil arrêté |
+
+**Non reproduit.** Pose fausse dans un glb exporté pendant l'animation, essayé avec un modèle texturé : GLTFExporter lit les os avant sa
+première vraie attente. Non essayé avec des textures KTX2, qu'il décompresse avant de lire les os. L'écran ne dessine plus pendant
+l'export, donc la pose ne bouge plus dans aucun cas. La dernière image reste affichée.
+
+**Clé du projet.** Fichier déposé : empreinte SHA-256. Modèle de l'adresse `?glb=` : l'adresse. Le masque mémorisé garde sa clé, déjà
+liée au maillage.
+
+**Contrôle plus rapide.** Playwright mettait 35 s à passer une boucle de 5 Mo en tableau de nombres. En base64, `run-studio` passe de
+plus de 2 min 30 à 40 s. Trois contrôles lisaient une valeur avant la première image quand la machine était chargée (lumière, projet
+rouvert, textures) : ils attendent maintenant trois images.
+
+Captures du Studio : cinq sur sept identiques, 1/255 sur un pixel de la sphère et quatre du givre. Deux passages du même code donnent
+le même écart.
+
+Contrôles : `pnpm typecheck`, 195 tests TypeScript, `run-studio` 60 sur 60 deux fois de suite, `test-studio-61a`. Tests gardés : les
+contrôles du tableau, dans `run-studio`. Unreal n'a pas changé, ses tests n'ont pas été rejoués. Fenêtres de Chrome pour Ctrl+S : non
+essayées à la main, remplacées par un fichier de la page. La démo en ligne ne contient pas le Studio.
+
+Lot suivant : reprise de la recette 6.7.

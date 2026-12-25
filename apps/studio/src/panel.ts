@@ -31,7 +31,8 @@ export interface Panel {
   /** taille à l'écran : à calculer seulement si le dossier est ouvert */
   readonly viewOpen: boolean;
   downloadDisabled(): boolean;
-  setBake(o: { canDownload: boolean; running: boolean }): void;
+  /** `loaded` : une boucle bakée ou ouverte est prête à jouer */
+  setBake(o: { canDownload: boolean; running: boolean; loaded: boolean }): void;
   toggle(): void;
 }
 
@@ -80,8 +81,8 @@ export function buildPanel(ctx: PanelContext): Panel {
   const forBaked = [
     fBake.addBinding(state, 'source', { options: { 'simulation': 'live', 'fichier baké': 'file' }, label: 'affichage' }).on('change', () => a.applyWetSource()),
     fBake.addBinding(state, 'showBaked', { label: 'carte du bake' }).on('change', () => a.applyWetSource()),
-    fBake.addBinding(state, 'periodic', { label: 'vent périodique' }).on('change', () => a.rebuildSim()),
   ];
+  const periodic = fBake.addBinding(state, 'periodic', { label: 'vent périodique' }).on('change', () => a.rebuildSim());
   const report = fBake.addBinding(state, 'bake', { readonly: true, multiline: true, rows: 5, label: 'bilan' });
 
   const fC = pane.addFolder({ title: 'Comparer A | B', expanded: false });
@@ -152,6 +153,7 @@ export function buildPanel(ctx: PanelContext): Panel {
     tilt.hidden = state.scene !== 'plane';
     for (const b of forGlb) b.hidden = state.scene !== 'glb';
     for (const b of forBaked) b.hidden = !hasFile;
+    periodic.hidden = !hasFile && !state.periodic;
     report.hidden = state.bake === 'aucun bake';
     keep.disabled = !hasFile; sideB.hidden = !hasFile;
     curtain.hidden = state.compareInfo.startsWith('aucune');
@@ -164,10 +166,10 @@ export function buildPanel(ctx: PanelContext): Panel {
     refresh,
     get viewOpen() { return fV.expanded as boolean; },
     downloadDisabled: () => Boolean(download.disabled),
-    setBake({ canDownload, running }) {
+    setBake({ canDownload, running, loaded }) {
       download.disabled = !canDownload;
       start.hidden = running; cancel.hidden = !running;
-      hasFile = canDownload || state.source === 'file' || state.showBaked || state.periodic || state.bakeStatus === 'obsolète';
+      hasFile = loaded;
       refresh();
     },
     toggle() { pane.hidden = !pane.hidden; },

@@ -33,7 +33,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
 | Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 4 lectures de la carte par pixel) |
-| Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (49 contrôles, 1 min 30 à 2 min, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
+| Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (60 contrôles, 40 s, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
 | Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7`, `-DropSweatHaze=0.6` (brume plein écran, éditeur seulement), `-DropSweatDof=1.4,300` |
@@ -170,8 +170,8 @@ Cocher ici, détailler dans le journal.
 | 6.4d.1 Goutte couchée au bord d'une feuille | fait (25 décembre) : plus de traîne horizontale au bord, goutte pendante allongée vers la gravité |
 | 6.4e.0 Buée étirée, une échelle par axe | fait le 25 décembre |
 | 6.9d Lecteur Web et mode live | fait le 25 décembre |
-| **6.9e Studio** | **à faire, lot suivant** |
-| 6.7 Recette finale | commencée, en pause depuis le 23 décembre ; reprend **après** les lots ci-dessus. Bancs seulement avec l'accord de l'utilisateur |
+| 6.9e Studio | fait le 25 décembre : neuf défauts corrigés, un contrôle pour chacun |
+| **6.7 Recette finale** | **à reprendre, lot suivant** ; commencée, en pause depuis le 23 décembre. Bancs seulement avec l'accord de l'utilisateur |
 | 7.1 à 7.6 | après la livraison B, voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
@@ -275,6 +275,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |
 | Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |
+| Un fichier refusé n'arrête rien ; un autre support efface l'ancien fichier du panneau | `run-studio.mjs --reprises` |
 | Après n reconstructions, autant de textures et d'objets qu'avant | `run-studio.mjs`, `run-cycles.mjs`, `-Cycles` |
 | Remettre un réglage à sa valeur redonne la même empreinte de bake | `controls.test.ts`, `run-studio.mjs` |
 | TypeScript et Rust identiques au bit près | `pnpm validate:physics` |

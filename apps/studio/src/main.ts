@@ -185,6 +185,8 @@ let liveFrostSeeds: Float32Array | null = null;
 const liveAnchors = { tri: new Int32Array(12000), uv: new Float32Array(24000) };
 /** scène glb chargée, contenu d'un fichier glissé-déposé (remplace l'url) */
 let glb: GlbScene | null = null;
+/** contenu de `glb` : empreinte du fichier déposé, ou adresse */
+let glbId = '';
 interface DroppedFile { name: string; data: ArrayBuffer }
 let dropped: DroppedFile | null = null;
 /** support affiché : rétabli dans le panneau si un chargement échoue ; numéro du dernier changement demandé */
@@ -286,18 +288,22 @@ function objectGravity(): [number, number, number] {
 
 /** clé du masque mémorisé : scène, ou fichier pour la scène glb */
 const maskKey = () => (state.scene === 'glb' && glb ? `glb:${glb.file}` : state.scene);
-/** géométries, matériaux et textures d'un fichier glb retiré de la scène */
+/** clé du fichier de projet : deux modèles de même nom n'ont pas le même contenu, donc pas le même projet */
+const projectKey = () => (state.scene === 'glb' && glb ? `glb:${glbId}` : state.scene);
+/** géométries, matériaux, squelettes et textures d'un fichier glb retiré de la scène */
 function disposeTree(root: THREE.Object3D) {
   root.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
     m.geometry.dispose();
+    (m as THREE.SkinnedMesh).skeleton?.dispose(); // au-delà d'environ 1000 os, une texture
     for (const mat of Array.isArray(m.material) ? m.material : [m.material]) {
       for (const v of Object.values(mat)) if ((v as THREE.Texture)?.isTexture) (v as THREE.Texture).dispose();
       mat.dispose();
     }
   });
 }
+const NO_BAKE = { source: 'live', showBaked: false, bake: 'aucun bake', bakeStatus: 'à calculer' as BakeStatus };
 /** retire le support affiché et libère tout ce qui lui appartient sur la carte graphique */
 function clearScene() {
   dropReference();
@@ -310,6 +316,8 @@ function clearScene() {
     wet?.restore();
     (host.material as THREE.Material).dispose();
     if (glb) { glb.mesh.material = glb.sourceMaterial; scene.remove(glb.root); disposeTree(glb.root); } else { scene.remove(host); host.geometry.dispose(); }
+    // le fichier joué est parti avec son support
+    Object.assign(state, NO_BAKE);
   }
   wetTex?.dispose();
   painter?.dispose();
@@ -327,12 +335,13 @@ async function rebuildScene(project: StudioProject | null = null, model: Dropped
   if (!project) pendingProject = null;
   const file = project ? model : dropped, pm = project?.model;
   const sceneName = pm ? (pm.source === 'glb' ? 'glb' : pm.name) : state.scene;
-  let nextGlb: GlbScene | null = null, nextPose: SkinPoseData | null = null;
+  let nextGlb: GlbScene | null = null, nextPose: SkinPoseData | null = null, nextId = state.glb;
   if (sceneName === 'glb') {
     const src = file ? file.data.slice(0) : state.glb;
     const name = file ? file.name : state.glb.split('/').pop()!;
     notify(`Chargement de ${name}…`, 'busy');
     try {
+      if (file) nextId = await sha256Hex(file.data);
       nextGlb = await loadGlbScene(src, name, (pm ? pm.clip : state.clip) || null, Q.has('uv') ? (Number(Q.get('uv')) ? 1 : 0) : null);
       if (revision !== sceneRevision) { disposeTree(nextGlb.root); return false; }
       nextPose = sampleSkinPose(nextGlb);
@@ -356,14 +365,16 @@ async function rebuildScene(project: StudioProject | null = null, model: Dropped
   cancelBake(false);
   clearScene();
   if (project) applyProject(project, file);
-  glb = nextGlb; poseData = nextPose;
+  glb = nextGlb; glbId = nextId; poseData = nextPose;
   ts = nextTs;
   shown = { scene: state.scene, dropped };
   // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
   painter = new MaskPainter(ts.geometry, proxy);
   const maskSpec = Q.get('mask');
   if (project) { if (project.mask) painter.set(project.mask); painter.save(maskKey()); }
-  else if (maskSpec) painter.procedural(maskSpec); else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
+  else if (maskSpec) {
+    if (!painter.procedural(maskSpec)) notify(`Masque « ${maskSpec} » ignoré : axe inconnu, ou support sans épaisseur sur cet axe. Le support émet partout.`, 'error');
+  } else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
   updateMaskInfo();
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
@@ -511,9 +522,10 @@ async function openFile(name: string, data: ArrayBuffer, handle: FileSystemFileH
 }
 function openLoop(name: string, bytes: Uint8Array) {
   try {
-    cancelBake(false);
     const { file: f, meta } = useBaked(bytes, live ? live.sim.tick : 0, name);
+    cancelBake(false); // le fichier est bon : lui seul remplace le bake en cours
     bakedSnapshot = null; // fichier d'ailleurs : rien à comparer aux réglages du panneau
+    state.bakeStatus = 'à calculer';
     state.source = 'file';
     state.bake = `fichier ${name}\nboucle ${meta.loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
     applyWetSource();
@@ -567,7 +579,7 @@ function applyProject(p: StudioProject, file: DroppedFile | null) {
   state.scene = m.source === 'glb' ? 'glb' : m.name;
   if (file) dropped = file;
   Object.assign(state, { tilt: m.tilt, clip: m.clip ?? '', animate: m.animate, preset: p.sim.preset, seed: p.sim.params.seed, bakeRes: p.sim.wetRes }, p.ambience);
-  Object.assign(state, { source: 'live', showBaked: false, periodic: false, bake: 'aucun bake', bakeStatus: 'à calculer' });
+  Object.assign(state, NO_BAKE, { periodic: false });
   if (!(state.support in HOST_MATERIALS)) state.support = 'scene';
   Object.assign(params, p.sim.params);
   for (const k of Object.keys(aspect) as (keyof typeof aspect)[]) if (k in p.aspect) aspect[k] = p.aspect[k];
@@ -576,7 +588,7 @@ function applyProject(p: StudioProject, file: DroppedFile | null) {
   fogStart = null;
 }
 async function saveProject() {
-  const label = (state.scene === 'glb' && glb ? glb.file.replace(/\.glb$/i, '') : state.scene), key = maskKey();
+  const label = (state.scene === 'glb' && glb ? glb.file.replace(/\.glb$/i, '') : state.scene), key = projectKey();
   try {
     let bake: StudioProject['bake'] | null = null;
     const saved = await saveText(`${label}-${state.preset}.dsproj.json`, projectFile?.key === key ? projectFile.handle : null, async () => {
@@ -622,7 +634,7 @@ async function showProject({ project, name, handle }: NonNullable<typeof pending
   if (!await rebuildScene(project, file)) return;
   pendingProject = null;
   projectBake = project.bake;
-  projectFile = handle && { handle, key: maskKey() };
+  projectFile = handle && { handle, key: projectKey() };
   pane?.refresh();
   if (currentBakeFingerprint() === project.bake.fingerprint) notify(`${name} ouvert.`);
   else notify(`${name} ouvert, mais le calcul a changé depuis (code ${project.app.commit}) : un nouveau bake donnera un autre fichier.`, 'error');
@@ -799,7 +811,7 @@ function currentBakeFingerprint(): string {
 }
 
 function updateBakeButtons() {
-  pane?.setBake({ canDownload: state.bakeStatus === 'prêt' && !!baked && !!bakedSnapshot, running: !!activeWorker });
+  pane?.setBake({ canDownload: state.bakeStatus === 'prêt' && !!baked && !!bakedSnapshot, running: !!activeWorker, loaded: !!player });
   updateHud();
 }
 
@@ -921,6 +933,7 @@ function startBake(opts?: { forceError?: string }) {
   };
   w.onerror = (err) => {
     if (activeWorker !== w) return;
+    w.terminate();
     activeWorker = null;
     inFlightBake = null;
     bakeDone = true;
@@ -1039,13 +1052,15 @@ function downloadBake() {
  * Export du support tel que baké (étape 4.3) : géométrie dédoublée aux coutures et atlas des traînées dans son canal,
  * squelette en pose de liaison, clips du fichier, matériau d'origine ; le champ de gouttes n'est pas exporté.
  */
-async function exportGlb(): Promise<ArrayBuffer | null> {
-  if (!glb) return null;
+function exportGlb(): Promise<ArrayBuffer | null> {
+  return exporting ??= writeGlb().finally(() => { exporting = null; });
+}
+/** export en cours : le support est démonté, donc plus d'image ni de second export d'ici la fin */
+let exporting: Promise<ArrayBuffer | null> | null = null;
+async function writeGlb(): Promise<ArrayBuffer | null> {
   const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
+  if (!glb) return null;
   const mesh = glb.mesh, mat = mesh.material, sk = mesh as THREE.SkinnedMesh;
-  // des images passent pendant l'export : le matériau de A ne doit pas être dessiné sans les attributs retirés plus bas
-  const compared = state.compare;
-  state.compare = false;
   const fields = [field, reference?.field].flatMap((f) => (f ? [f] : []));
   mesh.remove(...fields);
   mesh.material = glb.sourceMaterial;
@@ -1064,7 +1079,6 @@ async function exportGlb(): Promise<ArrayBuffer | null> {
     mesh.material = mat;
     for (const { name, a } of own) mesh.geometry.setAttribute(name, a);
     mesh.add(...fields);
-    state.compare = compared && reference !== null;
     applyDisplayPose();
   }
 }
@@ -1170,6 +1184,10 @@ async function downloadGlb() {
   /** projet en texte, et ouverture d'un projet (lot 6.6a) */
   saveProject: async () => serializeProject(await captureProject()),
   loadProject: (text: string, name = 'projet.dsproj.json') => openProject(name, text, null),
+  /** support affiché avec le matériau mouillé et le champ de gouttes du Studio */
+  getDisplayed: () => !!host && !!field && host.material === wet?.material && field.parent === host,
+  /** gouttes tenues par le givre : fichier affiché, puis boucle A */
+  getFrozen: () => [player, reference?.player].map((p) => p?.frostHold.activeCount ?? 0),
   getCamera: () => ({ position: camera.position.toArray(), target: controls.target.toArray() }),
   gameView,
   getCameraDistance: () => camera.position.distanceTo(controls.target),
@@ -1204,6 +1222,7 @@ else if (Q.has('dsweat')) {
     const bytes = new Uint8Array(await r.arrayBuffer());
     const { file: f, meta } = useBaked(bytes, 0, name);
     state.bake = `fichier ${name}\nboucle ${meta.loopDuration} s, ${f.tracks.count} pistes\nfichier ${(bytes.length / 1e6).toFixed(2)} Mo`;
+    updateBakeButtons();
   } catch (e) {
     if (shot) throw e;
     notify(`${name} non chargé : ${reasonOf(e)}.`, 'error');
@@ -1218,6 +1237,7 @@ const PANEL_MS = 200;
 let acc = 0, frames = 0, lastUpload = 0, lastPanel = -Infinity, tickMs = 0;
 renderer.setAnimationLoop(() => {
   timer.update();
+  if (exporting) return; // la dernière image reste à l'écran
   const dt = Math.min(0.1, timer.getDelta());
   if (live && state.playing) {
     acc += dt * state.speed;
@@ -1231,6 +1251,9 @@ renderer.setAnimationLoop(() => {
   if (live && field && wet && wetTex) {
     const sim = live.sim;
     applyDisplayPose();
+    // givre de cette image, posé avant de placer les gouttes
+    if (state.frostRate) state.frost = Math.min(1, Math.max(0, state.frost + state.frostRate * dt));
+    if (player) player.frost = state.frost;
     if (state.source === 'file' && player) {
       // même instant que le live, sans déclencher de réinitialisation du givre à chaque image (6.1b.4)
       player.intensity = state.intensity;
@@ -1254,10 +1277,8 @@ renderer.setAnimationLoop(() => {
         field.commit(n);
       }
     }
-    if (state.frostRate) state.frost = Math.min(1, Math.max(0, state.frost + state.frostRate * dt));
     wet.uniforms.frost.value = state.frost;
     wet.uniforms.dryness.value = state.dryness;
-    if (player) player.frost = state.frost;
     // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant), nœuds du glb compris
     const ld = field.material.dropUniforms.lightDir.value;
     ld.copy(sun.position).normalize().applyQuaternion(host!.getWorldQuaternion(hostQuat).invert());

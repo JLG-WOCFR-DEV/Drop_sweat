@@ -1,6 +1,6 @@
 // Contrôles du Studio en navigateur sans fenêtre (bilan du 22 décembre 2026) : fichiers absents, abîmés ou inconnus,
 // chargements concurrents, boucle déposée, lumière d'un nœud tourné, export, textures libérées.
-//   node tools/dist-check/run-studio.mjs [--port 5194]
+//   node tools/dist-check/run-studio.mjs [--port 5194] [--reprises]   (--reprises : seulement les contrôles du lot 6.9e)
 // La recette des bakes est dans test-studio-61a.mjs.
 import { execSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -13,11 +13,11 @@ const PORT = at > 0 ? Number(process.argv[at + 1]) : 5194;
 const BASE = `http://localhost:${PORT}/`;
 const srv = spawn('pnpm', ['--filter', 'studio', 'dev', '--port', String(PORT), '--strictPort'], { cwd: ROOT, shell: true, stdio: 'ignore' });
 
-/** même glb, nœud du maillage tourné de 90° autour de Z (paquet glTF binaire réécrit) */
-function rotatedGlb(bytes) {
+/** même glb, description JSON changée (paquet glTF binaire réécrit) */
+function editGlb(bytes, edit) {
   const jsonLen = bytes.readUInt32LE(12);
   const json = JSON.parse(bytes.subarray(20, 20 + jsonLen).toString('utf8'));
-  for (const n of json.nodes) if (n.mesh !== undefined) n.rotation = [0, 0, Math.SQRT1_2, Math.SQRT1_2];
+  edit(json);
   let text = Buffer.from(JSON.stringify(json));
   text = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, 0x20)]);
   const head = Buffer.from(bytes.subarray(0, 20)), rest = bytes.subarray(20 + jsonLen);
@@ -25,6 +25,23 @@ function rotatedGlb(bytes) {
   head.writeUInt32LE(text.length, 12);
   return Buffer.concat([head, text, rest]);
 }
+/** nœud du maillage tourné de 90° autour de Z */
+const rotatedGlb = (bytes) => editGlb(bytes, (j) => { for (const n of j.nodes) if (n.mesh !== undefined) n.rotation = [0, 0, Math.SQRT1_2, Math.SQRT1_2]; });
+const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+/** texture ajoutée : son écriture laisse passer des images de l'écran pendant l'export */
+const texturedGlb = (bytes) => editGlb(bytes, (j) => {
+  j.images = [{ uri: PIXEL }]; j.textures = [{ source: 0 }];
+  j.materials[0].pbrMetallicRoughness.baseColorTexture = { index: 0 };
+});
+/** assez d'os pour que Three.js les range dans une texture, et non dans un tampon */
+const manyBonesGlb = (bytes) => editGlb(bytes, (j) => {
+  const skin = j.skins[0], root = j.nodes[skin.joints[0]];
+  delete skin.inverseBindMatrices;
+  root.children = [...(root.children ?? [])];
+  while (skin.joints.length < 1100) { root.children.push(j.nodes.length); skin.joints.push(j.nodes.length); j.nodes.push({ name: `os${j.nodes.length}` }); }
+});
+
+const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 
 const results = [];
 const check = (name, ok, detail = '') => { results.push(ok); console.log(`${ok ? 'ok    ' : 'ÉCHEC '} ${name}${detail ? ` : ${detail}` : ''}`); };
@@ -37,15 +54,116 @@ try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    // fichiers passés en base64 : un tableau de nombres prenait 35 s pour 5 Mo
+    await page.addInitScript(() => { window.__bin = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); });
     await page.goto(BASE + query);
     const ready = await page.waitForFunction(() => Boolean(window.__ready && window.__studio), null, { timeout: 30000 }).then(() => true, () => false);
     return { page, errors, ready };
   };
+  /** trois images dessinées : la page a posé lumière et textures du support affiché, même sur une machine chargée */
+  const drawn = (page) => page.evaluate(async () => { for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame); });
   const notice = (page) => page.evaluate(() => { const n = document.getElementById('notice'); return n && !n.hidden ? { kind: n.dataset.kind, text: n.textContent } : null; });
   const file = (p) => readFileSync(resolve(ROOT, p));
   const ledge = file('examples/minimal/public/ledge.glb'), character = file('tools/character/out/character.glb');
   const loop = file('examples/minimal/public/ledge-storm.dsweat');
 
+  const reprises = async () => {
+    // fichiers et reprises (lot 6.9e)
+    const { page, errors } = await open('?scene=ledge&preset=storm&mask=z%2B&p=' + encodeURIComponent('{"loopDuration":3,"maxDrops":400}'));
+    const send = (name, bytes) => page.evaluate(([n, b]) => window.__studio.openFile(n, __bin(b)), [name, b64(bytes)]);
+    const status = () => page.evaluate(() => window.__studio.getBakeStatus());
+    const baked = () => page.waitForFunction(() => window.__studio.getBakeStatus() !== 'en cours', null, { timeout: 20000 }).then(status, () => 'jamais fini');
+    const row = (label) => page.locator('.tp-lblv', { has: page.locator('.tp-lblv_l', { hasText: new RegExp(`^${label}$`) }) }).first();
+
+    const flat = await page.evaluate(async () => { const s = window.__studio; s.state.scene = 'plane'; await s.rebuildScene(); return window.__mask.coverage(); });
+    check('masque le long d\'un axe sans épaisseur : émet partout, et le dit', flat === 1 && /z\+/.test((await notice(page))?.text ?? ''), `${flat}, ${(await notice(page))?.text}`);
+    await page.evaluate(async () => { const s = window.__studio; s.state.scene = 'ledge'; await s.rebuildScene(); s.setMaskFraction(1); });
+
+    await page.evaluate(() => window.__studio.startBake());
+    await send('casse.dsweat', Buffer.from('illisible'));
+    const during = await status(), end = await baked();
+    check('boucle illisible pendant un bake : le calcul continue', during === 'en cours' && end === 'prêt', `${during}, ${end}`);
+
+    // givre posé d'un coup, simulation en pause : pris dès l'image suivante, dans le fichier et dans A
+    await send('ledge-storm.dsweat', loop);
+    const frozen = await page.evaluate(async () => {
+      const s = window.__studio, frame = () => new Promise(requestAnimationFrame);
+      window.__live.step(300);
+      s.keepAsReference(); s.state.playing = false;
+      for (let i = 0; i < 5; i++) await frame();
+      const before = s.getFrozen();
+      s.state.frost = 1; await frame();
+      const after = s.getFrozen();
+      s.state.frost = 0; s.state.playing = true;
+      return [before, after];
+    });
+    check('givre pris à l\'image même, dans le fichier et dans A', frozen[0].every((n) => n === 0) && frozen[1].every((n) => n > 0), frozen.map((v) => v.join(' et ')).join(' → '));
+
+    const choice = row('affichage'), seen = [await choice.isVisible()];
+    await choice.locator('select').selectOption({ label: 'simulation' });
+    await page.evaluate(() => window.__studio.rebuildSim());
+    seen.push(await choice.isVisible());
+    check('fichier ouvert, simulation affichée : on peut revenir au fichier', seen.every(Boolean), seen.join(', '));
+    await page.evaluate(async (b) => { const s = window.__studio; await s.openFile('ledge-storm.dsweat', __bin(b)); s.state.showBaked = true; s.state.scene = 'can'; await s.rebuildScene(); }, b64(loop));
+    const next = await page.evaluate(() => { const { source, showBaked, bake } = window.__studio.state; return { source, showBaked, bake }; });
+    check('autre support : le panneau ne parle plus de l\'ancien fichier', next.source === 'live' && !next.showBaked && next.bake === 'aucun bake' && !await choice.isVisible(), JSON.stringify(next));
+
+    // même nom, autre contenu : Ctrl+S doit demander un nouveau fichier de projet
+    const asked = await page.evaluate(async ([a, b]) => {
+      const s = window.__studio, h = await (await navigator.storage.getDirectory()).getFileHandle('homonyme.dsproj.json', { create: true });
+      let n = 0;
+      window.showSaveFilePicker = async () => { n++; return h; };
+      const save = async () => {
+        document.getElementById('notice').textContent = '';
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, cancelable: true, bubbles: true }));
+        for (let i = 0; i < 250 && !/nregistré/.test(document.getElementById('notice').textContent); i++) await new Promise((r) => setTimeout(r, 20));
+        return n;
+      };
+      const out = [];
+      for (const model of [a, a, b]) { await s.openFile('homonyme.glb', __bin(model)); out.push(await save()); }
+      return out;
+    }, [b64(ledge), b64(rotatedGlb(ledge))]);
+    check('modèle de même nom, autre contenu : le projet du premier n\'est pas réécrit', asked.join() === '1,1,2', `fenêtre ouverte ${asked.join(', puis ')} fois`);
+
+    // export pendant l'animation : la pose de repos, la même à chaque fois
+    await send('texture.glb', texturedGlb(character));
+    const nodes = await page.evaluate(async () => {
+      const out = new Set(), s = window.__studio;
+      for (let i = 0; i < 4; i++) {
+        const b = new Uint8Array(await window.__exportGlb()), v = new DataView(b.buffer);
+        out.add(JSON.stringify(JSON.parse(new TextDecoder().decode(b.subarray(20, 20 + v.getUint32(12, true)))).nodes));
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await Promise.all([s.exportedAttributes(), s.exportedAttributes()]);
+      return [...out];
+    });
+    const rest = nodes.length === 1 && JSON.parse(nodes[0]).every((n) => !n.rotation || n.rotation[3] > 0.999999);
+    check('export pendant l\'animation : pose de repos, toujours la même', rest, `${nodes.length} pose(s) ${rest ? '' : nodes[0]}`);
+    const own = await page.evaluate(() => window.__studio.getDisplayed());
+    check('deux exports lancés ensemble : le support garde son matériau et ses gouttes', own, String(own));
+
+    // squelette rangé dans une texture : rendue avec le modèle
+    const many = manyBonesGlb(character), textures = [];
+    for (let i = 0; i < 4; i++) {
+      await send(`os${i}.glb`, many);
+      await drawn(page);
+      textures.push(await page.evaluate(() => window.__studio.getSupport().textures));
+    }
+    check('modèle à 1100 os chargé quatre fois : textures stables', Math.max(...textures.slice(2)) <= Math.max(...textures.slice(0, 2)), textures.join(' → '));
+
+    // erreur hors du calcul : le fil du bake ne reste pas en vie
+    await page.route(/bakeWorker\.ts/, (r) => r.fulfill({ contentType: 'text/javascript', body: 'setTimeout(() => { throw new Error("essai"); }, 50);' }));
+    await page.evaluate(() => window.__studio.startBake());
+    const failed = await baked();
+    await page.waitForTimeout(300);
+    check('erreur du fil de calcul : bake en échec, fil arrêté', failed === 'échec' && page.workers().length === 0, `${failed}, ${page.workers().length} fil(s)`);
+    const other = errors.filter((e) => e !== 'essai');
+    check('fichiers et reprises : aucune autre erreur de page', other.length === 0, other[0]);
+    await page.close();
+  };
+
+  if (process.argv.includes('--reprises')) await reprises();
+  else {
   await Promise.all([
     (async () => {
       const { page, errors, ready } = await open('?scene=glb&glb=/absent.glb');
@@ -61,7 +179,7 @@ try {
     })(),
     (async () => {
       const { page, errors } = await open('?scene=ledge&preset=storm');
-      const send = (name, bytes) => page.evaluate(([n, b]) => window.__studio.openFile(n, b), [name, Array.from(bytes)]);
+      const send = (name, bytes) => page.evaluate(([n, b]) => window.__studio.openFile(n, __bin(b)), [name, b64(bytes)]);
       const support = () => page.evaluate(() => window.__studio.getSupport());
 
       await send('photo.png', Buffer.from('x'));
@@ -85,20 +203,19 @@ try {
       // deux chargements lancés ensemble, puis une scène de test pendant un chargement : la dernière demande gagne
       const race = await page.evaluate(async ([c, l]) => {
         const s = window.__studio;
-        await Promise.all([s.openFile('character.glb', c), s.openFile('ledge.glb', l)]);
+        await Promise.all([s.openFile('character.glb', __bin(c)), s.openFile('ledge.glb', __bin(l))]);
         const first = s.getSupport();
-        const pending = s.openFile('character.glb', c);
+        const pending = s.openFile('character.glb', __bin(c));
         s.state.scene = 'sphere';
         await Promise.all([pending, s.rebuildScene()]);
         return { first, second: s.getSupport() };
-      }, [Array.from(character), Array.from(ledge)]);
+      }, [b64(character), b64(ledge)]);
       check('chargements concurrents : la dernière demande gagne', race.first.file === 'ledge.glb' && race.second.scene === 'sphere' && race.second.file === null, JSON.stringify(race));
 
       // nœud tourné : lumière dans le repère du support
       await send('tourne.glb', rotatedGlb(ledge));
-      await page.waitForTimeout(200);
-      const dir = await page.evaluate(() => [window.__studio.getLightDir(), window.__studio.getExpectedLightDir()]);
-      const gap = Math.max(...dir[0].map((v, k) => Math.abs(v - dir[1][k])));
+      await drawn(page);
+      const gap = await page.evaluate(() => { const s = window.__studio, a = s.getLightDir(), b = s.getExpectedLightDir(); return Math.max(...a.map((v, k) => Math.abs(v - b[k]))); });
       check('nœud tourné : lumière des gouttes dans le repère du support', gap < 1e-5, `écart ${gap.toExponential(1)}`);
       const attrs = await page.evaluate(() => window.__studio.exportedAttributes());
       check('export glb : aucun attribut propre au Studio', attrs && !attrs.some((n) => /ds(Mask|Frost)/i.test(n)), attrs?.join(', '));
@@ -202,14 +319,14 @@ try {
       const P = encodeURIComponent('{"loopDuration":3,"maxDrops":400}');
       let { page, errors } = await open(`?preset=storm&p=${P}`);
       const act = {
-        send: (name, bytes) => page.evaluate(([n, b]) => window.__studio.openFile(n, b), [name, Array.from(bytes)]),
+        send: (name, bytes) => page.evaluate(([n, b]) => window.__studio.openFile(n, __bin(b)), [name, b64(bytes)]),
         bake: async () => {
           await page.evaluate(() => window.__studio.startBake());
           await page.waitForFunction(() => window.__studio.getBakeStatus() !== 'en cours', null, { timeout: 60000 });
           return page.evaluate(() => window.__bakeDigest());
         },
         // tout ce qui se voit ou se bake, sans l'heure
-        look: () => page.evaluate(() => { const s = window.__studio; return JSON.stringify({ fp: s.getCurrentFingerprint(), aspect: s.aspect, uniforms: s.getMaterialUniforms(), cover: window.__mask.coverage(), seed: s.state.seed, support: s.state.support, frost: s.state.frost, file: s.getSupport().file, light: s.getLightDir() }); }),
+        look: () => drawn(page).then(() => page.evaluate(() => { const s = window.__studio; return JSON.stringify({ fp: s.getCurrentFingerprint(), aspect: s.aspect, uniforms: s.getMaterialUniforms(), cover: window.__mask.coverage(), seed: s.state.seed, support: s.state.support, frost: s.state.frost, file: s.getSupport().file, light: s.getLightDir() }); })),
         cam: () => page.evaluate(() => window.__studio.getCamera()),
       };
       await act.send('corniche.glb', ledge);
@@ -264,13 +381,13 @@ try {
       // déposés ensemble, modèle en tête : le projet déjà servi par le modèle affiché ne doit pas être remplacé par lui
       const both = await page.evaluate(async ([t, b]) => {
         const s = window.__studio, d = new DataTransfer();
-        d.items.add(new File([new Uint8Array(b)], 'corniche.glb')); d.items.add(new File([t], 'corniche.dsproj (1).json'));
+        d.items.add(new File([__bin(b)], 'corniche.glb')); d.items.add(new File([t], 'corniche.dsproj (1).json'));
         s.state.scene = 'sphere';
         await s.rebuildScene();
         window.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }));
         await new Promise((r) => setTimeout(r, 2500));
         return s.getCurrentFingerprint();
-      }, [text, Array.from(ledge)]);
+      }, [text, b64(ledge)]);
       check('projet et modèle déposés ensemble : projet affiché', both === JSON.parse(text).bake.fingerprint, both);
       check('scène de test : projet enregistré et rouvert sans modèle', await page.evaluate(async () => {
         const s = window.__studio;
@@ -311,6 +428,7 @@ try {
       check('clavier du projet : aucune erreur de page', errors.length === 0, errors[0]);
       await page.close();
     })(),
+    reprises(),
   ]);
 
   // après les autres : beaucoup de gestes chronométrés, des bakes, des images comparées
@@ -418,16 +536,16 @@ try {
       for (let k = 0; k < 4; k++) { memory.push(await page.evaluate(async () => { window.__studio.keepAsReference(); for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame); return window.__studio.getSupport().textures; })); }
       check('comparer : textures stables quand A est remplacée', memory[1] === memory[3], memory.join(' '));
       const before = await page.evaluate(() => window.__studio.getCompare().name);
-      await page.evaluate((bytes) => window.__studio.openReference('perso.dsweat', bytes), [...loop.subarray(0, 200)]);
+      await page.evaluate((bytes) => window.__studio.openReference('perso.dsweat', __bin(bytes)), b64(loop.subarray(0, 200)));
       const kept = await page.evaluate(() => window.__studio.getCompare()?.name);
       await page.evaluate(async () => { window.__studio.state.scene = 'sphere'; await window.__studio.rebuildScene(); });
       const gone = await page.evaluate(() => window.__studio.getCompare() === null);
-      await page.evaluate((bytes) => window.__studio.openReference('corniche.dsweat', bytes), [...loop]);
+      await page.evaluate((bytes) => window.__studio.openReference('corniche.dsweat', __bin(bytes)), b64(loop));
       const other = await page.evaluate(() => window.__studio.getCompare() === null), said = await notice(page);
       check('A illisible : l\'ancienne reste ; autre support : A retirée, et refusée si elle vient d\'un autre maillage', kept === before && gone && other && said?.kind === 'error', said?.text);
     } else {
       // export pendant une comparaison : même image ensuite (les attributs du Studio sont retirés un instant)
-      await page.evaluate(async (bytes) => { await window.__studio.loadGlbBytes('perso.glb', bytes); }, [...character]);
+      await page.evaluate(async (bytes) => { await window.__studio.loadGlbBytes('perso.glb', __bin(bytes)); }, b64(character));
       await page.evaluate(() => window.__studio.startBake());
       await page.waitForFunction(() => window.__studio.getBakeStatus() === 'prêt', null, { timeout: 60000 });
       await page.evaluate(() => window.__studio.keepAsReference());
@@ -440,6 +558,7 @@ try {
     await page.close();
   };
   await Promise.all([undoRedo(), compare(''), compare('&webgl=1')]);
+  }
 } finally {
   await browser?.close();
   if (srv.pid) { try { execSync(`taskkill /PID ${srv.pid} /T /F`, { stdio: 'ignore' }); } catch { srv.kill(); } }

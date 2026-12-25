@@ -66,8 +66,8 @@ export class Reference {
     const p = this.player;
     p.intensity = f.intensity;
     p.dryness = f.dryness;
+    p.frost = f.frost; // avant `syncTime`, qui fige les gouttes de cette image
     p.syncTime(f.time, f.dt, camera);
-    p.frost = f.frost;
     this.wet.uniforms.fogAge.value = f.fogAge;
     this.field.material.dropUniforms.lightDir.value.copy(f.lightDir);
   }
