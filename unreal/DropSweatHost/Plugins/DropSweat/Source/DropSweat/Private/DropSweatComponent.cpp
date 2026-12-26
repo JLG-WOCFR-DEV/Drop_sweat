@@ -10,6 +10,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/MeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SkinnedMeshComponent.h"
@@ -518,6 +519,31 @@ void UDropSweatComponent::FadeBySize(FDropSweatFrame& F, double PxPerCm, double 
 	F.Num = Out;
 }
 
+namespace
+{
+	// Distance (cm) entre un point monde et la boîte englobante du support : boîte locale orientée pour un maillage
+	// statique (évite le gonflement en rotation et le blocage dans la sphère des supports plats ou longs), boîte
+	// monde sinon (maillage squelettique animé).
+	double DistanceToHostBox(const UMeshComponent* Mesh, const FBoxSphereBounds& WorldBounds, const FVector& Point)
+	{
+		if (const UStaticMeshComponent* SM = Cast<UStaticMeshComponent>(Mesh))
+		{
+			if (const UStaticMesh* StaticMesh = SM->GetStaticMesh())
+			{
+				const FBox LocalBox = StaticMesh->GetBoundingBox();
+				const FTransform& T = SM->GetComponentTransform();
+				if (LocalBox.IsValid && T.GetScale3D().GetAbsMin() > UE_SMALL_NUMBER)
+				{
+					const FVector LocalPt = T.InverseTransformPosition(Point);
+					const FVector Closest = T.TransformPosition(LocalBox.GetClosestPointTo(LocalPt));
+					return FVector::Dist(Point, Closest);
+				}
+			}
+		}
+		return FMath::Sqrt(FMath::Max(0.0, WorldBounds.ComputeSquaredDistanceFromBoxToPoint(Point)));
+	}
+}
+
 bool UDropSweatComponent::GetViewScale(double& OutPxPerMm, double& OutDistance) const
 {
 	const UWorld* World = GetWorld();
@@ -525,20 +551,20 @@ bool UDropSweatComponent::GetViewScale(double& OutPxPerMm, double& OutDistance) 
 	const UMeshComponent* Mesh = GetTargetMeshComponent();
 	const FBoxSphereBounds B = Mesh ? Mesh->Bounds : Bounds;
 	// vue : caméra du premier joueur (jeu), sinon la vue dessinée la plus proche (éditeur), champ supposé de 90°
-	FVector View;
+	double Dist = 0.0;
 	double Fov = 90.0;
 	const APlayerController* PC = World->GetFirstPlayerController();
 	if (PC && PC->PlayerCameraManager)
 	{
-		View = PC->PlayerCameraManager->GetCameraLocation();
+		Dist = DistanceToHostBox(Mesh, B, PC->PlayerCameraManager->GetCameraLocation());
 		Fov = PC->PlayerCameraManager->GetFOVAngle();
 	}
 	else if (World->ViewLocationsRenderedLastFrame.Num())
 	{
-		View = World->ViewLocationsRenderedLastFrame[0];
-		for (const FVector& V : World->ViewLocationsRenderedLastFrame)
+		Dist = DistanceToHostBox(Mesh, B, World->ViewLocationsRenderedLastFrame[0]);
+		for (int32 I = 1; I < World->ViewLocationsRenderedLastFrame.Num(); ++I)
 		{
-			if (FVector::DistSquared(V, B.Origin) < FVector::DistSquared(View, B.Origin)) View = V;
+			Dist = FMath::Min(Dist, DistanceToHostBox(Mesh, B, World->ViewLocationsRenderedLastFrame[I]));
 		}
 	}
 	else
@@ -548,8 +574,8 @@ bool UDropSweatComponent::GetViewScale(double& OutPxPerMm, double& OutDistance) 
 	FVector2D Size(1920.0, 1080.0);
 	if (UGameViewportClient* Viewport = World->GetGameViewport()) Viewport->GetViewportSize(Size);
 	if (Size.X <= 0) Size.X = 1920.0;
-	// champ horizontal d'Unreal : pixels par cm = largeur / (2 d tan(champ / 2)), d jusqu'à la sphère englobante
-	OutDistance = FMath::Max(0.1, FVector::Dist(View, B.Origin) - B.SphereRadius);
+	// champ horizontal d'Unreal : pixels par cm = largeur / (2 d tan(champ / 2)), d jusqu'à la boîte englobante
+	OutDistance = FMath::Max(0.1, Dist);
 	const double Tan = FMath::Tan(FMath::DegreesToRadians(FMath::Clamp(Fov, 1.0, 170.0)) * 0.5);
 	OutPxPerMm = Size.X / (2.0 * OutDistance * Tan) * 0.1;
 	return true;

@@ -4390,3 +4390,23 @@ Constaté :
 | `pnpm verify` | réussi | `typecheck`, `lint`, tests Rust et 196/196 tests TypeScript |
 
 Reste ouvert : les paquets autonomes Unreal `Development` et `Shipping` ainsi que la copie Raider n'ont pas encore été recuits avec le nouveau `MF_DropSweat_Wetness`. Lot suivant : **7.2d** (distance à la boîte englobante dans les deux moteurs).
+
+## 2026-12-26 | Lot 7.2d. Distance à la boîte englobante (Three.js et Unreal)
+
+Fait : remplacement de la distance à la sphère englobante par la distance à la boîte englobante dans les deux moteurs (`hostPxPerMm` dans `packages/three/src/DropSweatPlayer.ts`, `DistanceToHostBox` et `GetViewScale` dans `unreal/DropSweatHost/Plugins/DropSweat/Source/DropSweat/Private/DropSweatComponent.cpp`). Pour les maillages statiques, la distance est calculée dans le repère local (boîte locale orientée, exacte avec translation, rotation et échelle non uniforme ou négative comme la vitre retournée de Raider), avec repli sur la boîte monde si la transformation est singulière ou pour un maillage squelettique animé (`WorldBounds.ComputeSquaredDistanceFromBoxToPoint` en Unreal, `SkinnedMesh.boundingBox` si présent ou géométrie sinon en Three.js). Ajout d'un test dédié dans chaque moteur (`player.test.ts` et `DropSweat.LodBoxDistance`).
+
+Constaté :
+- Tests écrits avant la correction : sur un appui de fenêtre mince (1,77 × 0,09 × 0,20 m, caméra à 0,60 m devant la face), la sphère englobante donnait `1 268,6 px/mm` en Three.js (attendu `2,114`) et `8,39` à `12,59 px/mm` en Unreal (attendu `1,600`), bloquant le niveau 0. Après correction, aligné, tourné de 45° et retourné (échelle négative) donnent la valeur exacte et le niveau 1.
+- Visite Web (`node tools/dist-check/run-web.mjs`, WebGPU et WebGL 2, 0 erreur) : sur `04_close_ledge`, le personnage voisin n'est plus forcé à tort au niveau 0 (`{ plant: 1, ledge: 0, character: 1 }` contre `{ plant: 1, ledge: 0, character: 0 }` avant). Sur `05_close_character` (0,475 m réel de la boîte en 800p, soit 2,67 px/mm < 4), le personnage passe logiquement au niveau 1.
+- Séquence `distance-normal` (rebord, 1280 × 800) : les quatre transitions de niveau concordent au millième entre WebGPU, WebGL 2 et Unreal (`0->1` à `3,861`, `1->2` à `0,500`, `2->1` à `0,579`, `1->0` à `4,953 px/mm`), avec le décalage connu de 2 images dans Unreal. `visite-normal` donne les mêmes passages `2->1->0->1->2` en WebGPU et WebGL 2 (`i = 41, 148, 228, 299`).
+- Copie de Raider recompilée avec le plugin à jour (`7.2a` + `7.2d`), essai `captures` sous orage en 2560 × 1440 : `vitre-0.6m` passe de `1 397 px/mm` (niveau 0, 5 300 à 5 500 gouttes) à `2,328 px/mm` (niveau 1, 958 gouttes, conforme au calcul `2,3` de 6.3c) ; `appui-0.6m` passe de `1 397 px/mm` (niveau 0, 5 300 à 6 000 gouttes) à `2,669 px/mm` (niveau 1, 3 592 gouttes) ; `perso-1.1m` reste au niveau 1 (`1,848 px/mm`, 2 216 gouttes) et `perso-3.5m` au niveau 2 (`0,432 px/mm`, 0 goutte). Captures `orage-vitre-0.6m-avec`, `orage-appui-0.6m-avec` et `04_close_ledge` vérifiées à l'œil.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `unreal/build.ps1 -Build -Test` | réussi | 44/44 tests (y compris `DropSweat.Lod`, `DropSweat.LodBoxDistance` et `DropSweat.Robust.HostScale`) |
+| `node tools/dist-check/run-web.mjs` | réussi | WebGPU et WebGL 2 : 0 erreur ; `04_close_ledge` `character` au niveau 1 |
+| `distance-normal` et `visite-normal` (WebGPU, WebGL 2, Unreal éditeur) | réussi | 4 transitions `distance` identiques au millième (`3,861 / 0,500 / 0,579 / 4,953 px/mm`) |
+| Raider (`captures`, orage, 2560 × 1440) | réussi | `vitre` `2,328` (LOD 1, 958), `appui` `2,669` (LOD 1, 3 592), `visage` 1,1 m `1,848` (LOD 1), 3,5 m `0,432` (LOD 2) |
+| `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle`, tests Rust et 197/197 tests TypeScript |
+
+Reste ouvert : les paquets autonomes Unreal `Development` et `Shipping` restent ceux de la recette 6.7f jusqu'au prochain empaquetage groupé ; le vrai projet Raider n'est pas touché. Lot suivant : **7.2b** (tolérance d'envoi des instances selon la distance).

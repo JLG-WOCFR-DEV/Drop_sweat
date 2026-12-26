@@ -223,8 +223,8 @@ export interface DropSweatPlayerOptions {
   pauseOffscreen?: boolean;
 }
 
-const _v2 = new Vector2(), _c = new Vector3(), _q = new Quaternion(), _s = new Sphere();
-const _frustum = new Frustum(), _pv = new Matrix4(), _box = new Box3(), _part = new Box3();
+const _v2 = new Vector2(), _c = new Vector3(), _local = new Vector3(), _q = new Quaternion();
+const _frustum = new Frustum(), _pv = new Matrix4(), _inv = new Matrix4(), _box = new Box3(), _part = new Box3();
 
 /**
  * Bornes des gouttes pendant toute la boucle (repère de l'hôte), agrandies de la plus grosse goutte étirée. Avec `rest`
@@ -271,13 +271,30 @@ function boxInFrustum(frustum: Frustum, box: Box3, matrix: Matrix4): boolean {
   return false;
 }
 
-/** Pixels d'écran par millimètre au point de l'hôte le plus proche de la caméra (sphère englobante). */
+/** Pixels d'écran par millimètre au point de l'hôte le plus proche de la caméra (boîte englobante). */
 export function hostPxPerMm(host: Mesh, camera: Camera, renderer?: DropSweatPlayerOptions['renderer']): number {
-  const g = host.geometry;
-  if (!g.boundingSphere) g.computeBoundingSphere();
-  _s.copy(g.boundingSphere!).applyMatrix4(host.matrixWorld);
+  const sk = (host as SkinnedMesh).isSkinnedMesh ? (host as SkinnedMesh) : null;
+  let localBox = sk?.boundingBox ?? null;
+  if (!localBox) {
+    const g = host.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    localBox = g.boundingBox!;
+  }
   camera.getWorldPosition(_c);
-  const dist = Math.max(1e-3, _c.distanceTo(_s.center) - _s.radius);
+  let dist: number;
+  if (localBox.isEmpty()) {
+    dist = _c.distanceTo(_local.setFromMatrixPosition(host.matrixWorld));
+  } else if (Math.abs(host.matrixWorld.determinant()) > 1e-12) {
+    _inv.copy(host.matrixWorld).invert();
+    _local.copy(_c).applyMatrix4(_inv);
+    localBox.clampPoint(_local, _local);
+    _local.applyMatrix4(host.matrixWorld);
+    dist = _c.distanceTo(_local);
+  } else {
+    _box.copy(localBox).applyMatrix4(host.matrixWorld);
+    dist = _box.distanceToPoint(_c);
+  }
+  dist = Math.max(1e-3, dist);
   const h = renderer ? renderer.getDrawingBufferSize(_v2).y : 1080;
   const cam = camera as Camera & { isPerspectiveCamera?: boolean; fov?: number; zoom?: number; top?: number; bottom?: number };
   let pxPerM: number;

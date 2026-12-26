@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
-  BufferGeometry, BufferAttribute, Mesh, MeshStandardMaterial, SkinnedMesh, Skeleton, Bone, PerspectiveCamera,
+  BufferGeometry, BufferAttribute, BoxGeometry, Mesh, MeshStandardMaterial, SkinnedMesh, Skeleton, Bone, PerspectiveCamera,
   Vector3, Matrix4, Quaternion,
 } from 'three/webgpu';
 import { TRACK_CUT, TRACK_FADE_IN, ARC_LANDED } from '@drop-sweat/format';
-import { DropSweatPlayer, parseDropSweat } from '../src/index.ts';
+import { DropSweatPlayer, hostPxPerMm, nextLod, lodDefaults, parseDropSweat } from '../src/index.ts';
 
 // Fichier de référence (tools/golden) : sphère au-dessus d'un sol, sueur, boucle approchée de 5 s.
 const bytes = new Uint8Array(readFileSync(new URL('../../../tools/golden/sphere-sweat.dsweat', import.meta.url)));
@@ -215,14 +215,14 @@ describe('DropSweatPlayer', () => {
     const p = new DropSweatPlayer(asset, host, { renderer: renderer as never });
     const cam = new PerspectiveCamera(35, 1.6, 0.01, 100);
     const at = (d: number) => { cam.position.set(0, 0, d); cam.updateMatrixWorld(); p.update(1 / 60, cam); return p.stats.lod; };
-    // 800 px / (2·d·tan 17,5°) : 4 px/mm vers 0,63 m de la surface, 0,5 px/mm vers 2,5 m (rayon englobant ~0,3 m)
+    // 800 px / (2·d·tan 17,5°) : 4 px/mm vers 0,32 m de la boîte, 4,6 px/mm vers 0,28 m, 0,5 px/mm vers 2,54 m (face z = 0,22 m)
     expect(at(0.5)).toBe(0);
     expect(p.wet!.uniforms.microMask.value).toBe(1);
     expect(at(1.2)).toBe(1);
     expect(p.wet!.uniforms.microMask.value).toBe(0);
     const n1 = p.stats.instances;
-    expect(at(0.9)).toBe(1); // hystérésis : il faut repasser 15 % au-dessus du seuil
-    expect(at(0.5)).toBe(0);
+    expect(at(0.5)).toBe(1); // hystérésis : 4,53 px/mm, il faut repasser 15 % au-dessus du seuil (4,60)
+    expect(at(0.45)).toBe(0);
     expect(at(8)).toBe(2);
     expect(p.stats.instances).toBe(0);
     expect(p.wet!.uniforms.wetOverride.value).toBe(asset.meta.wetMean);
@@ -231,13 +231,13 @@ describe('DropSweatPlayer', () => {
     expect(n1).toBeGreaterThan(0);
     // niveau imposé (banc de charge, lot 6.3d) : prime sur la caméra, puis rend la main
     p.forceLod = 2;
-    expect(at(0.5)).toBe(2);
+    expect(at(0.45)).toBe(2);
     expect(p.stats.instances).toBe(0);
     expect(p.wet!.uniforms.wetOverride.value).toBe(asset.meta.wetMean);
     // champ vide masqué : sinon la copie de l'image pour la réfraction des gouttes se paie quand même (lot 6.3e)
     expect(p.field.visible).toBe(false);
     p.forceLod = undefined;
-    expect(at(0.5)).toBe(0);
+    expect(at(0.45)).toBe(0);
     expect(p.stats.instances).toBeGreaterThan(0);
     expect(p.field.visible).toBe(true);
     // lot 6.4b : carte gardée de loin, sans aucune goutte évaluée ; réglable en cours de lecture
@@ -285,5 +285,50 @@ describe('DropSweatPlayer', () => {
     p.directLight = 5;
     expect(p.directLight).toBe(1);
     p.dispose();
+  });
+
+  it('distance à la boîte englobante (lot 7.2d) : support plat, tourné ou retourné, sans blocage dans la sphère', () => {
+    // appui de fenêtre de Raider (1,77 × 0,09 × 0,20 m) : rayon de sphère ≈ 0,89 m ; caméra à 0,60 m devant la face
+    const renderer = { getDrawingBufferSize: (v: { set(x: number, y: number): unknown }) => { v.set(1280, 800); return v; } } as never;
+    const cam = new PerspectiveCamera(35, 1.6, 0.01, 100);
+    const expected = (800 / (2 * 0.6 * Math.tan((35 * Math.PI) / 360))) * 1e-3;
+    const opts = lodDefaults();
+
+    const sill = new Mesh(new BoxGeometry(1.77, 0.09, 0.20), new MeshStandardMaterial());
+    sill.updateMatrixWorld();
+    cam.position.set(0, 0, 0.70); // 0,60 m devant z = +0,10, mais à 0,70 m < 0,89 m du centre (dans la sphère)
+    cam.updateMatrixWorld();
+    const pxAligned = hostPxPerMm(sill, cam, renderer);
+    expect(pxAligned).toBeCloseTo(expected, 3);
+    expect(nextLod(0, pxAligned, opts)).toBe(1);
+
+    // même appui tourné de 45° autour de Y : la boîte locale orientée reste juste, pas de gonflement AABB monde
+    sill.rotation.y = Math.PI / 4;
+    sill.updateMatrixWorld();
+    cam.position.set(0.70 * Math.SQRT1_2, 0, 0.70 * Math.SQRT1_2);
+    cam.updateMatrixWorld();
+    const pxRotated = hostPxPerMm(sill, cam, renderer);
+    expect(pxRotated).toBeCloseTo(expected, 3);
+    expect(nextLod(0, pxRotated, opts)).toBe(1);
+
+    // même appui retourné (échelle négative comme la vitre de Raider)
+    sill.rotation.y = 0;
+    sill.scale.set(1, 1, -1);
+    sill.updateMatrixWorld();
+    cam.position.set(0, 0, 0.70);
+    cam.updateMatrixWorld();
+    expect(hostPxPerMm(sill, cam, renderer)).toBeCloseTo(expected, 3);
+
+    // caméra dans la boîte : plancher 1 mm, valeur finie ; géométrie vide : finie aussi
+    cam.position.set(0, 0, 0);
+    cam.updateMatrixWorld();
+    const inside = hostPxPerMm(sill, cam, renderer);
+    expect(Number.isFinite(inside)).toBe(true);
+    expect(inside).toBeGreaterThan(1000);
+    const empty = new Mesh(new BufferGeometry(), new MeshStandardMaterial());
+    empty.updateMatrixWorld();
+    cam.position.set(0, 0, 1);
+    cam.updateMatrixWorld();
+    expect(Number.isFinite(hostPxPerMm(empty, cam, renderer))).toBe(true);
   });
 });

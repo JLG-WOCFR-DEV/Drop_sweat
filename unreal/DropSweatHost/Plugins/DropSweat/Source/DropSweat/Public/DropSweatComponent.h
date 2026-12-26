@@ -88,7 +88,7 @@ public:
 	float AbsorbMin = 0.f;
 
 	/**
-	 * distance de disparition des gouttes (cm, 0 = sans limite) : au-delà, entre la vue et la sphère englobante du
+	 * distance de disparition des gouttes (cm, 0 = sans limite) : au-delà, entre la vue et la boîte englobante du
 	 * support, le composant passe au niveau 2 (plus aucune évaluation)
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat")

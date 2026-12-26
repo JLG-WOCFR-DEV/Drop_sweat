@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -36,7 +36,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7`, `-DropSweatHaze=0.6` (brume plein écran, éditeur seulement), `-DropSweatDof=1.4,300` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -180,7 +180,8 @@ Cocher ici, détailler dans le journal.
 | 6.7e Charge | fait le 26 décembre : bancs Unreal (`load-ue-67e`), WebGPU, WebGL2 (3 paires × 2 000 images) et live animé à 30 et 60 Hz (`live-67e.json`) |
 | 6.7f Décision B | fait le 26 décembre (`2cedd38`) : paquets finaux vérifiés (Web, UE 5.9 Dev + Shipping, ISM + Niagara), verdicts et dossier dans [6.7-recette.md](6.7-recette.md#4-dossier-de-livraison-b-26-décembre-2026), README mis à jour |
 | 7.2a Shader Unreal et hachage UV négatives | fait le 26 décembre : `[branch]` uniformes dans `MF_DropSweat_Wetness` (`plant × 50` p2 humidité `+0,315` → `+0,196 ms`, moy. `-50 %`), `asuint(int(Seed))` HLSL et `.toInt()` TSL (`UV - 3` sans grille périodique) |
-| **7.2d à 7.6** | **lot suivant : 7.2d** (distance à la boîte englobante dans les deux moteurs), puis 7.2b, 7.2e, 7.2c selon les seuils. Voir [7-suite.md](7-suite.md) |
+| 7.2d Distance à la boîte englobante | fait le 26 décembre : boîte locale orientée pour les supports statiques (et boîte monde pour les squelettiques) en Three.js et Unreal ; visite Web, `distance-normal` (3 moteurs identiques au millième) et Raider (`vitre` `2,328`, `appui` `2,669 px/mm`, niveau 1) |
+| **7.2b à 7.6** | **lot suivant : 7.2b** (tolérance d'envoi des instances selon la distance), puis 7.2e, 7.2c selon les seuils. Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 
@@ -282,6 +283,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Chaque goutte dessinée a sa propre `Source` ; au dégel, aucune instance ne saute | `DropSweat.Robust.ThawSlots` |
 | Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |
+| Support plat, tourné ou retourné : la caméra dans la sphère englobante garde la vraie distance à la boîte | `player.test.ts`, `DropSweat.LodBoxDistance` |
 | Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |
 | Pause et pas à pas du givre, mêmes compteurs sur les deux moteurs Web, retour au rendu normal des deux côtés du rideau | `pnpm test:diagnostic`, `run-studio.mjs` |
 | Un fichier refusé n'arrête rien ; un autre support efface l'ancien fichier du panneau | `run-studio.mjs --reprises` |

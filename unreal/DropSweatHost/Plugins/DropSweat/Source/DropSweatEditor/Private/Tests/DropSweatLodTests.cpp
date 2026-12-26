@@ -1,6 +1,7 @@
 // Jalon 3.8 : niveaux de détail du composant (PLAN §5.5, mêmes règles que DropSweatPlayer côté Three.js).
 #include "DropSweatComponent.h"
 #include "DropSweatEvaluator.h"
+#include "DropSweatSceneUtil.h"
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -49,6 +50,49 @@ bool FDropSweatLodTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("fondu : 2,25 px → 0,5 (%.4f)"), F.Misc[0].X), FMath::Abs(F.Misc[0].X - 0.5f) < 1e-6f);
 		TestTrue(TEXT("fondu : 4 px (≥ 3) intact"), F.Misc[1].X == 1.f && F.Kind[1] == 1 && F.Time[1] == 2.0);
 		TestTrue(TEXT("fondu : fondu d'origine conservé au-delà de 2 min"), F.Misc[2].X == 0.5f && F.PosRadius[2].X == 3.f);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatLodBoxDistanceTest, "DropSweat.LodBoxDistance", TestFlags)
+bool FDropSweatLodBoxDistanceTest::RunTest(const FString& Parameters)
+{
+	// Lot 7.2d : support long et mince (appui de fenêtre / vitre) ; la caméra à 60 cm de la face entre dans la sphère
+	// englobante (~140 cm de rayon), mais reste à 60 cm de la boîte englobante, y compris après rotation et miroir.
+	DropSweatTest::FLedgeScene S;
+	if (!S.Init(*this)) return false;
+	UStaticMeshComponent* Mesh = S.Actor->GetStaticMeshComponent();
+	const UStaticMesh* SM = Mesh->GetStaticMesh();
+	const FBox LocalBox = SM->GetBoundingBox();
+	const FVector LocalCenter = LocalBox.GetCenter();
+	// 1920 px de large, champ horizontal 90° (défaut hors PlayerController), distance 60 cm → 1,60 px/mm (niveau 1)
+	const double ExpectedPxPerMm = 1920.0 / (2.0 * 60.0 * FMath::Tan(FMath::DegreesToRadians(45.0))) * 0.1;
+	S.Drops->ForcedLod = -1;
+	S.Drops->bAutoPlay = false;
+
+	struct FCase { const TCHAR* Name; FRotator Rot; FVector Scale; };
+	const FCase Cases[] = {
+		{ TEXT("aligné"), FRotator::ZeroRotator, FVector(0.5, 14.0, 0.5) },
+		{ TEXT("tourné 45°"), FRotator(0.0, 45.0, 0.0), FVector(0.5, 14.0, 0.5) },
+		{ TEXT("retourné (échelle Y -1)"), FRotator::ZeroRotator, FVector(0.5, -14.0, 0.5) },
+	};
+	for (const FCase& C : Cases)
+	{
+		S.Actor->SetActorLocationAndRotation(FVector::ZeroVector, C.Rot);
+		S.Actor->SetActorScale3D(C.Scale);
+		Mesh->UpdateBounds();
+		const FTransform T = Mesh->GetComponentTransform();
+		const FVector FacePt = T.TransformPosition(FVector(LocalBox.Max.X, LocalCenter.Y, LocalCenter.Z));
+		const FVector Normal = C.Rot.RotateVector(FVector(1.0, 0.0, 0.0));
+		const FVector View = FacePt + Normal * 60.0;
+		TestTrue(FString::Printf(TEXT("%s : caméra bien dans la sphère englobante"), C.Name),
+			FVector::Dist(View, Mesh->Bounds.Origin) < Mesh->Bounds.SphereRadius);
+		S.World->ViewLocationsRenderedLastFrame = { View };
+		S.Tick(1 / 60.f);
+		const double Px = S.Drops->GetStatPxPerMm();
+		TestTrue(FString::Printf(TEXT("%s : px/mm = %.3f (attendu %.3f)"), C.Name, Px, ExpectedPxPerMm),
+			FMath::Abs(Px - ExpectedPxPerMm) < 0.02);
+		TestEqual(FString::Printf(TEXT("%s : niveau 1 attendu"), C.Name), S.Drops->GetLod(), 1);
 	}
 	return true;
 }
