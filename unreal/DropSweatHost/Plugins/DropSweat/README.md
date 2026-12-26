@@ -402,6 +402,29 @@ ISM sauf mention, `-NoTrace`, 2 000 images par phase, second passage (le premier
   passage, perturbé, le personnage montait à 0,975 ms en moyenne : résultat non retenu.
 - Le GPU des gouttes reste sous 0,5 ms partout (0,16 à 0,24 ms).
 
+### Configurations vérifiées (livraison B, 26 décembre 2026)
+
+- **Moteur et cible :** Unreal Engine **5.9.0-61469031**, Windows Win64, DX12 SM6. Paquets autonomes `Development` et
+  `Shipping` vérifiés en modes ISM, Niagara gouttes (`NS_DropSweat_Drops`) et Niagara éclaboussures
+  (`NS_DropSweat_Splash`) : 43/43 tests d'automatisation, 40 cycles sans fuite (`-Cycles`), retard au squelette
+  `0,0000 cm` (`lagFrames` vide sur les 6 témoins), 0 écart Niagara. **Unreal 5.8 : non testé.**
+- **Charge mesurée en 2 560 × 1 440** (`unreal/build.ps1 -Load`, 3 paires × 2 000 images, 0/9 passage perturbé) :
+  - **Tenus dans les budgets §11 :** 1 personnage (`+0,595 ms` fil de jeu p95, composant `0,576 ms` < 0,8, GPU gouttes
+    `+0,174 ms` < 0,5) et 2 personnages (`+0,791 ms`, composant `0,727 ms`, GPU gouttes `+0,228 ms`).
+  - **GPU tenu, CPU à disperser ou hors budget au-delà :** 1 et 10 plantes (GPU `+0,139` et `+0,192 ms`, CPU
+    indéterminé autour de `+0,26` et `+0,74 ms`) ; 50 plantes (composant `0,701 ms`), 10 personnages (composant
+    `1,616 ms`, GPU `+0,600 ms`) et scène mixte à 3 supports (composant `1,969 ms`) dépassent les budgets CPU.
+  - **Humidité seule (GPU `nodrops - bare`) :** `+0,096` à `+0,304 ms` selon la scène.
+- **Limites connues :**
+  - Dans Unreal, la boucle `.dsweat` est rejouée : une accélération imprévue du personnage ne dévie pas les gouttes
+    (seul le mode live Web recalcule les trajectoires).
+  - Sur une boucle `.dsweat` avec buée dense balayée (`canette`), la quantification 8 bits de `lastPassageTime`
+    (pas de `loopDuration / 255`, soit 78,4 ms sur 20 s) fait apparaître par paliers la trace derrière une coulure
+    rapide (suivi en étape 7).
+  - Dans la copie de Raider (UE 5.9), l'appui/corniche (abri, météo, séchage) et le visage animé (course ZQSD, éclair
+    sans point noir) sont vérifiés ; les mains du personnage ne sont pas testées et le vitrage d'origine reste sombre
+    sous orage.
+
 ## Insérer `MF_DropSweat_Wetness` dans un matériau existant
 
 1. Ouvrir le matériau du support et poser un nœud *Material Function Call* sur `MF_DropSweat_Wetness`.

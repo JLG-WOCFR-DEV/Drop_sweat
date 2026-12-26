@@ -242,8 +242,21 @@ UV à un maillage qui n'en a pas.
 
 Paquet publié : `three@0.187.0` en dépendance pair. `@drop-sweat/format`, et pour le mode live `@drop-sweat/core` et
 `@drop-sweat/bake`, sont inclus dans le module (ils ne sont pas publiés). Les types utiles de format sont réexportés
-(`DsweatMeta`, `ImpactEvent`, …). Le module fait 244 Ko non minifié (76 Ko gzip). Grâce à `sideEffects: false`, une
+(`DsweatMeta`, `ImpactEvent`, …). Le module fait 251 Ko non minifié (78 Ko gzip). Grâce à `sideEffects: false`, une
 application qui n'importe que le lecteur n'embarque pas le solveur : 79 Ko minifiés, 26 Ko gzip.
+
+## Configurations vérifiées (livraison B, 26 décembre 2026)
+
+Dossier complet, empreintes SHA-256 et verdicts détaillés dans [docs/etape6/6.7-recette.md](docs/etape6/6.7-recette.md#4-dossier-de-livraison-b-26-décembre-2026).
+
+- **Environnement vérifié :** Windows 11, Node 22, pnpm 11, Chrome sans fenêtre (WebGPU et WebGL 2, RTX 4080), Three.js `0.187.0` (`@drop-sweat/three@0.1.0`), Unreal Engine **5.9.0-61469031** (DX12 SM6, `Development` et `Shipping`, ISM et Niagara). Unreal 5.8 : **non testé**.
+- **Contrôles distribués réussis :** paquet Web isolé (`run-web`, `run-material`, `run-cycles`), 7 diagnostics Studio (`pnpm test:diagnostic`), 41 contrôles physiques TS/WASM (`pnpm validate:physics`), contrats Rattle (`pnpm verify:rattle`), 196 tests unitaires (`pnpm verify`), 43 tests Unreal, 40 cycles Unreal (`-Cycles`) et 6 témoins autonomes Unreal (`maxSkeletonLagCm = 0`).
+- **Charge tenue en 2 560 × 1 440 (boucle rejouée) :**
+  - **WebGPU :** 1 plante (`+0,200 ms` CPU, `+0,083 ms` GPU) dans tous les budgets ; 10 plantes sous le seuil 1,0 ms (`+0,567 ms`). Au-delà (`plant 50`, `character 1/2/10`, `mixed 3`), le fil principal JS dépasse le budget CPU (renvoi étape 7.2).
+  - **WebGL 2 (CPU) :** 1 plante (`+0,100 ms`), 1 personnage (`+1,100 ms`) et scène mixte à 3 supports (`+1,300 ms`) dans les budgets ; 50 plantes et 2 à 10 personnages dépassent le budget CPU (mesures GPU ANGLE non retenues).
+  - **Unreal 5.9 :** 1 personnage (`+0,595 ms`, composant `0,576 ms`, GPU `+0,174 ms`) et 2 personnages (`+0,791 ms`, composant `0,727 ms`, GPU `+0,228 ms`) dans tous les budgets ; 50 plantes, 10 personnages et scène mixte à 3 supports dépassent le budget CPU (renvoi étape 7.2).
+- **Mode live animé (`DropSweatLive`, `maxStepMs = 4 ms`) :** sur un petit support rigide (`can.glb`, ~1 170 gouttes), le temps réel est tenu à 60 Hz (`0,996` WebGPU / `1,000 s/s` WebGL 2, p95 `4,2` / `3,6 ms`), mais ralentit à 30 Hz (`0,805` / `0,916 s/s`). Sur un personnage skinné complet (`character.glb`, ~8 250 gouttes), le solveur ne tient pas le temps réel (`0,277` à 30 Hz et `0,557 s/s` à 60 Hz en WebGPU ; `0,318` et `0,620 s/s` en WebGL 2, p95 `10,8` à `11,7 ms`, renvoi étape 7.2).
+- **Limites connues :** dans Unreal, la boucle `.dsweat` est rejouée (une accélération imprévue du personnage ne dévie pas les gouttes ; seul le mode live Web recalcule les trajectoires). Sur une boucle `.dsweat` avec buée dense balayée (`canette`), la quantification 8 bits de `lastPassageTime` (`loopDuration / 255`, soit 78,4 ms sur 20 s) crée des paliers derrière les coulures rapides (marqué « à corriger », renvoi étape 7.3).
 
 ## Organisation
 

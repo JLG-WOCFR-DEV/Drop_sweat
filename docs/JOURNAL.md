@@ -4346,3 +4346,28 @@ Constaté :
 | Reprise isolée des cas indéterminés | non mesuré | bloqué par `ssText3d.scr` (bureau sécurisé Windows, à relancer session active si besoin) |
 
 Reste ouvert : les facteurs limitants CPU de `plant 50`, `character 10` et du live animé relèvent du jalon 7.2 (et 6.7f pour le verdict de livraison B). Une reprise isolée de `ue plant 1/10`, `ue mixed` et des GPU WebGPU perturbés reste possible session active si nécessaire. Lot suivant : 6.7f (décision B et mise à jour des README).
+
+## 2026-12-26 | Jalon 6.7 (lot 6.7f). Décision de livraison B
+
+Fait : reprise des contrôles de distribution (étapes 2 et 3 de 6.7c) sur la version finale `2cedd38` après les lots 6.9f et 6.7d : paquets autonomes Unreal `Development` et `Shipping` (ISM, Niagara `drops` et `splash`), 40 cycles Unreal (`-Cycles`), paquet Web `@drop-sweat/three@0.1.0` installé hors espace de travail (`run-web`, `run-material`, `run-cycles`), diagnostic Studio (`test:diagnostic`), physique TS/WASM (`validate:physics`), contrats Rattle (`verify:rattle`) et `pnpm verify`. Rédaction du dossier de livraison B et des verdicts par usage dans `docs/etape6/6.7-recette.md`, mise à jour de `README.md`, `unreal/DropSweatHost/Plugins/DropSweat/README.md`, `PLAN.md` et `docs/etape6/GUIDE.md`.
+
+Constaté : tous les contrôles automatiques et distribués passent sur `2cedd38`. Les six témoins autonomes Unreal (`Development` et `Shipping`, ISM + Niagara) affichent tous `maxSkeletonLagCm = 0`, `lagFrames = []` et `0` écart Niagara (8 330 et 4 705 images `drops`, 7 860 et 8 266 images `splash`). Les fichiers `DropSweatHost-Windows.ucas` de `Development` et `Shipping` sont identiques à l'octet près (`c926cf1d…`).
+
+| Contrôle final (`2cedd38`) | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `unreal/build.ps1 -Cycles` | réussi | 40 cycles, 4/4 verdicts réussis, objets constants (`59 596`) |
+| Témoins `Development` (ISM, Niagara `drops`, `splash`) | réussi | `lagCm = 0`, `lagFrames = []`, `0` écart Niagara, `firstFrostMs` 0,65 à 1,00 ms |
+| `-Package -Witness -Config Shipping` + Niagara `drops`, `splash` | réussi | `lagCm = 0`, `lagFrames = []`, `0` écart Niagara, `firstFrostMs` 0,70 à 0,95 ms |
+| `run-web.mjs`, `run-material.mjs`, `run-cycles.mjs` | réussi | WebGPU et WebGL 2, 0 erreur |
+| `pnpm test:diagnostic`, `validate:physics`, `verify:rattle`, `verify` | réussi | 7 diagnostics × 2 moteurs, 41 contrôles physiques, contrats Rattle, 196/196 tests, 0 avertissement |
+
+Verdicts de la livraison B (détail et empreintes SHA-256 dans `docs/etape6/6.7-recette.md` §4) :
+- **Raider, décor (corniche, abri, météo, séchage, copie UE 5.9) :** validé sur cible (à reporter dans le vrai projet Raider).
+- **Raider, décor (vitre mouillée) :** validé sur démonstrateur (vitrage d'origine de Raider trop sombre sous orage).
+- **Raider, personnage (visage animé, copie UE 5.9) :** validé sur cible (course ZQSD, éclair sans point noir, retard au squelette nul).
+- **Raider, mains du personnage et Raider V15 (UE 5.8) :** non testé.
+- **Visite Web (WebGPU et WebGL 2) :** validé sur démonstrateur dans les effectifs tenus (1 à 10 supports statiques, 1 personnage en WebGL 2) ; renvoi au lot **7.2** au-delà et pour le mode live animé lourd.
+- **Macro (feuille et givre) :** validé sur démonstrateur (300 et 3 000 images sur 3 moteurs sans saut).
+- **Macro (canette, buée balayée sur boucle `.dsweat`) :** à corriger (palier 8 bits de `lastPassageTime`, 78,4 ms sur 20 s, renvoi **7.3** ; mode live 60 Hz validé sur démonstrateur).
+
+Reste ouvert : étape 7, dans l'ordre justifié par la décision B : **7.2** (charge CPU WebGPU, live animé skinné et gros effectifs Unreal), puis **7.3** (palier 8 bits de buée balayée et finitions macro), et le report du plugin et des raccords dans le vrai projet Raider.

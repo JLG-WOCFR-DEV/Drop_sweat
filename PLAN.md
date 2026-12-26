@@ -946,6 +946,8 @@ Cinq cibles visuelles servent de jugement : vitre mouillée, pierre, peau, feuil
 | 6.7e Charge | Mesurer les coûts sur les mêmes versions, hors diagnostic. Donner les écarts par paire, la dispersion et les passages perturbés. |
 | 6.7f Décision B | Un verdict par usage, avec les preuves, les manques et le premier lot de correction justifié. |
 
+**Décision B (26 décembre 2026).** Dossier complet, empreintes SHA-256 et verdicts dans [6.7-recette.md](docs/etape6/6.7-recette.md). Validé sur cible (copie Raider UE 5.9) pour corniche/abri/météo et visage animé ; validé sur démonstrateur pour vitre, visite Web (dans les effectifs tenus), feuille et givre ; mains de Raider et Raider V15 (UE 5.8) non testés ; canette (buée balayée en boucle `.dsweat`) à corriger (palier 8 bits de `lastPassageTime`, renvoi 7.3) ; charge WebGPU, live animé lourd et gros effectifs Unreal renvoyés à 7.2.
+
 Si les états divergent, vérifier d'abord le solveur puis le lecteur. Si les états concordent, isoler la carte du support et les gouttes avant de modifier le rendu. Un changement de trajectoire reste soumis à Q8. Un dépassement de budget à image correcte ouvre 7.2. Un défaut de forme ou de lumière à états égaux ouvre 7.3 ou le lot 6.4 concerné si la livraison en dépend.
 
 ### 14.10 Jalon 6.8 — Étalonner l'accrochage et le glissement (facultatif)
