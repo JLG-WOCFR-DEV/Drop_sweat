@@ -357,6 +357,7 @@ void UDropSweatComponent::KickAsync(float DeltaTime, bool bAfterPose)
 	AsyncJob.bInstances = PrepareRender();
 	AsyncJob.Contact = GetContactAngle();
 	AsyncJob.DrawnContact = GetDrawnCapContactAngle();
+	AsyncJob.UploadPxPerCm = GetUploadPxPerCm();
 	AsyncState = EAsyncState::Launched;
 	// la tâche n'écrit que la trame, l'évaluateur, le maintien du gel et les emplacements : aucun objet du moteur
 	AsyncTask = UE::Tasks::Launch(TEXT("DropSweat_Async"), [this]()
@@ -364,7 +365,7 @@ void UDropSweatComponent::KickAsync(float DeltaTime, bool bAfterPose)
 		TRACE_CPUPROFILER_EVENT_SCOPE(DropSweat_Async);
 		const double S = FPlatformTime::Seconds();
 		RunEvaluate(AsyncJob);
-		if (AsyncJob.bInstances) PrepareInstances(AsyncJob.Contact, AsyncJob.DrawnContact);
+		if (AsyncJob.bInstances) PrepareInstances(AsyncJob.Contact, AsyncJob.DrawnContact, AsyncJob.UploadPxPerCm);
 		AsyncJob.TaskMs = (FPlatformTime::Seconds() - S) * 1e3;
 	}, UE::Tasks::ETaskPriority::High);
 	AsyncKickMs = (FPlatformTime::Seconds() - T0) * 1e3;
@@ -1071,12 +1072,17 @@ void UDropSweatComponent::EndEvaluate(const FEvalJob& Job)
 	BroadcastFrame();
 }
 
-double UDropSweatComponent::GetFadePxPerCm() const
+double UDropSweatComponent::GetUploadPxPerCm() const
 {
-	if (Lod != 1 || !(StatPxPerMm > 0)) return 0.0;
-	// rayons de la trame dans le repère du support : son échelle les agrandit à l'écran
+	if (!(StatPxPerMm > 0)) return 0.0;
+	// rayons et positions de la trame dans le repère du support : son échelle les agrandit à l'écran
 	const USceneComponent* Target = GetTargetMeshComponent();
 	return StatPxPerMm * 10.0 * (Target ? Target : this)->GetComponentTransform().GetMaximumAxisScale();
+}
+
+double UDropSweatComponent::GetFadePxPerCm() const
+{
+	return Lod == 1 ? GetUploadPxPerCm() : 0.0;
 }
 
 const IDropSweatSurface& UDropSweatComponent::CurrentSurface()
@@ -1245,6 +1251,11 @@ void UDropSweatComponent::DestroyRenderComponents()
 static float GDropSweatUploadTolerance = 0.005f;
 static FAutoConsoleVariableRef CVarDropSweatUploadTolerance(TEXT("DropSweat.UploadTolerance"), GDropSweatUploadTolerance,
 	TEXT("Écart relatif au rayon sous lequel une goutte suivie n'est pas réécrite dans l'ISM (0 : toutes réécrites)."));
+// erreur maximale à l'écran (pixels) sous laquelle une goutte suivie n'est pas réécrite dans l'ISM (lot 7.2b) :
+// la tolérance en cm grandit avec la distance ; 0 : tolérance relative au rayon seul
+static float GDropSweatUploadPixels = 0.25f;
+static FAutoConsoleVariableRef CVarDropSweatUploadPixels(TEXT("DropSweat.UploadPixels"), GDropSweatUploadPixels,
+	TEXT("Erreur écran maximale (pixels) pour sauter la réécriture d'une goutte suivie (0 : tolérance relative seule)."));
 // plages réécrites : deux plages séparées d'au plus ce nombre d'emplacements propres sont fusionnées (un appel de
 // l'API ISM coûte plus que quelques instances)
 static int32 GDropSweatUploadGap = 8;
@@ -1272,7 +1283,7 @@ void UDropSweatComponent::UpdateInstances()
 	SCOPE_CYCLE_COUNTER(STAT_DropSweatInstances);
 	const double T0 = FPlatformTime::Seconds();
 	if (!PrepareRender()) return;
-	PrepareInstances(GetContactAngle(), GetDrawnCapContactAngle());
+	PrepareInstances(GetContactAngle(), GetDrawnCapContactAngle(), GetUploadPxPerCm());
 	FlushInstances();
 	StatUpdateMs = (FPlatformTime::Seconds() - T0) * 1e3;
 }
@@ -1306,7 +1317,7 @@ bool UDropSweatComponent::PrepareRender()
 	return CapInstances && SphereInstances;
 }
 
-void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
+void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact, double UploadPxPerCm)
 {
 	// trame vide déjà écrite (niveau 2, intensité nulle) : rien à réécrire
 	bFlushPending = !(Frame.Num == 0 && bInstancesEmpty);
@@ -1384,10 +1395,12 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 		}
 	};
 	// 3. emplacements. Current, Matrices, PrevMatrices et Custom sont ce que l'ISM a reçu. Une goutte suivie est réécrite si sa pose
-	// ou ses données ont bougé de plus de la tolérance, ou si sa dernière écriture la montrait en mouvement (la vitesse
-	// de rendu, Matrices − PrevMatrices, doit retomber à zéro) ; sa pose précédente est alors celle que l'ISM affiche. Une
-	// nouvelle goutte part immobile. Chaque goutte n'écrit que son emplacement : passe parallélisable.
+	// ou ses données ont bougé de plus de la tolérance (relative au rayon ou bornée par GDropSweatUploadPixels à l'écran),
+	// ou si sa dernière écriture la montrait en mouvement (la vitesse de rendu, Matrices − PrevMatrices, retombe exactement à
+	// zéro sur place) ; sa pose précédente est alors celle que l'ISM affiche. Une nouvelle goutte part immobile. Chaque goutte
+	// n'écrit que son emplacement : passe parallélisable.
 	const double Tol = FMath::Max(0.0, double(GDropSweatUploadTolerance));
+	const double PixelTolCm = (GDropSweatUploadPixels > 0.f && UploadPxPerCm > 0.0) ? double(GDropSweatUploadPixels) / UploadPxPerCm : 0.0;
 	auto PrepareSlots = [this]()
 	{
 		for (FSlots* S : { &CapSlots, &SphereSlots })
@@ -1415,23 +1428,58 @@ void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact)
 		const bool bWasHidden = S.Hidden[Slot] != 0;
 		const bool bReused = Reused[I] != 0;
 		S.Hidden[Slot] = 0;
-		if (Tol > 0 && bReused && S.Settled[Slot] && !bWasHidden)
+		const double A = FMath::Max(double(Frame.PosRadius[I].W) * M.X, 1e-7);
+		const double BaseTol = Tol * A;
+		if (Tol > 0 && bReused && !bWasHidden)
 		{
-			const double A = FMath::Max(double(Frame.PosRadius[I].W) * M.X, 1e-7);
-			bool bNear = NearPose(X, S.Current[Slot], Tol * A) && FMath::Abs(Up[5] - C[5]) <= Tol * A
-				&& 1.0 - FMath::Abs(X.GetRotation() | S.Current[Slot].GetRotation()) <= 0.5 * Tol * Tol; // angle ≤ 2 Tol
-			for (int32 K = 0; K < 8 && bNear; ++K) if (K != 5) bNear = FMath::Abs(Up[K] - C[K]) <= Tol;
-			if (bNear) return;
+			const double PoseTol = FMath::Max(BaseTol, PixelTolCm);
+			const FTransform& Cur = S.Current[Slot];
+			const double dT = FVector::Dist(X.GetTranslation(), Cur.GetTranslation());
+			const FVector dSv = (X.GetScale3D() - Cur.GetScale3D()).GetAbs();
+			const double dS = FMath::Max3(dSv.X, dSv.Y, dSv.Z);
+			bool bNear = (dT + dS) <= PoseTol && FMath::Abs(Up[5] - C[5]) <= PoseTol;
+			if (bNear)
+			{
+				const double CosHalf = FMath::Clamp(FMath::Abs(X.GetRotation() | Cur.GetRotation()), 0.0, 1.0);
+				const double dAngle = 2.0 * FMath::Acos(CosHalf);
+				const double Rmax = FMath::Max(X.GetScale3D().GetAbsMax(), Cur.GetScale3D().GetAbsMax());
+				// erreur combinée translation + échelle + rotation bornée par PoseTol (≤ 0,25 px) ; angle ≤ 0,15 rad pour les reflets
+				bNear = (dT + dS + Rmax * dAngle) <= PoseTol && dAngle <= FMath::Max(2.0 * Tol, 0.15);
+			}
+			if (bNear)
+			{
+				const double ShapeTol = FMath::Clamp(PixelTolCm / A, Tol, 0.05);
+				const double FrostTol = FMath::Min(0.02, ShapeTol);
+				bNear = ((Up[0] > 0.f) == (C[0] > 0.f))
+					&& FMath::Abs(Up[0] - C[0]) <= ShapeTol
+					&& FMath::Abs(Up[1] - C[1]) <= ShapeTol
+					&& FMath::Abs(Up[2] - C[2]) <= Tol
+					&& FMath::Abs(Up[3] - C[3]) <= Tol
+					&& FMath::Abs(Up[4] - C[4]) <= ShapeTol
+					&& FMath::Abs(Up[6] - C[6]) <= FrostTol
+					&& FMath::Abs(Up[7] - C[7]) <= Tol;
+			}
+			if (bNear)
+			{
+				if (S.Settled[Slot]) return;
+				// pose affichée inchangée, vitesse de rendu remise exactement à zéro
+				S.PrevMatrices[Slot] = S.Matrices[Slot].Transform;
+				S.Settled[Slot] = 1;
+				S.Dirty[Slot] = 1;
+				return;
+			}
 		}
-		const FTransform Prev = bReused && !bWasHidden ? S.Current[Slot] : X;
-		// matrices de l'ISM préparées ici, sur les fils de travail : le fil de jeu ne fait que les copier (Flush)
-		S.PrevMatrices[Slot] = Prev.ToMatrixWithScale();
-		S.Matrices[Slot].Transform = X.ToMatrixWithScale();
+		// mouvement réel par rapport à la dernière pose affichée ; sous le seuil relatif, vitesse nulle bit à bit
+		const FMatrix NewMat = X.ToMatrixWithScale();
+		const bool bMoved = bReused && !bWasHidden
+			&& (!NearPose(S.Current[Slot], X, BaseTol)
+				|| 1.0 - FMath::Abs(X.GetRotation() | S.Current[Slot].GetRotation()) > 0.5 * Tol * Tol);
+		S.PrevMatrices[Slot] = bMoved ? S.Matrices[Slot].Transform : NewMat;
+		S.Matrices[Slot].Transform = NewMat;
 		S.Current[Slot] = X;
 		FMemory::Memcpy(Up, C, sizeof(C));
-		// immobile à l'écriture : pose précédente égale (nouvelle goutte) ou à moins de la tolérance
-		S.Settled[Slot] = !bReused || bWasHidden || NearPose(Prev, X, Tol * FMath::Max(double(C[5]), 1e-7));
-		S.Dirty[Slot] = 1;
+		S.Settled[Slot] = !bMoved;
+		S.Dirty[Slot] = 2;
 	};
 	// 0 : un fil ; 1 : transformations en parallèle pendant l'attribution des emplacements, puis écriture sur un fil ;
 	// 2 : attribution, puis calcul et écriture en parallèle ; 3 (défaut) : comme 1, écriture en parallèle
@@ -1552,8 +1600,13 @@ void UDropSweatComponent::Flush(UInstancedStaticMeshComponent* Ism, FSlots& Slot
 			FMemory::Memcpy(&Ism->PerInstancePrevTransform[First], &Slots.PrevMatrices[First], Count * sizeof(FMatrix));
 		}
 		Ism->BatchUpdateInstancesData(First, Count, &Slots.Matrices[First], false, false);
-		Ism->SetCustomData(First, Last, MakeArrayView(&Slots.Custom[First * 8], Count * 8), false);
+		bool bCustomDirty = false;
+		for (int32 Q = First; Q <= Last; ++Q)
+		{
+			if (Slots.Dirty[Q]) ++StatWritten;
+			if (Slots.Dirty[Q] > 1) bCustomDirty = true;
+		}
+		if (bCustomDirty) Ism->SetCustomData(First, Last, MakeArrayView(&Slots.Custom[First * 8], Count * 8), false);
 		++StatRuns;
-		for (int32 Q = First; Q <= Last; ++Q) StatWritten += Slots.Dirty[Q];
 	}
 }

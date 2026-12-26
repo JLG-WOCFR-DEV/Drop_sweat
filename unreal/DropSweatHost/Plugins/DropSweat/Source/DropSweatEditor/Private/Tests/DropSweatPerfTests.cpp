@@ -7,10 +7,13 @@
 #include "DropSweatEvaluator.h"
 #include "DropSweatFile.h"
 #include "DropSweatLog.h"
+#include "DropSweatSceneUtil.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -154,6 +157,131 @@ bool FDropSweatPerfMaterialTimerTest::RunTest(const FString& Parameters)
 	Drops->DestroyComponent();
 	GEngine->DestroyWorldContext(World);
 	World->DestroyWorld(false);
+	return true;
+}
+
+// Lot 7.2b : la tolérance d'envoi grandit avec la distance (au plus 0,25 pixel d'erreur), avec des vecteurs de
+// mouvement (PerInstancePrevTransform) toujours exacts par rapport aux poses affichées.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatUploadPixelToleranceTest, "DropSweat.Upload.PixelTolerance", TestFlags)
+bool FDropSweatUploadPixelToleranceTest::RunTest(const FString& Parameters)
+{
+	IConsoleVariable* TolVar = IConsoleManager::Get().FindConsoleVariable(TEXT("DropSweat.UploadTolerance"));
+	IConsoleVariable* PxVar = IConsoleManager::Get().FindConsoleVariable(TEXT("DropSweat.UploadPixels"));
+	if (!TestNotNull(TEXT("CVar DropSweat.UploadTolerance présente"), TolVar)
+		|| !TestNotNull(TEXT("CVar DropSweat.UploadPixels présente"), PxVar)) return false;
+	const float SavedTol = TolVar->GetFloat();
+	const float SavedPx = PxVar->GetFloat();
+
+	auto MeasureAt = [&](double DistCm, float OverrideTol, float OverridePx, int64& OutWritten, int32& OutWrongMotion, int32& OutStaleVelocity, TArray<TArray<FTransform>>& OutPoses) -> bool
+	{
+		DropSweatTest::FLedgeScene S;
+		if (!S.Init(*this)) return false;
+		UStaticMeshComponent* Mesh = S.Actor->GetStaticMeshComponent();
+		const FBox Box = Mesh->GetStaticMesh()->GetBoundingBox();
+		const FVector Center = Box.GetCenter();
+		const FVector View = FVector(Box.Max.X + DistCm, Center.Y, Center.Z);
+		S.Drops->ForcedLod = 0;
+		S.Drops->Seek(3.0f);
+		S.World->ViewLocationsRenderedLastFrame = { View };
+		TolVar->Set(OverrideTol);
+		PxVar->Set(OverridePx);
+
+		OutWritten = 0;
+		OutWrongMotion = 0;
+		OutStaleVelocity = 0;
+		OutPoses.Reset();
+
+		auto FindCaps = [&]() -> UInstancedStaticMeshComponent*
+		{
+			TArray<UInstancedStaticMeshComponent*> Isms;
+			S.Actor->GetComponents(Isms);
+			UInstancedStaticMeshComponent* Best = nullptr;
+			for (UInstancedStaticMeshComponent* Ism : Isms)
+			{
+				if (!Best || Ism->GetInstanceCount() > Best->GetInstanceCount()) Best = Ism;
+			}
+			return Best;
+		};
+
+		constexpr int32 Frames = 60;
+		TArray<FInstancedStaticMeshInstanceData> Before;
+		for (int32 F = 0; F < Frames; ++F)
+		{
+			S.Tick(1 / 60.f);
+			UInstancedStaticMeshComponent* Caps = FindCaps();
+			if (!TestNotNull(TEXT("ISM calottes présent"), Caps)) return false;
+			if (F >= 1)
+			{
+				OutWritten += S.Drops->GetStatWritten();
+				const int32 N = FMath::Min(Before.Num(), Caps->PerInstanceSMData.Num());
+				for (int32 K = 0; K < N; ++K)
+				{
+					const FMatrix& Now = Caps->PerInstanceSMData[K].Transform;
+					const FMatrix& Prev = Caps->PerInstancePrevTransform[K];
+					if (Now.GetScaleVector().IsNearlyZero(1e-9)) continue;
+					if (Now == Before[K].Transform)
+					{
+						if (Prev != Now) ++OutStaleVelocity;
+					}
+					else
+					{
+						const bool bWasHidden = Before[K].Transform.GetScaleVector().IsNearlyZero(1e-9);
+						const bool bOk = bWasHidden ? (Prev == Now) : (Prev == Before[K].Transform || Prev == Now);
+						if (!bOk) ++OutWrongMotion;
+					}
+				}
+			}
+			Before = Caps->PerInstanceSMData;
+			TArray<FTransform>& Row = OutPoses.AddDefaulted_GetRef();
+			Row.SetNumUninitialized(Caps->GetInstanceCount());
+			for (int32 K = 0; K < Row.Num(); ++K) Caps->GetInstanceTransform(K, Row[K], false);
+		}
+		return true;
+	};
+
+	int64 WrittenRef = 0, WrittenNoPx = 0, WrittenClose = 0, WrittenFar = 0;
+	int32 WrongRef = 0, StaleRef = 0, WrongNoPx = 0, StaleNoPx = 0, WrongClose = 0, StaleClose = 0, WrongFar = 0, StaleFar = 0;
+	TArray<TArray<FTransform>> PosesRef, PosesNoPx, PosesClose, PosesFar;
+
+	const bool bOk = MeasureAt(100.0, 0.f, 0.f, WrittenRef, WrongRef, StaleRef, PosesRef)
+		&& MeasureAt(100.0, SavedTol, 0.f, WrittenNoPx, WrongNoPx, StaleNoPx, PosesNoPx)
+		&& MeasureAt(12.0, SavedTol, SavedPx, WrittenClose, WrongClose, StaleClose, PosesClose)
+		&& MeasureAt(100.0, SavedTol, SavedPx, WrittenFar, WrongFar, StaleFar, PosesFar);
+	TolVar->Set(SavedTol);
+	PxVar->Set(SavedPx);
+	if (!bOk) return false;
+
+	// à 100 cm, 1920 px / (2 × 100 × tan 45°) = 9,6 px/cm (0,96 px/mm)
+	const double PxPerCmFar = 1920.0 / (2.0 * 100.0 * FMath::Tan(FMath::DegreesToRadians(45.0)));
+	double MaxErrPx = 0.0;
+	for (int32 F = 0; F < FMath::Min(PosesRef.Num(), PosesFar.Num()); ++F)
+	{
+		const int32 N = FMath::Min(PosesRef[F].Num(), PosesFar[F].Num());
+		for (int32 K = 0; K < N; ++K)
+		{
+			const FTransform& A = PosesRef[F][K];
+			const FTransform& B = PosesFar[F][K];
+			if (A.GetScale3D().IsNearlyZero(1e-9) || B.GetScale3D().IsNearlyZero(1e-9)) continue;
+			const double dT = FVector::Dist(A.GetTranslation(), B.GetTranslation());
+			const FVector dSv = (A.GetScale3D() - B.GetScale3D()).GetAbs();
+			const double dS = FMath::Max3(dSv.X, dSv.Y, dSv.Z);
+			const double CosHalf = FMath::Clamp(FMath::Abs(A.GetRotation() | B.GetRotation()), 0.0, 1.0);
+			const double dR = A.GetScale3D().GetAbsMax() * (2.0 * FMath::Acos(CosHalf));
+			MaxErrPx = FMath::Max(MaxErrPx, (dT + dS + dR) * PxPerCmFar);
+		}
+	}
+
+	AddInfo(FString::Printf(TEXT("écritures (59 images) : ref %lld, sans px %lld, proche (12 cm) %lld, loin (100 cm) %lld ; erreur max %.3f px ; mvts faux %d/%d, vitesses figées %d/%d"),
+		WrittenRef, WrittenNoPx, WrittenClose, WrittenFar, MaxErrPx, WrongClose, WrongFar, StaleClose, StaleFar));
+	TestTrue(FString::Printf(TEXT("erreur écran ≤ 0,25 px (mesurée %.4f px)"), MaxErrPx), MaxErrPx <= 0.25 + 1e-3);
+	TestEqual(TEXT("aucun vecteur de mouvement faux (proche)"), WrongClose, 0);
+	TestEqual(TEXT("aucun vecteur de mouvement faux (loin)"), WrongFar, 0);
+	TestEqual(TEXT("aucune vitesse résiduelle sur instance immobile (proche)"), StaleClose, 0);
+	TestEqual(TEXT("aucune vitesse résiduelle sur instance immobile (loin)"), StaleFar, 0);
+	TestTrue(FString::Printf(TEXT("beaucoup moins d'écritures avec tolérance écran (%lld) que sans (%lld)"), WrittenFar, WrittenNoPx),
+		WrittenFar < WrittenNoPx / 2);
+	TestTrue(FString::Printf(TEXT("moins d'écritures à 100 cm (%lld) qu'à 12 cm (%lld)"), WrittenFar, WrittenClose),
+		WrittenFar < WrittenClose);
 	return true;
 }
 

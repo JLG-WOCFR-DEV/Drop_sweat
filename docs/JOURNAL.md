@@ -4410,3 +4410,21 @@ Constaté :
 | `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle`, tests Rust et 197/197 tests TypeScript |
 
 Reste ouvert : les paquets autonomes Unreal `Development` et `Shipping` restent ceux de la recette 6.7f jusqu'au prochain empaquetage groupé ; le vrai projet Raider n'est pas touché. Lot suivant : **7.2b** (tolérance d'envoi des instances selon la distance).
+
+## 2026-12-26 | Lot 7.2b. Tolérance d'envoi des instances selon la distance (Unreal)
+
+Fait : ajout dans `DropSweatComponent.{h,cpp}` d'une tolérance d'envoi bornée en pixels d'écran (`DropSweat.UploadPixels = 0,25`, passée en tâche de fond via `FEvalJob.UploadPxPerCm = GetUploadPxPerCm()`). La condition de saut vérifie la borne combinée `dT + dS + Rmax·dAngle ≤ max(UploadTolerance·A, UploadPixels / UploadPxPerCm)` (angle borné à `0,15 rad` pour les reflets, et seuils bornés sur les données d'instance). Correction des vecteurs de mouvement (`PerInstancePrevTransform`) : quand une goutte en mouvement passe sous la tolérance, sa matrice affichée reste intacte et `PrevMatrices` est recopiée depuis `Matrices` pour remettre exactement la vitesse à zéro (sans appeler `SetCustomData` sur les plages qui ne changent que `PrevMatrices`) ; lors d'une écriture complète, `PrevMatrices` prend la matrice exacte de l'image d'avant si la goutte a bougé, sinon `NewMat`. Ajout du test `DropSweat.Upload.PixelTolerance` dans `DropSweatPerfTests.cpp`.
+
+Constaté :
+- Test `DropSweat.Upload.PixelTolerance` sur `ledge` (59 images, niveau 0 forcé) : avant 7.2b (`UploadPixels = 0`), `4 300` écritures identiques à 12 cm et 100 cm, et **19 327** vitesses résiduelles (`PerInstancePrevTransform != Transform`) sur instances immobiles (défaut préexistant quand `Settled` passait à 1 avec un petit écart non nul). Après 7.2b : `1 659` écritures à 12 cm (-61 %), `1 453` à 100 cm (-66 %), erreur écran max mesurée ≤ `0,25 px`, **0** vecteur de mouvement faux et **0** vitesse résiduelle.
+- Banc `plant × 50` (2560 × 1440, 3 paires × 2 000 images, `load-ue-plant-50-20261226-142521.csv` contre la référence propre `125743.csv` et la mesure `141402.csv`) : `written` passe de `2 145` (et `2 121` après 7.2d) à `1 594` (-26 %), `update_ms` de `0,286` à `0,244 ms` (-15 %), le total composant de `0,403` à `0,372 ms` (-8 %), et l'écart moyen `game_ms` `full - nodrops` de `+1,313` à `+1,209 ms` (`full - bare` `+1,520 ms` moy., `+1,900 ms` p95, `2/9` passages perturbés). Les plages `runs` restent à `500` par image (contre `512` à `518` avant) : sur `plant`, les gouttes qui oscillent d'environ 1 mm au bord des feuilles (piste 7.1b) dépassent 0,25 px même à distance moyenne et maintiennent les mises à jour ISM de fin d'image (`SendAllEndOfFrameUpdates`), laissant `plant × 50` au-dessus du seuil de 1,0 ms.
+- Capture fixe `ue-plant-a.png` (`UploadPixels=0,25` contre `0`, pas fixe 60 Hz) : identique (`mean = 0,021 / 255`, `p99 = 1,0`, `0` pixel > 16), vérifiée à l'œil.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `unreal/build.ps1 -Build -Test` | réussi | 45/45 tests (`DropSweat.Upload.PixelTolerance` : err ≤ 0,25 px, 0 mvt faux, 0 vitesse résiduelle, 4 300 → 1 453 écritures) |
+| `unreal/build.ps1 -Load plant -Count 50` | mesuré (seuil 1,0 non atteint) | `written` 2 145 → 1 594 (-26 %), `update_ms` 0,286 → 0,244 ms (-15 %), `game_ms` `full - nodrops` +1,313 → +1,209 ms, `full - bare` +1,520 ms moy. (+1,900 ms p95) |
+| Capture `ue-plant-a` (`UploadPixels=0,25` vs `0`) | réussi | `mean = 0,021 / 255`, `p99 = 1,0`, `0` pixel > 16 |
+| `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle`, tests Rust et 197/197 tests TypeScript |
+
+Reste ouvert : `plant × 50` reste au-dessus du seuil de 1,0 ms sur le fil de jeu (`+1,52 ms` moy., `+1,90 ms` p95), principalement à cause des ~500 plages/image dans `SendAllEndOfFrameUpdates` (alimentées par les gouttes oscillantes de 7.1b) ; le lot 7.2c (niveau 1 à mi-cadence) reste prévu en dernier recours après **7.2e** (mode live Web). Lot suivant : **7.2e**.

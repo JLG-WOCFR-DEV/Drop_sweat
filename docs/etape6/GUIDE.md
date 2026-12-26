@@ -36,7 +36,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d, 45 après 7.2b) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7`, `-DropSweatHaze=0.6` (brume plein écran, éditeur seulement), `-DropSweatDof=1.4,300` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -181,7 +181,8 @@ Cocher ici, détailler dans le journal.
 | 6.7f Décision B | fait le 26 décembre (`2cedd38`) : paquets finaux vérifiés (Web, UE 5.9 Dev + Shipping, ISM + Niagara), verdicts et dossier dans [6.7-recette.md](6.7-recette.md#4-dossier-de-livraison-b-26-décembre-2026), README mis à jour |
 | 7.2a Shader Unreal et hachage UV négatives | fait le 26 décembre : `[branch]` uniformes dans `MF_DropSweat_Wetness` (`plant × 50` p2 humidité `+0,315` → `+0,196 ms`, moy. `-50 %`), `asuint(int(Seed))` HLSL et `.toInt()` TSL (`UV - 3` sans grille périodique) |
 | 7.2d Distance à la boîte englobante | fait le 26 décembre : boîte locale orientée pour les supports statiques (et boîte monde pour les squelettiques) en Three.js et Unreal ; visite Web, `distance-normal` (3 moteurs identiques au millième) et Raider (`vitre` `2,328`, `appui` `2,669 px/mm`, niveau 1) |
-| **7.2b à 7.6** | **lot suivant : 7.2b** (tolérance d'envoi des instances selon la distance), puis 7.2e, 7.2c selon les seuils. Voir [7-suite.md](7-suite.md) |
+| 7.2b Envoi des instances selon la distance | fait le 26 décembre : `DropSweat.UploadPixels = 0,25` px dans `DropSweatComponent`, vecteurs de mouvement exacts (0 vitesse résiduelle contre 19 327 avant), `-66 %` d'écritures sur `ledge` à 100 cm, `-26 %` sur `plant × 50` (`update_ms` `-15 %`, `full - bare` `+1,52 ms` moy. encore > 1,0 ms) |
+| **7.2e à 7.6** | **lot suivant : 7.2e** (mode live Web : un seul parcours des triangles par image, puis WASM en option), puis 7.2c si nécessaire. Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 
@@ -284,6 +285,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Lecture arrière, saut, grand pas : pas d'impacts en rafale | `DropSweat.Robust.Reverse`, `Cycles.Seek` |
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |
 | Support plat, tourné ou retourné : la caméra dans la sphère englobante garde la vraie distance à la boîte | `player.test.ts`, `DropSweat.LodBoxDistance` |
+| Tolérance d'envoi des instances : erreur écran ≤ 0,25 px et vecteurs de mouvement exacts (0 vitesse résiduelle sur instance immobile) | `DropSweat.Upload.PixelTolerance` |
 | Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |
 | Pause et pas à pas du givre, mêmes compteurs sur les deux moteurs Web, retour au rendu normal des deux côtés du rideau | `pnpm test:diagnostic`, `run-studio.mjs` |
 | Un fichier refusé n'arrête rien ; un autre support efface l'ancien fichier du panneau | `run-studio.mjs --reprises` |

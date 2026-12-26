@@ -382,7 +382,7 @@ private:
 	/** une évaluation : préparée sur le fil de jeu, exécutée sur place ou en tâche de fond, conclue sur le fil de jeu */
 	struct FEvalJob
 	{
-		double LoopTime = 0, Prev = 0, Effective = 0, FadePxPerCm = 0, DropMinPixels = 0;
+		double LoopTime = 0, Prev = 0, Effective = 0, FadePxPerCm = 0, UploadPxPerCm = 0, DropMinPixels = 0;
 		FDropSweatSpace Space;
 		const IDropSweatSurface* Surface = nullptr;
 		bool bImpacts = false, bLod2 = false, bFrost = false, bInstances = false;
@@ -397,7 +397,7 @@ private:
 	/** composants ISM prêts (fil de jeu) ; faux sans rendu ISM */
 	bool PrepareRender();
 	/** emplacements et poses des instances, sans toucher aux ISM (tâche possible) */
-	void PrepareInstances(double Contact, double DrawnContact);
+	void PrepareInstances(double Contact, double DrawnContact, double UploadPxPerCm);
 	/** écriture des emplacements modifiés dans les ISM (fil de jeu) */
 	void FlushInstances();
 	/** suspension hors rendu (temps avancé, rien d'évalué) ; vrai si suspendu */
@@ -572,6 +572,8 @@ private:
 	bool GetViewScale(double& OutPxPerMm, double& OutDistance) const;
 	/** avance signée (s) */
 	double AdvanceTime(float DeltaSeconds);
+	/** pixels par cm local du support (0 sans vue connue) : tolérance d'envoi selon la distance */
+	double GetUploadPxPerCm() const;
 	/** pixels par cm de la trame au niveau 1, 0 sans fondu */
 	double GetFadePxPerCm() const;
 	int32 Lod = 0;
