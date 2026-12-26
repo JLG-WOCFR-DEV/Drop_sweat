@@ -177,8 +177,8 @@ Cocher ici, détailler dans le journal.
 | 6.7c Distribution | fait le 26 décembre sur `a924dcd` : clone neuf, paquet Web, Unreal Development et Shipping, avec et sans Niagara |
 | 6.9f Goutte qui saute en gelant | fait le 26 décembre : écart au point d'appui gardé dans le repère du triangle (Web et Unreal) ; `lagFrames` vide dans le témoin |
 | 6.7d Films et captures | fait le 26 décembre : 17 prises complètes (`tools/film/out/67d`, 300 images normal et 3 000 au ralenti × 0,1), vitre, canette, raccord, distance, visite Web, course ZQSD et éclair dans Raider |
-| **6.7e Charge** | **lot suivant** (après accord de l'utilisateur). Bancs seuls sans diagnostic ([6.7-recette.md](6.7-recette.md#lots)) |
-| 6.7f Décision B | [ordre et critères](6.7-recette.md#lots) |
+| 6.7e Charge | fait le 26 décembre : bancs Unreal (`load-ue-67e`), WebGPU, WebGL2 (3 paires × 2 000 images) et live animé à 30 et 60 Hz (`live-67e.json`) |
+| **6.7f Décision B** | **lot suivant** : verdicts par usage, dossier de livraison B, mise à jour des README ([6.7-recette.md](6.7-recette.md#lots)) |
 | 7.1 à 7.6 | après la livraison B, voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
