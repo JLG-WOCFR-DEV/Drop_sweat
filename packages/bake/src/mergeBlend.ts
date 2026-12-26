@@ -44,6 +44,7 @@ export interface MergeBlendSim {
   readonly id: Uint32Array;
   readonly rank: Float64Array;
   readonly pend: Float64Array;
+  readonly rad: Float64Array;
   readonly birth: Int32Array;
   radiusOf(vol: number): number;
 }
@@ -92,8 +93,19 @@ export class MergeBlend {
     return Math.max(0, r - q.d * (1 - Math.max(0, f)));
   }
 
-  /** Rayon affiché de la goutte vivante `i` à l'instant courant. */
-  displayRadius(i: number): number { return this.radiusAt(i, this.sim.vol[i], this.sim.tick); }
+  /** vrai si au moins une goutte survivante a une rampe de rayon en cours */
+  get hasRamps(): boolean { return this.ramps.size > 0; }
+
+  /** Rayon affiché de la goutte vivante `i` à l'instant courant (`sim.rad[i]` évite `dCbrt` hors fusion). */
+  displayRadius(i: number): number {
+    const r = this.sim.rad[i];
+    if (!this.ramps.size) return r;
+    const q = this.ramps.get(i);
+    if (!q) return r;
+    const f = (this.sim.tick - q.t0) / q.n;
+    if (q.id !== this.sim.id[i] || f >= 1) { this.ramps.delete(i); return r; }
+    return Math.max(0, r - q.d * (1 - Math.max(0, f)));
+  }
 
   /** `SimListener.onMerge` : appelé par le solveur après `vol[s] = vs + vk`, avant la mort de `k`. */
   onMerge(s: number, k: number): void {

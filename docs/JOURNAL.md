@@ -4428,3 +4428,26 @@ Constaté :
 | `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle`, tests Rust et 197/197 tests TypeScript |
 
 Reste ouvert : `plant × 50` reste au-dessus du seuil de 1,0 ms sur le fil de jeu (`+1,52 ms` moy., `+1,90 ms` p95), principalement à cause des ~500 plages/image dans `SendAllEndOfFrameUpdates` (alimentées par les gouttes oscillantes de 7.1b) ; le lot 7.2c (niveau 1 à mi-cadence) reste prévu en dernier recours après **7.2e** (mode live Web). Lot suivant : **7.2e**.
+
+## 2026-12-26 | Lot 7.2e. Mode live Web : passe unique sur les triangles et solveur WASM en option
+
+Fait : fusion des deux parcours de triangles par image sur support skinné (`PosedProxy.update` calcule en une seule passe les normales de sommet `vn`, les repères tangents déformés `e1`/`e2` et la gravité de pose `poseG`, passée directement à `DropSim.setPoseGravity` ou écrite sans copie dans le tampon WASM via `WasmDropSim.poseGravityBuffer` + `setPoseGravity`). Optimisation du remplissage (`fillFromSim` lit les vues typées une fois, évalue la position directement sur `posed.pos`, réutilise `e1`/`e2` précalculés et `sim.rad[i]` via `MergeBlend.displayRadius` sans `dCbrt` hors fusion) et de la rastérisation d'humidité (`WetMapRasterizer` range une copie séquentielle par seau pour `deposit` tout en gardant `texIndex` dans son ordre d'origine pour `encodeWetMap`). Ajout de l'option `createSim` sur `DropSweatLive` (solveur WASM optionnel sans coupler `@drop-sweat/three` à `@drop-sweat/sim-wasm`, libéré dans `reset()` et `dispose()`), et des méthodes `setPoseGravity`, `poseGravityBuffer`, `setRain` et `vertexNormal` sur `WasmDropSim` et `crates/drop-sweat-sim` (recompilé, 132,4 Ko). Ajout du test de parité bit à bit dans `packages/three/test/live.test.ts` et de `--wasm` dans `packages/three/bench/live.ts`.
+
+Constaté :
+- Parité bit à bit : sur support skinné animé (2 os, 360 ticks) comme sur pluie tournante (recalcul d'exposition), `DropSweatLive` en passe unique (TS) et `DropSweatLive` avec `WasmDropSim` produisent exactement le même `stateHash(true)` et le même `DropField` que le chemin classique `DropSim.setPose`. Les fichiers de référence `golden` (`sphere-sweat` et `sphere-sweat-mask`) restent identiques à l'octet près.
+- Banc `pnpm bench:live` (60 Hz, 2 ticks/image, `wetRes = 512`, 1 200 images après chauffe) :
+  - `Lee skinné (2 os)` (17 684 tri, 3 520 gouttes) : `7,680 ms` avant (`pose 1,180`, `ticks 4,879`, `fill 1,618`, 1 200/1 200 > 4 ms) → `4,806 ms` en TS (-37 %, `pose 0,623`, `ticks 3,746`, `fill 0,434`) → **`3,366 ms`** en WASM (-56 %, `pose 0,582`, `ticks 2,405` soit `1,202 ms/tick`, `fill 0,378`, p99 `5,067`, 59/1 200 > 4 ms). **Budget de 4 ms tenu.**
+  - `Lee, sueur` (rigide, 17 684 tri, 3 583 gouttes) : `7,078 ms` → `4,862 ms` (TS) → **`2,762 ms`** (WASM, p99 `3,881`, 9/1 200 > 4 ms).
+  - `Lee, pluie légère` (17 684 tri) : `3,823 ms` → `2,601 ms` (TS) → **`2,223 ms`** (WASM).
+  - `canette` (condensation, 1 024 tri) : `3,512 ms` → `2,927 ms` (TS) → **`1,424 ms`** (WASM, p99 `2,022`, 0/1 200 > 4 ms).
+- Le premier essai avec `cellSize = 5 mm` dans `WetMapRasterizer` dégradait `deposit` (trop de texels par cellule) ; le maintien du pas de `2 mm` avec des seaux séquentiels et un hachage spatial interne a fait tomber le surcoût de `deposit` tout en gardant les bakes `golden` identiques à l'octet près.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `pnpm build:wasm` | réussi | `packages/sim-wasm/wasm/drop_sweat_sim.wasm` : 132,4 Ko |
+| `pnpm validate:physics` | réussi | 41/41 contrôles physiques et parité TS / WASM |
+| `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle`, Rust clippy + tests, 198/198 tests TypeScript (dont `golden` à l'octet) |
+| `pnpm bench:live` (TS et `--wasm`) | réussi | `Lee skinné (2 os)` : `7,680` → `4,806` (TS) → `3,366 ms` (WASM, < 4 ms) |
+| `node tools/dist-check/run-web.mjs` | réussi | WebGPU et WebGL 2 : 0 erreur |
+
+Reste ouvert : `plant × 50` en Unreal reste au-dessus de 1,0 ms (dernier recours **7.2c** : niveau 1 à mi-cadence) ; le reste de l'étape 7 (7.1 solveur, 7.3 image, 7.6 boue) est ouvert au choix de l'utilisateur.

@@ -1,5 +1,4 @@
 import type { Proxy } from '@drop-sweat/core';
-import { hash32 } from '@drop-sweat/core';
 
 /**
  * Carte de traînées (PLAN §6.3) : chaque texel du maillage connaît sa position de repos ;
@@ -9,20 +8,24 @@ import { hash32 } from '@drop-sweat/core';
 /** profil d'un dépôt, en rayons de traînée */
 const EDGE_IN = 0.55, EDGE_OUT = 1.15;
 
+/** hachage spatial interne (ne sert qu'à indexer les seaux ; la distance exacte dd ≤ r² tranche) */
+function cellHash(ix: number, iy: number, iz: number, mask: number): number {
+  return (Math.imul(ix, 73856093) ^ Math.imul(iy, 19349663) ^ Math.imul(iz, 83492791)) & mask;
+}
+
 export class WetMapRasterizer {
   readonly width: number;
   readonly height: number;
   /** RGBA float : R = t1, G = t2 (s), B = f1, A = f2 */
   readonly data: Float32Array;
-  /** texels couverts : indice et position de repos */
+  /** texels couverts : indice et position de repos (ordre d'origine pour encodeWetMap) */
   readonly texIndex: Int32Array;
   readonly texPos: Float32Array;
   private cell: number;
   private tableSize: number;
   private cellStart: Int32Array;
-  private cellCount: Int32Array;
-  private cellKey: Int32Array; // 3 par entrée
-  private order: Int32Array;
+  private sortedIdx: Int32Array;
+  private sortedPos: Float32Array;
   /** couples (destination, source) pour la dilatation */
   private dilate: Int32Array;
   dirty = false;
@@ -47,24 +50,32 @@ export class WetMapRasterizer {
     });
     this.texIndex = Int32Array.from(idx);
     this.texPos = Float32Array.from(pos);
-    // regroupement par cellule 3D (tri par clé de hachage)
+    // regroupement par cellule 3D : copie rangée dans l'ordre des seaux (accès séquentiel dans `deposit`)
     const n = idx.length;
     let ts = 1; while (ts < n * 2) ts <<= 1;
     this.tableSize = ts;
-    const keys = new Int32Array(n * 3), h = new Int32Array(n);
+    const mask = ts - 1;
+    const h = new Int32Array(n);
+    const start = new Int32Array(ts + 1);
     for (let i = 0; i < n; i++) {
-      const kx = Math.floor(pos[i * 3] / cellSize), ky = Math.floor(pos[i * 3 + 1] / cellSize), kz = Math.floor(pos[i * 3 + 2] / cellSize);
-      keys[i * 3] = kx; keys[i * 3 + 1] = ky; keys[i * 3 + 2] = kz;
-      h[i] = hash32(kx, ky, kz) & (ts - 1);
+      const b = cellHash(Math.floor(pos[i * 3] / cellSize), Math.floor(pos[i * 3 + 1] / cellSize), Math.floor(pos[i * 3 + 2] / cellSize), mask);
+      h[i] = b;
+      start[b + 1]++;
     }
-    const count = new Int32Array(ts);
-    for (let i = 0; i < n; i++) count[h[i]]++;
-    const start = new Int32Array(ts);
-    for (let b = 1; b < ts; b++) start[b] = start[b - 1] + count[b - 1];
-    const fill = start.slice();
-    const order = new Int32Array(n);
-    for (let i = 0; i < n; i++) order[fill[h[i]]++] = i;
-    this.cellStart = start; this.cellCount = count; this.cellKey = keys; this.order = order;
+    for (let b = 1; b <= ts; b++) start[b] += start[b - 1];
+    const fill = start.subarray(0, ts).slice();
+    const sortedIdx = new Int32Array(n);
+    const sortedPos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const dst = fill[h[i]]++;
+      sortedIdx[dst] = idx[i];
+      sortedPos[dst * 3] = pos[i * 3];
+      sortedPos[dst * 3 + 1] = pos[i * 3 + 1];
+      sortedPos[dst * 3 + 2] = pos[i * 3 + 2];
+    }
+    this.sortedIdx = sortedIdx;
+    this.sortedPos = sortedPos;
+    this.cellStart = start;
     // dilatation : texels non couverts à ≤ 4 texels d'un texel couvert
     const dil: number[] = [];
     const R = 4;
@@ -115,28 +126,35 @@ export class WetMapRasterizer {
    */
   deposit(x: number, y: number, z: number, r0: number, time: number, strength = 1): void {
     const r = r0 * EDGE_OUT, inner = EDGE_IN / EDGE_OUT;
-    const c = this.cell, mask = this.tableSize - 1, d = this.data, P = this.texPos, K = this.cellKey;
+    const c = this.cell, mask = this.tableSize - 1;
+    const d = this.data, P = this.sortedPos, cellStart = this.cellStart, texIndex = this.sortedIdx;
+    const minSep = this.minSeparation;
     const x0 = Math.floor((x - r) / c), x1 = Math.floor((x + r) / c);
     const y0 = Math.floor((y - r) / c), y1 = Math.floor((y + r) / c);
     const z0 = Math.floor((z - r) / c), z1 = Math.floor((z + r) / c);
     const r2 = r * r;
-    for (let ix = x0; ix <= x1; ix++) for (let iy = y0; iy <= y1; iy++) for (let iz = z0; iz <= z1; iz++) {
-      const b = hash32(ix, iy, iz) & mask;
-      const s = this.cellStart[b], e = s + this.cellCount[b];
-      for (let k = s; k < e; k++) {
-        const i = this.order[k];
-        if (K[i * 3] !== ix || K[i * 3 + 1] !== iy || K[i * 3 + 2] !== iz) continue;
-        const ex = P[i * 3] - x, ey = P[i * 3 + 1] - y, ez = P[i * 3 + 2] - z;
-        const dd = ex * ex + ey * ey + ez * ez;
-        if (dd > r2) continue;
-        const xr = Math.sqrt(dd / r2);
-        let f = strength;
-        if (xr > inner) { const t = (xr - inner) / (1 - inner); f *= 1 - t * t * (3 - 2 * t); }
-        if (f <= 0) continue;
-        const o = this.texIndex[i] * 4;
-        if (d[o + 2] <= 0 || time - d[o] > this.minSeparation) {
-          d[o + 1] = d[o]; d[o + 3] = d[o + 2]; d[o] = time; d[o + 2] = f;
-        } else { d[o] = time; if (f > d[o + 2]) d[o + 2] = f; }
+    for (let ix = x0; ix <= x1; ix++) {
+      const hx = Math.imul(ix, 73856093);
+      for (let iy = y0; iy <= y1; iy++) {
+        const hxy = hx ^ Math.imul(iy, 19349663);
+        for (let iz = z0; iz <= z1; iz++) {
+          const b = (hxy ^ Math.imul(iz, 83492791)) & mask;
+          const s = cellStart[b], e = cellStart[b + 1];
+          for (let k = s; k < e; k++) {
+            const k3 = k * 3;
+            const ex = P[k3] - x, ey = P[k3 + 1] - y, ez = P[k3 + 2] - z;
+            const dd = ex * ex + ey * ey + ez * ez;
+            if (dd > r2) continue;
+            const xr = Math.sqrt(dd / r2);
+            let f = strength;
+            if (xr > inner) { const t = (xr - inner) / (1 - inner); f *= 1 - t * t * (3 - 2 * t); }
+            if (f <= 0) continue;
+            const o = texIndex[k] * 4;
+            if (d[o + 2] <= 0 || time - d[o] > minSep) {
+              d[o + 1] = d[o]; d[o + 3] = d[o + 2]; d[o] = time; d[o + 2] = f;
+            } else { d[o] = time; if (f > d[o + 2]) d[o + 2] = f; }
+          }
+        }
       }
     }
     this.dirty = true;

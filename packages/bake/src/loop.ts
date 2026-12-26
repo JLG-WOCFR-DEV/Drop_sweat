@@ -59,6 +59,7 @@ export interface BakeSim {
   readonly id: Uint32Array;
   readonly rank: Float64Array;
   readonly pend: Float64Array;
+  readonly rad: Float64Array;
   readonly birth: Int32Array;
   readonly arcP0: Float64Array;
   readonly arcV0: Float64Array;

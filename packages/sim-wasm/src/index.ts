@@ -9,7 +9,7 @@
  * Les tableaux sont des vues sur la mémoire du module ; elle peut grandir pendant un pas (grille d'humidité), ce qui
  * invalide les vues : les accesseurs les recréent au besoin, il ne faut donc pas garder une vue d'un pas à l'autre.
  */
-import { withDefaults, baryPos, dCbrt, DT, loopTicksOf, type DropParams, type Proxy, type SimListener } from '@drop-sweat/core';
+import { withDefaults, baryPos, computeVertexNormals, dCbrt, DT, loopTicksOf, type DropParams, type Proxy, type SimListener } from '@drop-sweat/core';
 
 interface Exports {
   memory: WebAssembly.Memory;
@@ -23,6 +23,8 @@ interface Exports {
   ds_set_listener(s: number, handle: number, mask: number): void;
   ds_step(s: number, n: number): void;
   ds_set_pose(s: number, on: number): void;
+  ds_set_pose_gravity(s: number, on: number): void;
+  ds_set_rain(s: number, dx: number, dy: number, dz: number): void;
   ds_set_gravity(s: number, x: number, y: number, z: number): void;
   ds_reset_forcing(s: number): void;
   ds_loop_hash(s: number): number;
@@ -141,6 +143,7 @@ export class WasmDropSim {
   readonly cap: number;
   readonly arcCap: number;
   readonly siteCount: number;
+  readonly vertexNormal: Float64Array;
   private readonly w: Exports;
   private ptr: number;
   private readonly handle: number;
@@ -155,7 +158,7 @@ export class WasmDropSim {
   private _birth!: Int32Array; private _edgeOut!: Float64Array;
   private _arcAlive!: Uint8Array; private _arcP0!: Float64Array; private _arcV0!: Float64Array; private _arcPrev!: Float64Array;
   private _arcVol!: Float64Array; private _arcRank!: Float64Array; private _arcTick0!: Int32Array; private _arcTri!: Int32Array;
-  private _arcId!: Uint32Array; private _poseBuf!: Float64Array;
+  private _arcId!: Uint32Array; private _poseBuf!: Float64Array; private _poseGBuf!: Float64Array;
 
   constructor(px: Proxy, params: Partial<DropParams> = {}, opts: { recordWet?: boolean } = {}) {
     const w = (this.w = wasm());
@@ -175,6 +178,7 @@ export class WasmDropSim {
     this.siteCount = w.ds_get(this.ptr, 7);
     this.cTheta = w.ds_get(this.ptr, 8);
     this.g = [this.p.gravity[0], this.p.gravity[1], this.p.gravity[2]];
+    this.vertexNormal = computeVertexNormals(px);
   }
 
   /** Libère la mémoire du module (le solveur n'est plus utilisable). */
@@ -197,6 +201,7 @@ export class WasmDropSim {
     this._arcPrev = v(Float64Array, 23, ac * 3); this._arcVol = v(Float64Array, 24, ac); this._arcRank = v(Float64Array, 25, ac);
     this._arcTick0 = v(Int32Array, 26, ac); this._arcTri = v(Int32Array, 27, ac); this._arcId = v(Uint32Array, 28, ac);
     this._poseBuf = v(Float64Array, 30, this.px.nVerts * 3);
+    this._poseGBuf = v(Float64Array, 32, this.px.nTris * 3);
     this.buf = mem;
   }
   /** la mémoire a grandi : l'ancien tampon est détaché (longueur nulle) ; `memory.buffer` est un accesseur lent */
@@ -263,6 +268,28 @@ export class WasmDropSim {
     this.fresh();
     this._poseBuf.set(deformed);
     this.w.ds_set_pose(this.ptr, 1);
+  }
+
+  /** Tampon de gravité de pose dans la mémoire WASM (3 par triangle) pour écriture directe sans copie. */
+  poseGravityBuffer(): Float64Array {
+    this.fresh();
+    return this._poseGBuf;
+  }
+
+  /** Gravité de pose déjà calculée par triangle (3 par triangle, repère de repos) ; évite un second parcours des triangles. */
+  setPoseGravity(poseG: Float64Array | null): void {
+    if (!poseG) { this.w.ds_set_pose_gravity(this.ptr, 0); return; }
+    this.fresh();
+    if (poseG !== this._poseGBuf) this._poseGBuf.set(poseG);
+    this.w.ds_set_pose_gravity(this.ptr, 1);
+  }
+
+  /** Remplace la direction de pluie et l'exposition calculée, puis reconstruit la table d'échantillonnage. */
+  setRain(dir: [number, number, number], exposure: Float64Array): void {
+    this.p.rainDir = [dir[0], dir[1], dir[2]];
+    const ptr = this.w.ds_sim_ptr(this.ptr, 31);
+    new Float64Array(this.w.memory.buffer as ArrayBuffer, ptr, this.px.nTris).set(exposure);
+    this.w.ds_set_rain(this.ptr, dir[0], dir[1], dir[2]);
   }
 
   step(): void { this.w.ds_step(this.ptr, 1); }

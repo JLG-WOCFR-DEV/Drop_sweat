@@ -17,8 +17,8 @@
  * ```
  */
 import { Vector3, Quaternion, Matrix4, AttachedBindMode, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
-import { DropSim, buildProxy, frostGeometryBase, frostSeedFromBase, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy, type FrostBase } from '@drop-sweat/core';
-import { WetMapRasterizer, encodeMask, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH } from '@drop-sweat/bake';
+import { DropSim, buildProxy, frostGeometryBase, frostSeedFromBase, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy, type FrostBase, type SimListener } from '@drop-sweat/core';
+import { WetMapRasterizer, encodeMask, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH, type MergeBlendSim } from '@drop-sweat/bake';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, maskTextureFromImage, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
 import { FrostHold, ProxyVertexGrid, objectUp, ensureUniqueFrostGeometry, releaseFrostGeometry, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
@@ -33,48 +33,108 @@ function floats(a: Attr): Float32Array {
   return out;
 }
 
+/** Interface minimale d'un solveur utilisé par `DropSweatLive` (`DropSim` TypeScript ou `WasmDropSim` Rust/WASM). */
+export interface LiveSim extends MergeBlendSim {
+  readonly px: Proxy;
+  readonly p: DropParams;
+  readonly cap: number;
+  readonly arcCap: number;
+  readonly used: number;
+  readonly alive: number;
+  readonly arcUsed: number;
+  readonly arcCount: number;
+  readonly arcAlive: Uint8Array;
+  readonly arcVol: Float64Array;
+  readonly arcRank: Float64Array;
+  readonly arcTri: Int32Array;
+  readonly arcId: Uint32Array;
+  readonly arcTick0: Int32Array;
+  readonly arcP0: Float64Array;
+  readonly arcV0: Float64Array;
+  readonly vertexNormal: Float64Array;
+  readonly gravity: readonly number[];
+  listener: SimListener | null;
+  setGravity(x: number, y: number, z: number): void;
+  setPose(deformed: ArrayLike<number> | null): void;
+  poseGravityBuffer?(): Float64Array;
+  setPoseGravity?(poseG: Float64Array | null): void;
+  setRain?(dir: [number, number, number], exposure: Float64Array): void;
+  exposure?: Float64Array | null;
+  buildRain?(): void;
+  step(): void;
+  steps?(n: number): void;
+  position(i: number, out: number[] | Float64Array): void;
+  arcPosition(a: number, tick: number, out: number[] | Float64Array): void;
+  stateHash(withClock?: boolean): number;
+  dispose?(): void;
+}
+
 /**
  * Pose courante du proxy : le solveur reste dans la géométrie de repos, les gouttes sont dessinées sur la surface
  * déformée (barycentre des sommets déformés, normales de sommet recalculées, direction de glisse portée par le
  * repère déformé du triangle). Même règle que le lecteur.
+ *
+ * Lot 7.2e : un seul parcours des triangles calcule les normales de sommet, les repères tangents déformés (`e1`, `e2`)
+ * et la gravité de pose (`poseG`, identique au bit près à `DropSim.setPose`).
  */
 export class PosedProxy {
   readonly pos: Float32Array;
-  readonly vn: Float64Array;
+  readonly vn: Float32Array;
+  readonly e1: Float32Array;
+  readonly e2: Float32Array;
+  readonly poseG: Float64Array;
   readonly px: Proxy;
   constructor(px: Proxy) {
     this.px = px;
     this.pos = Float32Array.from(px.pos);
-    this.vn = new Float64Array(px.nVerts * 3);
+    this.vn = new Float32Array(px.nVerts * 3);
+    this.e1 = new Float32Array(px.nTris * 3);
+    this.e2 = new Float32Array(px.nTris * 3);
+    this.poseG = new Float64Array(px.nTris * 3);
   }
-  /** à appeler après chaque écriture de `pos` */
-  update(): void {
-    const px = this.px, P = this.pos, N = this.vn;
+  /** à appeler après chaque écriture de `pos` ; si `(gx, gy, gz)` est donné, remplit aussi `outPoseG` (défaut `poseG`) en une seule passe */
+  update(gx?: number, gy?: number, gz?: number, outPoseG?: Float64Array): void {
+    const px = this.px, P = this.pos, N = this.vn, tri = px.tri, nT = px.nTris;
+    const E1 = this.e1, E2 = this.e2, PG = outPoseG ?? this.poseG, pxE1 = px.e1, pxE2 = px.e2, pxN = px.n;
+    const hasG = gx !== undefined;
+    const g0 = gx ?? 0, g1 = gy ?? 0, g2 = gz ?? 0;
     N.fill(0);
-    for (let t = 0; t < px.nTris; t++) {
-      const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
+    for (let t = 0; t < nT; t++) {
+      const o = t * 3;
+      const a = tri[o] * 3, b = tri[o + 1] * 3, c = tri[o + 2] * 3;
       const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
       const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; // pondérée par l'aire
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; // pondérée par l'aire
       N[a] += nx; N[a + 1] += ny; N[a + 2] += nz; N[b] += nx; N[b + 1] += ny; N[b + 2] += nz; N[c] += nx; N[c + 1] += ny; N[c + 2] += nz;
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      const ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+      const e1x = ux / ul, e1y = uy / ul, e1z = uz / ul;
+      const e2x = ny * e1z - nz * e1y, e2y = nz * e1x - nx * e1z, e2z = nx * e1y - ny * e1x;
+      E1[o] = e1x; E1[o + 1] = e1y; E1[o + 2] = e1z;
+      E2[o] = e2x; E2[o + 1] = e2y; E2[o + 2] = e2z;
+      if (hasG) {
+        const ga = g0 * e1x + g1 * e1y + g2 * e1z, gb = g0 * e2x + g1 * e2y + g2 * e2z, gc = g0 * nx + g1 * ny + g2 * nz;
+        PG[o] = ga * pxE1[o] + gb * pxE2[o] + gc * pxN[o];
+        PG[o + 1] = ga * pxE1[o + 1] + gb * pxE2[o + 1] + gc * pxN[o + 1];
+        PG[o + 2] = ga * pxE1[o + 2] + gb * pxE2[o + 2] + gc * pxN[o + 2];
+      }
     }
     for (let v = 0; v < px.nVerts; v++) {
-      const l = Math.hypot(N[v * 3], N[v * 3 + 1], N[v * 3 + 2]) || 1;
-      N[v * 3] /= l; N[v * 3 + 1] /= l; N[v * 3 + 2] /= l;
+      const vo = v * 3;
+      const x = N[vo], y = N[vo + 1], z = N[vo + 2];
+      const l = Math.sqrt(x * x + y * y + z * z) || 1;
+      N[vo] = x / l; N[vo + 1] = y / l; N[vo + 2] = z / l;
     }
   }
-  /** vecteur tangent du repère de repos du triangle `t` → repère déformé */
+  /** vecteur tangent du repère de repos du triangle `t` → repère déformé (repères précalculés dans `update`) */
   tangent(t: number, x: number, y: number, z: number, out: number[]): void {
-    const px = this.px, P = this.pos, o = t * 3;
+    const px = this.px, o = t * 3;
     const ca = x * px.e1[o] + y * px.e1[o + 1] + z * px.e1[o + 2], cb = x * px.e2[o] + y * px.e2[o + 1] + z * px.e2[o + 2];
-    const a = px.tri[o] * 3, b = px.tri[o + 1] * 3, c = px.tri[o + 2] * 3;
-    let ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
-    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    const ul = Math.hypot(ux, uy, uz) || 1, nl = Math.hypot(nx, ny, nz) || 1;
-    ux /= ul; uy /= ul; uz /= ul; nx /= nl; ny /= nl; nz /= nl;
-    const e2x = ny * uz - nz * uy, e2y = nz * ux - nx * uz, e2z = nx * uy - ny * ux;
-    out[0] = ca * ux + cb * e2x; out[1] = ca * uy + cb * e2y; out[2] = ca * uz + cb * e2z;
+    const E1 = this.e1, E2 = this.e2;
+    out[0] = ca * E1[o] + cb * E2[o];
+    out[1] = ca * E1[o + 1] + cb * E2[o + 1];
+    out[2] = ca * E1[o + 2] + cb * E2[o + 2];
   }
   /** déplacement (déformé − repos) du point (t, u, v) */
   offset(t: number, u: number, v: number, out: number[]): void {
@@ -119,7 +179,7 @@ export interface LiveAnchorBuffers {
   uv: Float32Array;
 }
 
-function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number, intensity: number, posed: PosedProxy | null, N: ArrayLike<number>, anchors?: LiveAnchorBuffers): number {
+function fillGhosts(sim: LiveSim, blend: MergeBlend, field: DropField, n: number, intensity: number, posed: PosedProxy | null, N: ArrayLike<number>, anchors?: LiveAnchorBuffers): number {
   const px = sim.px, max = field.maxInstances;
   for (const g of blend.ghosts) {
     const f = Math.max(0, blend.progress(g));
@@ -132,10 +192,10 @@ function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number
     }
     normalAt(px, N, g.tri, g.u, g.v, A_); normalAt(px, N, g.tt, g.tu, g.tv, D_);
     let nx = A_[0] + (D_[0] - A_[0]) * f, ny = A_[1] + (D_[1] - A_[1]) * f, nz = A_[2] + (D_[2] - A_[2]) * f;
-    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
     let dx = Q_[0] - P_[0], dy = Q_[1] - P_[1], dz = Q_[2] - P_[2];
     const dn = dx * nx + dy * ny + dz * nz; dx -= dn * nx; dy -= dn * ny; dz -= dn * nz;
-    if (Math.hypot(dx, dy, dz) < 1e-9) { dx = 0; dy = -1; dz = 0; }
+    if (dx * dx + dy * dy + dz * dz < 1e-18) { dx = 0; dy = -1; dz = 0; }
     const fade = Math.min(1, (intensity - g.rank) / 0.05);
     const str = g.str + (MERGE_GHOST_STRETCH - g.str) * f;
     if (anchors) { anchors.tri[n] = -1; anchors.uv[n * 2] = 0; anchors.uv[n * 2 + 1] = 0; }
@@ -150,64 +210,101 @@ function fillGhosts(sim: DropSim, blend: MergeBlend, field: DropField, n: number
  * à `intensity`, puis gouttes absorbées en transition (`blend`, branché sur `onMerge` du solveur), puis arcs en vol.
  * Renvoie le nombre d'instances.
  */
-export function fillFromSim(sim: DropSim, field: DropField, intensity: number, posed: PosedProxy | null = null, blend: MergeBlend | null = null, anchors?: LiveAnchorBuffers): number {
+export function fillFromSim(sim: LiveSim, field: DropField, intensity: number, posed: PosedProxy | null = null, blend: MergeBlend | null = null, anchors?: LiveAnchorBuffers): number {
   const px = sim.px, N = posed ? posed.vn : sim.vertexNormal;
+  const posP: ArrayLike<number> = posed ? posed.pos : px.pos;
+  const pxTri = px.tri, pxE1 = px.e1, pxE2 = px.e2;
+  const pE1 = posed ? posed.e1 : null, pE2 = posed ? posed.e2 : null;
   blend?.update();
+  const hasRamps = blend ? blend.hasRamps : false;
+  // vues lues une seule fois par image (évite les accesseurs WASM dans la boucle)
+  const used = sim.used, state = sim.state, rankA = sim.rank, triA = sim.tri, uA = sim.u, vA = sim.v;
+  const velA = sim.vel, idA = sim.id, pendA = sim.pend, radA = sim.rad;
+  const gx = sim.gravity[0], gy = sim.gravity[1], gz = sim.gravity[2];
+  const pr = field.posRadius, ns = field.normalStretch, dp = field.dirPend, ms = field.misc, fids = field.ids;
+  const aTri = anchors ? anchors.tri : null, aUV = anchors ? anchors.uv : null;
   let n = 0;
   const max = field.maxInstances;
-  for (let i = 0; i < sim.used && n < max; i++) {
-    if (sim.state[i] === DEAD) continue;
-    const rank = sim.rank[i];
+  for (let i = 0; i < used && n < max; i++) {
+    const st = state[i];
+    if (st === DEAD) continue;
+    const rank = rankA[i];
     if (rank >= intensity) continue;
     const fade = Math.min(1, (intensity - rank) / 0.05);
-    const t = sim.tri[i], u = sim.u[i], v = sim.v[i], w = 1 - u - v;
-    sim.position(i, P_);
-    if (posed) { posed.offset(t, u, v, D_); P_[0] += D_[0]; P_[1] += D_[1]; P_[2] += D_[2]; }
-    const a3 = px.tri[t * 3] * 3, b3 = px.tri[t * 3 + 1] * 3, c3 = px.tri[t * 3 + 2] * 3;
+    const t = triA[i], t3 = t * 3, u = uA[i], v = vA[i], w = 1 - u - v;
+    const a3 = pxTri[t3] * 3, b3 = pxTri[t3 + 1] * 3, c3 = pxTri[t3 + 2] * 3;
+    const px0 = w * posP[a3] + u * posP[b3] + v * posP[c3];
+    const py0 = w * posP[a3 + 1] + u * posP[b3 + 1] + v * posP[c3 + 1];
+    const pz0 = w * posP[a3 + 2] + u * posP[b3 + 2] + v * posP[c3 + 2];
     let nx = w * N[a3] + u * N[b3] + v * N[c3], ny = w * N[a3 + 1] + u * N[b3 + 1] + v * N[c3 + 1], nz = w * N[a3 + 2] + u * N[b3 + 2] + v * N[c3 + 2];
-    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
-    let vx = sim.vel[i * 3], vy = sim.vel[i * 3 + 1], vz = sim.vel[i * 3 + 2];
-    if (posed) { posed.tangent(t, vx, vy, vz, D_); vx = D_[0]; vy = D_[1]; vz = D_[2]; }
-    const sp = Math.hypot(vx, vy, vz);
+    const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    const i3 = i * 3;
+    let vx = velA[i3], vy = velA[i3 + 1], vz = velA[i3 + 2];
+    if (pE1) {
+      const ca = vx * pxE1[t3] + vy * pxE1[t3 + 1] + vz * pxE1[t3 + 2];
+      const cb = vx * pxE2[t3] + vy * pxE2[t3 + 1] + vz * pxE2[t3 + 2];
+      vx = ca * pE1[t3] + cb * pE2![t3];
+      vy = ca * pE1[t3 + 1] + cb * pE2![t3 + 1];
+      vz = ca * pE1[t3 + 2] + cb * pE2![t3 + 2];
+    }
+    const sp2 = vx * vx + vy * vy + vz * vz;
+    const sp = Math.sqrt(sp2);
     let dx = vx, dy = vy, dz = vz;
     if (sp < 1e-6) {
       // goutte immobile : pointe vers la gravité projetée sur la surface (repère d'affichage), sinon −y
-      const g = sim.gravity, gn = g[0] * nx + g[1] * ny + g[2] * nz;
-      dx = g[0] - gn * nx; dy = g[1] - gn * ny; dz = g[2] - gn * nz;
-      if (Math.hypot(dx, dy, dz) < 1e-6) { dx = 0; dy = -1; dz = 0; }
+      const gn = gx * nx + gy * ny + gz * nz;
+      dx = gx - gn * nx; dy = gy - gn * ny; dz = gz - gn * nz;
+      if (dx * dx + dy * dy + dz * dz < 1e-12) { dx = 0; dy = -1; dz = 0; }
     }
-    const running = sim.state[i] === RUNNING;
-    const a = blend ? blend.displayRadius(i) : sim.radiusOf(sim.vol[i]);
-    const seed = (hash32(sim.id[i]) & 0xffff) / 65535;
-    if (anchors) { anchors.tri[n] = t; anchors.uv[n * 2] = u; anchors.uv[n * 2 + 1] = v; }
-    field.ids[n] = sim.id[i];
-    field.set(n++, P_[0], P_[1], P_[2], a, nx, ny, nz, running ? 1 + Math.min(2.2, sp / 0.08) : 1, dx, dy, dz, sim.pend[i], fade, 0, seed, running ? Math.min(0.45, sp * 3) : 0);
+    const running = st === RUNNING;
+    const a = hasRamps ? blend!.displayRadius(i) : radA[i];
+    const dropId = idA[i];
+    const seed = (hash32(dropId) & 0xffff) / 65535;
+    if (aTri) { aTri[n] = t; aUV![n * 2] = u; aUV![n * 2 + 1] = v; }
+    fids[n] = dropId;
+    const o = n * 4;
+    pr[o] = px0; pr[o + 1] = py0; pr[o + 2] = pz0; pr[o + 3] = a;
+    ns[o] = nx; ns[o + 1] = ny; ns[o + 2] = nz; ns[o + 3] = running ? 1 + Math.min(2.2, sp / 0.08) : 1;
+    dp[o] = dx; dp[o + 1] = dy; dp[o + 2] = dz; dp[o + 3] = pendA[i];
+    ms[o] = fade; ms[o + 1] = 0; ms[o + 2] = seed; ms[o + 3] = running ? Math.min(0.45, sp * 3) : 0;
+    n++;
   }
-  if (blend) n = fillGhosts(sim, blend, field, n, intensity, posed, N, anchors);
-  for (let k = 0; k < sim.arcUsed && n < max; k++) {
-    if (!sim.arcAlive[k]) continue;
-    const rank = sim.arcRank[k];
-    if (rank >= intensity) continue;
-    sim.arcPosition(k, sim.tick + 1, P_);
-    sim.arcPosition(k, sim.tick, A_);
-    const vx = (P_[0] - A_[0]) * 120, vy = (P_[1] - A_[1]) * 120, vz = (P_[2] - A_[2]) * 120;
-    const sp = Math.hypot(vx, vy, vz) || 1;
-    const r = Math.cbrt((3 * sim.arcVol[k]) / (4 * Math.PI));
-    // arc : suit le déplacement de son triangle de départ (comme l'ancre d'un arc du fichier)
-    if (posed) { posed.offset(sim.arcTri[k], 1 / 3, 1 / 3, D_); A_[0] += D_[0]; A_[1] += D_[1]; A_[2] += D_[2]; }
-    if (anchors) { anchors.tri[n] = -1; anchors.uv[n * 2] = 0; anchors.uv[n * 2 + 1] = 0; }
-    field.ids[n] = sim.arcId[k];
-    field.set(n++, A_[0], A_[1], A_[2], r, vx / sp, vy / sp, vz / sp, 1 + Math.min(1.5, sp * 0.4), 1, 0, 0, 0, 1, 1, (hash32(sim.arcId[k]) & 0xffff) / 65535, 0);
+  if (blend && blend.ghosts.length) n = fillGhosts(sim, blend, field, n, intensity, posed, N, anchors);
+  const arcUsed = sim.arcUsed;
+  if (arcUsed > 0) {
+    const arcAlive = sim.arcAlive, arcRank = sim.arcRank, arcVol = sim.arcVol, arcTri = sim.arcTri, arcId = sim.arcId, tick = sim.tick;
+    for (let k = 0; k < arcUsed && n < max; k++) {
+      if (!arcAlive[k]) continue;
+      if (arcRank[k] >= intensity) continue;
+      sim.arcPosition(k, tick + 1, P_);
+      sim.arcPosition(k, tick, A_);
+      const vx = (P_[0] - A_[0]) * 120, vy = (P_[1] - A_[1]) * 120, vz = (P_[2] - A_[2]) * 120;
+      const sp = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
+      const r = Math.cbrt((3 * arcVol[k]) / (4 * Math.PI));
+      // arc : suit le déplacement de son triangle de départ (comme l'ancre d'un arc du fichier)
+      if (posed) { posed.offset(arcTri[k], 1 / 3, 1 / 3, D_); A_[0] += D_[0]; A_[1] += D_[1]; A_[2] += D_[2]; }
+      if (aTri) { aTri[n] = -1; aUV![n * 2] = 0; aUV![n * 2 + 1] = 0; }
+      const aid = arcId[k];
+      fids[n] = aid;
+      const o = n * 4;
+      pr[o] = A_[0]; pr[o + 1] = A_[1]; pr[o + 2] = A_[2]; pr[o + 3] = r;
+      ns[o] = vx / sp; ns[o + 1] = vy / sp; ns[o + 2] = vz / sp; ns[o + 3] = 1 + Math.min(1.5, sp * 0.4);
+      dp[o] = 1; dp[o + 1] = 0; dp[o + 2] = 0; dp[o + 3] = 0;
+      ms[o] = 1; ms[o + 1] = 1; ms[o + 2] = (hash32(aid) & 0xffff) / 65535; ms[o + 3] = 0;
+      n++;
+    }
   }
   field.commit(n);
   return n;
 }
 
-export interface DropSweatLiveOptions {
+export interface DropSweatLiveOptions<S extends LiveSim = DropSim> {
   /** preset de départ (défaut : sweat) */
   preset?: string;
   /** paramètres du solveur par-dessus le preset (repère, mètres, secondes ; la gravité est gérée à part) */
   params?: Partial<DropParams>;
+  /** fabrique de solveur en option (lot 7.2e : ex. `(px, p) => new WasmDropSim(px, p)` après `initSimWasm()`) ; défaut : `DropSim` */
+  createSim?: (px: Proxy, params: Partial<DropParams>) => S;
   /** gravité monde (m/s²) ; défaut (0, −9,81, 0) */
   worldGravity?: Vector3;
   /**
@@ -265,12 +362,12 @@ const MICRO_DENSITY: Record<string, number> = { sweat: 0.12, condensation: 0.6, 
 
 const _q = new Quaternion(), _g = new Vector3(), _p = new Vector3(), _v = new Vector3(), _m = new Matrix4();
 
-export class DropSweatLive {
+export class DropSweatLive<S extends LiveSim = DropSim> {
   readonly host: Mesh;
   readonly proxy: Proxy;
   /** solveur courant (remplacé par `reset()`) */
-  get sim(): DropSim { return this._sim; }
-  private _sim: DropSim;
+  get sim(): S { return this._sim; }
+  private _sim: S;
   readonly field: DropField;
   readonly wet: ReturnType<typeof applyWetness> | null;
   readonly raster: WetMapRasterizer | null;
@@ -306,7 +403,7 @@ export class DropSweatLive {
   get mergeBlend(): MergeBlend { return this.blend; }
   private blend!: MergeBlend;
   private lod = 0;
-  private readonly opts: DropSweatLiveOptions;
+  private readonly opts: DropSweatLiveOptions<S>;
   private readonly lodOpts: ReturnType<typeof lodDefaults>;
   private frostBase: FrostBase | null = null;
   private frostSeeds: Float32Array | null = null;
@@ -335,7 +432,7 @@ export class DropSweatLive {
   private readonly vel = new Vector3();
   private readonly accel = new Vector3();
 
-  constructor(host: Mesh, opts: DropSweatLiveOptions = {}) {
+  constructor(host: Mesh, opts: DropSweatLiveOptions<S> = {}) {
     this.host = host;
     this.opts = opts;
     const warn = opts.onWarning ?? console.warn;
@@ -353,7 +450,7 @@ export class DropSweatLive {
     this.worldRainDirection = opts.worldRainDirection?.clone().normalize() ?? new Vector3(rd[0], rd[1], rd[2]).normalize();
     _v.copy(this.worldRainDirection).applyQuaternion(host.getWorldQuaternion(_q).invert());
     params.rainDir = [_v.x, _v.y, _v.z];
-    this._sim = new DropSim(this.proxy, params);
+    this._sim = this.makeSim(params);
     this.worldGravity = opts.worldGravity?.clone() ?? new Vector3(0, -9.81, 0);
     this.inertia = opts.inertia ?? 0;
     this.lodOpts = lodDefaults(opts.lod);
@@ -469,6 +566,11 @@ export class DropSweatLive {
     }
   }
 
+  /** fabrique un solveur (TS par défaut, ou `opts.createSim` pour WASM) */
+  private makeSim(params: Partial<DropParams>): S {
+    return this.opts.createSim ? this.opts.createSim(this.proxy, params) : (new DropSim(this.proxy, params) as unknown as S);
+  }
+
   /** écouteur du solveur courant : transition des fusions et dépôts d'humidité */
   private listen(): void {
     const sim = this._sim, r = this.raster, blend = (this.blend = new MergeBlend(sim, sim.p.mergeBlend));
@@ -525,8 +627,10 @@ export class DropSweatLive {
     _g.applyQuaternion(_q);
     this.sim.setGravity(_g.x, _g.y, _g.z);
     if (this.posed) {
-      this.poseProxy();
-      this.sim.setPose(this.posed.pos);
+      const outG = this.sim.poseGravityBuffer ? this.sim.poseGravityBuffer() : this.posed.poseG;
+      this.poseProxy(_g.x, _g.y, _g.z, outG);
+      if (this.sim.setPoseGravity) this.sim.setPoseGravity(outG);
+      else this.sim.setPose(this.posed.pos);
     }
     let t1 = performance.now();
     st.poseMs = t1 - t0;
@@ -595,9 +699,8 @@ export class DropSweatLive {
       job.next = end;
     } while (job.next < px.nTris && performance.now() - t0 < budget);
     if (job.next < px.nTris) return;
-    sim.p.rainDir = job.dir;
-    sim.exposure = job.ex;
-    sim.buildRain();
+    if (sim.setRain) sim.setRain(job.dir, job.ex);
+    else { sim.p.rainDir = job.dir; sim.exposure = job.ex; sim.buildRain?.(); }
     this.rainJob = null;
     this.stats.rainRebuilds++;
   }
@@ -607,7 +710,7 @@ export class DropSweatLive {
    * `SkinnedMesh.applyBoneTransform` (bindMatrixInverse · Σ wᵢ · os.matrixWorld · boneInverse · bindMatrix · v), avec la
    * matrice de chaque os composée une fois par image au lieu d'une fois par sommet et par influence.
    */
-  private poseProxy(): void {
+  private poseProxy(gx: number, gy: number, gz: number, outPoseG?: Float64Array): void {
     const sk = this.host as SkinnedMesh, posed = this.posed!, px = this.proxy, R = this.restPos, P = posed.pos;
     // matrices de l'image (après l'AnimationMixer) : os, puis inverse de liaison de l'hôte en mode attaché
     // (ce que fait SkinnedMesh.updateMatrixWorld au rendu)
@@ -622,20 +725,23 @@ export class DropSweatLive {
       M[o + 6] = e[8]; M[o + 7] = e[9]; M[o + 8] = e[10]; M[o + 9] = e[12]; M[o + 10] = e[13]; M[o + 11] = e[14];
     }
     const I = this.skinIdx!, W = this.skinW!, p2s = px.proxyToSource;
-    for (let v = 0; v < px.nVerts; v++) {
+    const nVerts = px.nVerts;
+    for (let v = 0; v < nVerts; v++) {
       const s = p2s[v] * 3, x = R[s], y = R[s + 1], z = R[s + 2];
+      const v4 = v * 4;
       let ox = 0, oy = 0, oz = 0;
-      for (let j = 0; j < 4; j++) {
-        const w = W[v * 4 + j];
-        if (w === 0) continue;
-        const o = I[v * 4 + j] * 12;
-        ox += w * (M[o] * x + M[o + 3] * y + M[o + 6] * z + M[o + 9]);
-        oy += w * (M[o + 1] * x + M[o + 4] * y + M[o + 7] * z + M[o + 10]);
-        oz += w * (M[o + 2] * x + M[o + 5] * y + M[o + 8] * z + M[o + 11]);
-      }
-      P[v * 3] = ox; P[v * 3 + 1] = oy; P[v * 3 + 2] = oz;
+      const w0 = W[v4];
+      if (w0 !== 0) { const o = I[v4] * 12; ox += w0 * (M[o] * x + M[o + 3] * y + M[o + 6] * z + M[o + 9]); oy += w0 * (M[o + 1] * x + M[o + 4] * y + M[o + 7] * z + M[o + 10]); oz += w0 * (M[o + 2] * x + M[o + 5] * y + M[o + 8] * z + M[o + 11]); }
+      const w1 = W[v4 + 1];
+      if (w1 !== 0) { const o = I[v4 + 1] * 12; ox += w1 * (M[o] * x + M[o + 3] * y + M[o + 6] * z + M[o + 9]); oy += w1 * (M[o + 1] * x + M[o + 4] * y + M[o + 7] * z + M[o + 10]); oz += w1 * (M[o + 2] * x + M[o + 5] * y + M[o + 8] * z + M[o + 11]); }
+      const w2 = W[v4 + 2];
+      if (w2 !== 0) { const o = I[v4 + 2] * 12; ox += w2 * (M[o] * x + M[o + 3] * y + M[o + 6] * z + M[o + 9]); oy += w2 * (M[o + 1] * x + M[o + 4] * y + M[o + 7] * z + M[o + 10]); oz += w2 * (M[o + 2] * x + M[o + 5] * y + M[o + 8] * z + M[o + 11]); }
+      const w3 = W[v4 + 3];
+      if (w3 !== 0) { const o = I[v4 + 3] * 12; ox += w3 * (M[o] * x + M[o + 3] * y + M[o + 6] * z + M[o + 9]); oy += w3 * (M[o + 1] * x + M[o + 4] * y + M[o + 7] * z + M[o + 10]); oz += w3 * (M[o + 2] * x + M[o + 5] * y + M[o + 8] * z + M[o + 11]); }
+      const v3 = v * 3;
+      P[v3] = ox; P[v3 + 1] = oy; P[v3 + 2] = oz;
     }
-    posed.update();
+    posed.update(gx, gy, gz, outPoseG);
   }
 
   private trackInertia(dt: number): void {
@@ -661,7 +767,9 @@ export class DropSweatLive {
   /** Repart de zéro : plus de gouttes, carte sèche, temps 0 (mêmes paramètres et même graine). */
   reset(): void {
     const g = this._sim.gravity;
-    this._sim = new DropSim(this.proxy, { ...this._sim.p, gravity: [g[0], g[1], g[2]] });
+    const nextParams = { ...this._sim.p, gravity: [g[0], g[1], g[2]] as [number, number, number] };
+    this._sim.dispose?.();
+    this._sim = this.makeSim(nextParams);
     this.raster?.clear();
     this.listen();
     this.acc = 0;
@@ -676,6 +784,7 @@ export class DropSweatLive {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this._sim.dispose?.();
     if (this.ownsField) { this.host.remove(this.field); this.field.dispose(); }
     if (this.ownsWet) { this.wet?.restore(); this.wetTexture?.dispose(); this.maskTexture?.dispose(); }
     releaseFrostGeometry(this.host, this);

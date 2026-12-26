@@ -7,11 +7,14 @@ import {
   BufferGeometry, BufferAttribute, LatheGeometry, Mesh, MeshStandardMaterial, SkinnedMesh, Skeleton, Bone, Vector2, Vector3,
 } from 'three/webgpu';
 import { RUNNING } from '../../core/src/index.ts';
-import { DropSweatLive, type DropSweatLiveOptions } from '../src/index.ts';
+import { initSimWasm, WasmDropSim } from '../../sim-wasm/src/index.ts';
+import { DropSweatLive, type DropSweatLiveOptions, type LiveSim } from '../src/index.ts';
 
 const MESH = new URL('../../../test-meshes/LeePerrySmith-m.glb', import.meta.url);
+const useWasm = process.argv.includes('--wasm');
+if (useWasm) await initSimWasm();
 
-function bench(name: string, live: DropSweatLive, move: (t: number) => void, warmup = 20, frames = 1200, dt = 1 / 60) {
+function bench<S extends LiveSim>(name: string, live: DropSweatLive<S>, move: (t: number) => void, warmup = 20, frames = 1200, dt = 1 / 60) {
   let t = 0;
   for (let i = 0, n = Math.round(warmup / dt); i < n; i++) { t += dt; move(t); live.host.updateMatrixWorld(); live.update(dt); }
   const ms: number[] = [];
@@ -38,9 +41,13 @@ function bench(name: string, live: DropSweatLive, move: (t: number) => void, war
   );
   const rbn = live.stats.rainRebuilds - rb0;
   if (rbn) console.log(`${''.padEnd(34)} pluie : ${rbn} recalculs d'exposition en ${frames} images (un toutes les ${(frames / rbn).toFixed(0)} images), ${(rainMs / frames).toFixed(3)} ms par image en moyenne`);
+  live.dispose();
 }
 
-const base: DropSweatLiveOptions = { lod: { force: 0 }, maxStepMs: 1e9, wetRes: 512 };
+const base: DropSweatLiveOptions<LiveSim> = {
+  lod: { force: 0 }, maxStepMs: 1e9, wetRes: 512,
+  ...(useWasm ? { createSim: (px, p) => new WasmDropSim(px, p) } : {}),
+};
 
 // canette de l'exemple (live.html)
 {
@@ -62,14 +69,14 @@ if (existsSync(MESH)) {
     if (data.uv0) g.setAttribute('uv', new BufferAttribute(data.uv0.slice(), 2));
     return g;
   };
-  const sweat: DropSweatLiveOptions = { ...base, preset: 'sweat', params: { growthRate: 1.5e-9, seed: 5 } };
+  const sweat: DropSweatLiveOptions<LiveSim> = { ...base, preset: 'sweat', params: { growthRate: 1.5e-9, seed: 5 } };
   {
     const host = new Mesh(geo(), new MeshStandardMaterial());
     bench('Lee, sueur, tête qui tourne', new DropSweatLive(host, sweat), (t) => host.rotation.set(0.4 * Math.sin(0.7 * t), 0.6 * Math.sin(0.4 * t), 0));
   }
   {
     const host = new Mesh(geo(), new MeshStandardMaterial());
-    const rain: DropSweatLiveOptions = { ...base, preset: 'lightRain', params: { seed: 5 }, worldRainDirection: new Vector3(0, -1, 0) };
+    const rain: DropSweatLiveOptions<LiveSim> = { ...base, preset: 'lightRain', params: { seed: 5 }, worldRainDirection: new Vector3(0, -1, 0) };
     bench('Lee, pluie légère, tête qui tourne', new DropSweatLive(host, rain), (t) => host.rotation.set(0.4 * Math.sin(0.7 * t), 0.6 * Math.sin(0.4 * t), 0));
   }
   {

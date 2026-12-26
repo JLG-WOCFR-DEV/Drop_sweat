@@ -264,7 +264,8 @@ pub struct Sim {
     cos_edge: f64,
     pub g: [f64; 3],
     g_len: f64,
-    pose_n: Option<Vec<f64>>,
+    pub pose_n: Vec<f64>,
+    pub has_pose: bool,
     /// tampon de pose écrit par l'hôte (3 par sommet), lu par set_pose
     pub pose_buf: Vec<f64>,
 
@@ -301,6 +302,7 @@ impl Sim {
         let seed = ti32(p.seed);
         let wet = WetGrid::new(p.wet_cell * 1e-3, DT, p.dry_time, record_wet);
         let nv = px.n_verts;
+        let nt = px.n_tris;
         let mut s = Sim {
             px, tick: 0, seed, cap,
             tri: vec![0; cap], u: vec![0.0; cap], v: vec![0.0; cap], vel: vec![0.0; cap * 3], vol: vec![0.0; cap],
@@ -315,7 +317,8 @@ impl Sim {
             site_drop: Vec::new(), site_wait: Vec::new(), site_mask: Vec::new(),
             rain_alias: None, exposure: None, rain_accum: 0.0,
             wet, ledger: Ledger::default(), stats: Stats::default(),
-            c_theta: 1.0, kv: 1.0, cos_edge: 0.0, g: [0.0, -9.81, 0.0], g_len: 9.81, pose_n: None,
+            c_theta: 1.0, kv: 1.0, cos_edge: 0.0, g: [0.0, -9.81, 0.0], g_len: 9.81,
+            pose_n: vec![0.0; nt * 3], has_pose: false,
             pose_buf: vec![0.0; nv * 3],
             rng_emit: Rng::new(seed, 1), rng_dyn: Rng::new(seed, 2), birth_from: -1,
             listen: 0, handle: 0,
@@ -350,10 +353,10 @@ impl Sim {
 
     /// Pose animée : positions déformées dans `pose_buf` (on = true) ou retour au repos.
     pub fn set_pose(&mut self, on: bool) {
-        if !on { self.pose_n = None; return; }
+        if !on { self.has_pose = false; return; }
         let nt = self.px.n_tris;
-        let mut nn = self.pose_n.take().unwrap_or_else(|| vec![0.0; nt * 3]);
         let px = &self.px; let d = &self.pose_buf;
+        let nn = &mut self.pose_n;
         for t in 0..nt {
             let a = px.tri[t * 3] as usize * 3; let b = px.tri[t * 3 + 1] as usize * 3; let c = px.tri[t * 3 + 2] as usize * 3;
             let ux = d[b] - d[a]; let uy = d[b + 1] - d[a + 1]; let uz = d[b + 2] - d[a + 2];
@@ -371,12 +374,12 @@ impl Sim {
             nn[o + 1] = ga * px.e1[o + 1] + gb * px.e2[o + 1] + gc * px.n[o + 1];
             nn[o + 2] = ga * px.e1[o + 2] + gb * px.e2[o + 2] + gc * px.n[o + 2];
         }
-        self.pose_n = Some(nn);
+        self.has_pose = true;
     }
 
     #[inline(always)]
     fn gravity_at(&self, t: usize) -> [f64; 3] {
-        if let Some(n) = &self.pose_n { return [n[t * 3], n[t * 3 + 1], n[t * 3 + 2]]; }
+        if self.has_pose { return [self.pose_n[t * 3], self.pose_n[t * 3 + 1], self.pose_n[t * 3 + 2]]; }
         self.g
     }
 

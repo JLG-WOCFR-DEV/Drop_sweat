@@ -205,6 +205,11 @@ export class DropSim {
     }
   }
 
+  /** Gravité de pose déjà calculée par triangle (3 par triangle, repère de repos) ; évite un second parcours des triangles. */
+  setPoseGravity(poseG: Float64Array | null): void {
+    this.poseN = poseG;
+  }
+
   /** Gravité effective dans le repère de repos du triangle t. */
   private gravityAt(t: number, out: number[]): void {
     if (this.poseN) { out[0] = this.poseN[t * 3]; out[1] = this.poseN[t * 3 + 1]; out[2] = this.poseN[t * 3 + 2]; return; }
@@ -289,6 +294,13 @@ export class DropSim {
     }
     if (total <= 0) { this.rainAlias = null; return; }
     this.rainAlias = { ...buildAlias(w), tris: Int32Array.from(tris), total };
+  }
+
+  /** Remplace la direction de pluie et l'exposition calculée, puis reconstruit la table d'échantillonnage. */
+  setRain(dir: [number, number, number], exposure: Float64Array): void {
+    this.p.rainDir = [dir[0], dir[1], dir[2]];
+    this.exposure = exposure;
+    this.buildRain();
   }
 
   // =====================================================================

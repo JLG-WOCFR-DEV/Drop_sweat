@@ -70,6 +70,16 @@ pub unsafe extern "C" fn ds_step(s: *mut Sim, n: u32) { let s = &mut *s; for _ i
 pub unsafe extern "C" fn ds_set_pose(s: *mut Sim, on: u32) { (*s).set_pose(on != 0); }
 
 #[no_mangle]
+pub unsafe extern "C" fn ds_set_pose_gravity(s: *mut Sim, on: u32) { (*s).has_pose = on != 0; }
+
+#[no_mangle]
+pub unsafe extern "C" fn ds_set_rain(s: *mut Sim, dx: f64, dy: f64, dz: f64) {
+    let s = &mut *s;
+    s.p.rain_dir = [dx, dy, dz];
+    s.build_rain();
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ds_set_gravity(s: *mut Sim, x: f64, y: f64, z: f64) { (*s).set_gravity(x, y, z); }
 
 #[no_mangle]
@@ -135,7 +145,11 @@ pub unsafe extern "C" fn ds_sim_ptr(s: *mut Sim, field: u32) -> *mut u8 {
         27 => s.arc_tri.as_mut_ptr() as *mut u8,
         28 => s.arc_id.as_mut_ptr() as *mut u8,
         30 => s.pose_buf.as_mut_ptr() as *mut u8,
-        31 => s.exposure.as_mut().map_or(core::ptr::null_mut(), |e| e.as_mut_ptr() as *mut u8),
+        31 => {
+            let nt = s.px.n_tris;
+            s.exposure.get_or_insert_with(|| vec![0.0; nt]).as_mut_ptr() as *mut u8
+        }
+        32 => s.pose_n.as_mut_ptr() as *mut u8,
         _ => core::ptr::null_mut(),
     }
 }

@@ -4,7 +4,8 @@ import {
   Vector3, Quaternion, Euler, type BufferGeometry,
 } from 'three/webgpu';
 import { DropSim, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, computeExposure, type DropParams } from '@drop-sweat/core';
-import { DropSweatLive } from '../src/index.ts';
+import { initSimWasm, WasmDropSim } from '../../sim-wasm/src/index.ts';
+import { DropSweatLive, type LiveSim } from '../src/index.ts';
 
 // Sueur rapide : gouttes qui coulent en moins d'une seconde sur un support de 10 cm.
 const FAST: Partial<DropParams> = { siteDensity: 60000, growthRate: 4e-9, siteDelayMin: 0, siteDelayMax: 0.3, seed: 7 };
@@ -12,7 +13,7 @@ const FAST: Partial<DropParams> = { siteDensity: 60000, growthRate: 4e-9, siteDe
 function cylinder(): BufferGeometry { return new CylinderGeometry(0.05, 0.05, 0.12, 32, 12, true); }
 
 /** FNV-1a sur l'état des gouttes vivantes (positions barycentriques, vitesses, volumes). */
-function stateHash(sim: DropSim): number {
+function stateHash(sim: LiveSim): number {
   let h = 0x811c9dc5;
   const mix = (x: number) => { const b = new Uint8Array(new Float64Array([x]).buffer); for (const c of b) h = Math.imul(h ^ c, 16777619) >>> 0; };
   for (let i = 0; i < sim.used; i++) {
@@ -290,5 +291,82 @@ describe('DropSweatLive', () => {
     expect(live.sim.tick).toBe(0);
     expect(live.stats.instances).toBe(0);
     expect(live.raster!.data.every((x) => x <= 0)).toBe(true);
+  });
+
+  it('lot 7.2e : un seul parcours des triangles et solveur WASM optionnel identiques au bit près sur support skinné et pluie', async () => {
+    await initSimWasm();
+    const makeSkinned = () => {
+      const geo = cylinder(), pos = geo.getAttribute('position'), n = pos.count;
+      const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) { const w = Math.min(1, Math.max(0, pos.getY(i) / 0.12 + 0.5)); si[i * 4 + 1] = 1; sw[i * 4] = 1 - w; sw[i * 4 + 1] = w; }
+      geo.setAttribute('skinIndex', new BufferAttribute(si, 4));
+      geo.setAttribute('skinWeight', new BufferAttribute(sw, 4));
+      const b0 = new Bone(), b1 = new Bone(); b0.add(b1); b1.position.y = 0.06;
+      const host = new SkinnedMesh(geo, new MeshStandardMaterial());
+      host.add(b0); host.bind(new Skeleton([b0, b1]));
+      return { host, b0, b1 };
+    };
+
+    // 1. support skinné animé : TS (passe unique setPoseGravity) vs référence setPose(pos) vs WASM (createSim)
+    const sTs = makeSkinned(), sWasm = makeSkinned();
+    const liveTs = new DropSweatLive(sTs.host, { params: FAST, wetness: false, lod: { force: 0 }, maxStepMs: 1e9 });
+    const liveWasm = new DropSweatLive(sWasm.host, {
+      params: FAST, wetness: false, lod: { force: 0 }, maxStepMs: 1e9,
+      createSim: (px, p) => new WasmDropSim(px, p),
+    });
+    const refClassic = new DropSim(liveTs.proxy, { ...DEFAULT_PARAMS, ...PRESETS.sweat, ...FAST });
+    const q = new Quaternion(), g = new Vector3();
+
+    for (let k = 0; k < 180; k++) {
+      const t = (k + 1) * (1 / 60);
+      for (const s of [sTs, sWasm]) {
+        s.host.rotation.set(0.2 * Math.sin(t), 0.3 * t, 0);
+        s.b0.rotation.set(0.3 * Math.sin(0.9 * t), 0, 0.2 * Math.cos(0.7 * t));
+        s.b1.rotation.set(0.5 * Math.sin(1.1 * t), 0.2 * Math.cos(0.6 * t), -0.4 * Math.sin(0.8 * t));
+        s.host.updateMatrixWorld(true);
+      }
+      liveTs.update(1 / 60);
+      liveWasm.update(1 / 60);
+      // référence classique : setPose(deformed) deux passes
+      g.set(0, -9.81, 0).applyQuaternion(sTs.host.getWorldQuaternion(q).invert());
+      refClassic.setGravity(g.x, g.y, g.z);
+      refClassic.setPose(liveTs.posed!.pos);
+      refClassic.step();
+      refClassic.step();
+    }
+    expect(liveTs.sim.tick).toBe(360);
+    expect(liveWasm.sim.tick).toBe(360);
+    expect(liveTs.sim.stateHash(true)).toBe(refClassic.stateHash(true));
+    expect(liveWasm.sim.stateHash(true)).toBe(refClassic.stateHash(true));
+    expect(stateHash(liveWasm.sim)).toBe(stateHash(liveTs.sim));
+    expect(liveWasm.stats.instances).toBe(liveTs.stats.instances);
+    expect(liveWasm.stats.instances).toBeGreaterThan(50);
+    // champ de gouttes identique entre TS et WASM
+    const nInst = liveTs.stats.instances;
+    for (let i = 0; i < nInst * 4; i++) {
+      expect(liveWasm.field.posRadius[i]).toBe(liveTs.field.posRadius[i]);
+      expect(liveWasm.field.normalStretch[i]).toBe(liveTs.field.normalStretch[i]);
+      expect(liveWasm.field.dirPend[i]).toBe(liveTs.field.dirPend[i]);
+      expect(liveWasm.field.misc[i]).toBe(liveTs.field.misc[i]);
+    }
+    liveTs.dispose();
+    liveWasm.dispose();
+
+    // 2. pluie qui tourne : recalcule l'exposition et reste identique au bit près entre TS et WASM
+    const rTs = new Mesh(cylinder(), new MeshStandardMaterial());
+    const rWasm = new Mesh(cylinder(), new MeshStandardMaterial());
+    const optsRain = { preset: 'lightRain', params: { seed: 9 }, wetness: false as const, lod: { force: 0 as const }, worldRainDirection: new Vector3(0, -1, 0), rainBudgetMs: 1e9, maxStepMs: 1e9 };
+    const lRainTs = new DropSweatLive(rTs, optsRain);
+    const lRainWasm = new DropSweatLive(rWasm, { ...optsRain, createSim: (px, p) => new WasmDropSim(px, p) });
+    for (let k = 0; k < 60; k++) {
+      const ang = k === 20 ? Math.PI / 2 : 0;
+      if (ang) { rTs.rotation.z = ang; rWasm.rotation.z = ang; rTs.updateMatrixWorld(); rWasm.updateMatrixWorld(); }
+      lRainTs.update(1 / 60);
+      lRainWasm.update(1 / 60);
+    }
+    expect(lRainWasm.stats.rainRebuilds).toBe(1);
+    expect(lRainWasm.sim.stateHash(true)).toBe(lRainTs.sim.stateHash(true));
+    lRainTs.dispose();
+    lRainWasm.dispose();
   });
 });

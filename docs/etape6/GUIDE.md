@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d, 198 après 7.2e). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -182,7 +182,8 @@ Cocher ici, détailler dans le journal.
 | 7.2a Shader Unreal et hachage UV négatives | fait le 26 décembre : `[branch]` uniformes dans `MF_DropSweat_Wetness` (`plant × 50` p2 humidité `+0,315` → `+0,196 ms`, moy. `-50 %`), `asuint(int(Seed))` HLSL et `.toInt()` TSL (`UV - 3` sans grille périodique) |
 | 7.2d Distance à la boîte englobante | fait le 26 décembre : boîte locale orientée pour les supports statiques (et boîte monde pour les squelettiques) en Three.js et Unreal ; visite Web, `distance-normal` (3 moteurs identiques au millième) et Raider (`vitre` `2,328`, `appui` `2,669 px/mm`, niveau 1) |
 | 7.2b Envoi des instances selon la distance | fait le 26 décembre : `DropSweat.UploadPixels = 0,25` px dans `DropSweatComponent`, vecteurs de mouvement exacts (0 vitesse résiduelle contre 19 327 avant), `-66 %` d'écritures sur `ledge` à 100 cm, `-26 %` sur `plant × 50` (`update_ms` `-15 %`, `full - bare` `+1,52 ms` moy. encore > 1,0 ms) |
-| **7.2e à 7.6** | **lot suivant : 7.2e** (mode live Web : un seul parcours des triangles par image, puis WASM en option), puis 7.2c si nécessaire. Voir [7-suite.md](7-suite.md) |
+| 7.2e Mode live Web (passe unique et WASM) | fait le 26 décembre : passe unique sur les triangles (`PosedProxy.update` + `setPoseGravity`), `fillFromSim` / `MergeBlend` / `WetMapRasterizer` accélérés sans changer un bit, solveur WASM optionnel (`createSim`). `Lee skinné (2 os)` : `7,68` → `4,81 ms` TS et **`3,37 ms`** WASM (< 4 ms) |
+| **7.2c, 7.1, 7.3 à 7.6** | **suites possibles :** 7.2c (niveau 1 Unreal à mi-cadence, dernier recours pour `plant × 50`), ou passer à 7.1 / 7.3 / 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 
@@ -286,6 +287,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Support agrandi k fois et vu k fois plus loin = même image | `robustness.test.ts`, `DropSweat.Robust.HostScale` |
 | Support plat, tourné ou retourné : la caméra dans la sphère englobante garde la vraie distance à la boîte | `player.test.ts`, `DropSweat.LodBoxDistance` |
 | Tolérance d'envoi des instances : erreur écran ≤ 0,25 px et vecteurs de mouvement exacts (0 vitesse résiduelle sur instance immobile) | `DropSweat.Upload.PixelTolerance` |
+| Mode live : passe unique `setPoseGravity` et solveur WASM optionnel identiques au bit près à `DropSim.setPose` sur support skinné et pluie | `live.test.ts` (7.2e) |
 | Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |
 | Pause et pas à pas du givre, mêmes compteurs sur les deux moteurs Web, retour au rendu normal des deux côtés du rideau | `pnpm test:diagnostic`, `run-studio.mjs` |
 | Un fichier refusé n'arrête rien ; un autre support efface l'ancien fichier du panneau | `run-studio.mjs --reprises` |
