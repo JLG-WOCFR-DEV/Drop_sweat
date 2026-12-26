@@ -4199,3 +4199,22 @@ tourne seulement quand le diagnostic est ouvert ou demandé. Aucun changement de
 
 Pas de mesure de performance ni de recette Unreal. Le plan divise la suite en lots 6.7b à 6.7f. La copie target/B67, modifiée et restée
 à 56b4f07, est conservée. Aucun verdict de livraison B.
+
+## 2026-12-26 | Lot 6.7b. Contrôle du montage des films
+
+Le montage prenait la longueur de la piste la plus courte et toutes les pistes présentes. Reproduction sur des copies de la corniche
+dans target/film67-essai, six images WebGPU et cinq Unreal. Le montage initial réussissait avec cinq images.
+
+Le lanceur transmet désormais les moteurs et le nombre d'images attendus. Un échec de capture arrête le montage.
+Le monteur vérifie les noms successifs, le décodage et la longueur déclarée du MP4 avant de remplacer le résultat précédent.
+Le catalogue des cadrages reste disponible. Le nouveau fichier prises.json distingue les prises réalisées.
+
+- Test local temporaire sur copies des images de pierre-normal. Cinq refus attendus obtenus (piste courte avec et sans arguments,
+  trou dans la numérotation à longueurs égales, fichier illisible, piste absente). Le MP4 et la planche précédents restent intacts.
+  Une, deux et trois pistes valides donnent six images décodées, de largeur 800, 1600 et 2400 pixels. Pistes non demandées ignorées.
+  Le premier script de contrôle a buté sur la console Windows en CP1252. Rejoué avec PYTHONUTF8=1.
+- `node tools/film/film.mjs --only pierre --engines webgpu,webgl2 --frames 8 --skip-build` réussi dans Chrome sans fenêtre.
+  Sortie tools/film/out/essai-1798243735124. Deux pistes normales de huit images, 835 gouttes à la fin, une piste lente WebGPU de huit images.
+  `node --check tools/film/film.mjs` et `pnpm lint` réussis.
+- Essai de l'outil avec le consommateur Web déjà construit. Pas de nouvelle exécution Unreal, de film long, ni de mesure GPU.
+  Les prises de la vitre et de la canette restent à construire en 6.7d. Prochain lot 6.7c, distribution.

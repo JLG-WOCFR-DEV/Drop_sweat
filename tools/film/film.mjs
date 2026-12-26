@@ -1,6 +1,6 @@
 // Films côte à côte WebGPU | Unreal | WebGL2 (jalon 6.7) : même modèle, même boucle, même caméra, mêmes instants, pas fixe.
 //   node tools/film/film.mjs [--only pierre,feuille] [--engines webgpu,webgl2,ue] [--speeds normal,lent] [--skip-build]
-//     [--ue <DropSweatHost.exe empaqueté en Development>] [--out <dossier>]
+//     [--ue <DropSweatHost.exe empaqueté en Development>] [--out <dossier>] [--frames 12 pour un essai court]
 // Vitesse normale : 30 images par seconde de boucle. « lent » (× 0,1) : 300 images par seconde de boucle, relues à 30.
 // Images dans <out>/<séquence>-<vitesse>/<moteur>/f0000.*, montage par tools/film/montage.py (Python, OpenCV).
 // Prérequis : pnpm assets, puis unreal/build.ps1 -Build -Content -Package -Config Development. Toujours sans fenêtre.
@@ -16,9 +16,10 @@ const root = resolve(here, '../..');
 const consumer = join(root, 'tools/dist-check/web-consumer');
 const args = process.argv.slice(2);
 const opt = (n, d) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : d; };
-const out = resolve(opt('out', join(here, 'out')));
+const defaultOut = args.includes('--frames') ? join(here, 'out', `essai-${Date.now()}`) : join(here, 'out');
+const out = resolve(opt('out', defaultOut));
 const engines = opt('engines', 'webgpu,webgl2,ue').split(',');
-const speeds = opt('speeds', 'normal,lent').split(',');
+const speeds = opt('speeds', engines.length === 1 && engines[0] === 'webgl2' ? 'normal' : 'normal,lent').split(',');
 const ueExe = resolve(opt('ue', join(root, 'unreal/Packaged/Development/Windows/DropSweatHost.exe')));
 
 // cam : œil puis cible, mètres, repère du glTF ; t : instant de départ dans la boucle ; clés « temps du film : valeur »
@@ -35,7 +36,23 @@ const SEQUENCES = {
     normal: { t: 3, n: 300, frost: '0:0,1:0,5:0.85,6:0.85,9:0' }, lent: { t: 7, n: 600, frost: '0:0,0.9:0.7,1.1:0.7,2:0' } },
 };
 const only = opt('only', Object.keys(SEQUENCES).join(',')).split(',');
+for (const [label, values, allowed] of [
+  ['moteurs', engines, ['webgpu', 'webgl2', 'ue']], ['vitesses', speeds, ['normal', 'lent']], ['séquences', only, Object.keys(SEQUENCES)],
+]) {
+  if (new Set(values).size !== values.length || values.some((v) => !allowed.includes(v))) {
+    throw new Error(`Liste de ${label} invalide : ${values.join(', ')}`);
+  }
+}
 const jobs = only.flatMap((name) => speeds.map((speed) => ({ id: `${name}-${speed}`, ...SEQUENCES[name], ...SEQUENCES[name][speed], hz: speed === 'lent' ? 300 : 30 })));
+if (args.includes('--frames')) {
+  const limit = Number(opt('frames'));
+  if (!Number.isInteger(limit) || limit < 2) throw new Error('--frames demande un entier supérieur ou égal à 2.');
+  for (const job of jobs) job.n = Math.min(job.n, limit);
+}
+// Le contrôle WebGL2 porte sur la vitesse normale. Ne jamais reprendre une ancienne piste du dossier.
+const tracks = (hz) => ['webgpu', 'ue', 'webgl2'].filter((e) => engines.includes(e) && (e !== 'webgl2' || hz === 30));
+if (jobs.some((job) => !tracks(job.hz).length)) throw new Error('Le ralenti demande WebGPU ou Unreal. Pour WebGL2 seul, utiliser --speeds normal.');
+console.log(`Dossier des films : ${out}`);
 
 const track = (keys) => keys?.split(',').map((k) => k.split(':').map(Number));
 const at = (keys, t) => {
@@ -73,7 +90,7 @@ if (web.length) {
   await Promise.all(web.map(async (engine) => {
     const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--use-angle=d3d11'] });
     for (const job of jobs) {
-      if (engine === 'webgl2' && job.hz === 300) continue; // contrôle WebGL2 : vitesse normale seulement
+      if (!tracks(job.hz).includes(engine)) continue;
       const dir = folder(job, engine), t0 = Date.now();
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
       const errors = [];
@@ -111,14 +128,21 @@ if (engines.includes('ue')) {
     const lines = existsSync(log) ? readFileSync(log, 'utf8').split(/\r?\n/).filter((l) => l.includes('film :')).map((l) => l.split('film : ')[1]) : [];
     const last = existsSync(`${dir}/f${String(job.n - 1).padStart(4, '0')}.png`);
     console.log(`${job.id} ue : code ${code}, ${last ? 'complet' : 'INCOMPLET'}, ${lines.join(' ; ')}, ${((Date.now() - t0) / 1000).toFixed(0)} s`);
-    if (!last) process.exitCode = 1;
+    if (code !== 0 || !last) process.exitCode = 1;
   };
   const queue = [...jobs]; // deux jeux à la fois : pas fixe, la charge ne change pas les images
   await Promise.all([0, 1].map(async () => { while (queue.length) await film(queue.shift()); }));
 }
 
-writeFileSync(join(out, 'cadrages.json'), `${JSON.stringify(SEQUENCES, null, 1)}\n`);
+if (process.exitCode) throw new Error('Capture en échec. Montage annulé.');
 await Promise.all(jobs.map((job) => new Promise((done) => {
-  execFile('python', [join(here, 'montage.py'), join(out, job.id)], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } },
+  execFile('python', [join(here, 'montage.py'), join(out, job.id), '--frames', String(job.n), '--engines', ...tracks(job.hz)], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } },
     (e, stdout, stderr) => { console.log((stdout || stderr || String(e)).trim()); if (e) process.exitCode = 1; done(); });
 })));
+if (!process.exitCode) {
+  const takes = jobs.map(({ id, n, hz, t, cam, files, frost, dryness }) => ({
+    id, frames: n, hz, t, cam, files, frost, dryness, engines: tracks(hz),
+  }));
+  writeFileSync(join(out, 'cadrages.json'), `${JSON.stringify(SEQUENCES, null, 1)}\n`);
+  writeFileSync(join(out, 'prises.json'), `${JSON.stringify(takes, null, 1)}\n`);
+}

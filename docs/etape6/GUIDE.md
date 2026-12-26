@@ -173,8 +173,9 @@ Cocher ici, détailler dans le journal.
 | 6.9d Lecteur Web et mode live | fait le 25 décembre |
 | 6.9e Studio | fait le 25 décembre : neuf défauts corrigés, un contrôle pour chacun |
 | 6.7a Diagnostic et scènes de test | fait le 26 décembre. Touche D, pas à pas, sept essais, rapport JSON |
-| **6.7b Fiabilité des films** | **lot suivant**. Contrôler les pistes avant le montage |
-| 6.7c à 6.7f Livraison B | [ordre et critères](6.7-recette.md#lots). Bancs seulement avec l'accord de l'utilisateur |
+| 6.7b Fiabilité des films | fait le 26 décembre. Contrôle du nombre et de l'ordre des images, essais courts avec `--frames` |
+| **6.7c Distribution** | **lot suivant**. Repartir du même commit propre sur le Web et dans Unreal |
+| 6.7d à 6.7f Livraison B | [ordre et critères](6.7-recette.md#lots). Bancs seulement avec l'accord de l'utilisateur |
 | 7.1 à 7.6 | après la livraison B, voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
