@@ -16,5 +16,5 @@ const run = (cmd) => new Promise((done, fail) => {
   });
 });
 
-await Promise.all(['pnpm --filter example-minimal assets', 'pnpm -w plant', 'pnpm -w envmap', 'pnpm -w character'].map(run));
+await Promise.all(['pnpm --filter example-minimal assets', 'pnpm -w plant', 'pnpm -w envmap', 'pnpm -w character', 'pnpm -w film:assets'].map(run));
 await Promise.all(['pnpm -w character --anim', 'pnpm -w character --uv', 'pnpm -w character --mask'].map(run)); // variantes du même personnage

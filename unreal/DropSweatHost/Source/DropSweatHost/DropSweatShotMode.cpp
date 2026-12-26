@@ -157,6 +157,9 @@ void ADropSweatShotMode::StartPlay()
 	const bool bCharLook = bCharacter || bStaticChar;
 	// plant (jalon 5.6) : plante à feuilles sous la pluie (pnpm plant), givre et buée en option
 	const bool bPlant = Scene == TEXT("plant");
+	// can / glass (lot 6.7d) : canette avec buée balayée, vitre verticale devant fond contrasté
+	const bool bCan = Scene == TEXT("can");
+	const bool bGlass = Scene == TEXT("glass");
 	// -DropSweatBinding=/Game/…/DSB_X (lot 6.3b) : n'importe quelle liaison, cadrée sur son maillage ; instants par défaut
 	// à 45 et 85 % de la boucle
 	FString BindingArg;
@@ -167,7 +170,7 @@ void ADropSweatShotMode::StartPlay()
 	TimesArg.ParseIntoArray(Parts, TEXT(","));
 	for (const FString& P : Parts) Times.Add(FCString::Atof(*P));
 	bAnim = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAnim"));
-	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : bPlant ? TEXT("ue-plant") : TEXT("ue");
+	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : bPlant ? TEXT("ue-plant") : bCan ? TEXT("ue-can") : bGlass ? TEXT("ue-glass") : TEXT("ue");
 	if (bBindingScene) Prefix = TEXT("ue-bind-") + FPackageName::GetShortName(FPackageName::ObjectPathToPackageName(BindingArg));
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatBench="), BenchFrames);
 	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatBench")) && BenchFrames <= 0) BenchFrames = 600;
@@ -226,7 +229,10 @@ void ADropSweatShotMode::StartPlay()
 		: bMasked ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterMask.DSB_CharacterMask")
 		: bCharacter ? TEXT("/Game/DropSweatDemo/Character/DSB_Character.DSB_Character")
 		: bStaticChar ? TEXT("/Game/DropSweatDemo/Character/DSB_CharacterStatic.DSB_CharacterStatic")
-		: bPlant ? TEXT("/Game/DropSweatDemo/Plant/DSB_PlantLeafRain.DSB_PlantLeafRain") : TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
+		: bPlant ? TEXT("/Game/DropSweatDemo/Plant/DSB_PlantLeafRain.DSB_PlantLeafRain")
+		: bCan ? TEXT("/Game/DropSweatDemo/Can/DSB_CanCondensation.DSB_CanCondensation")
+		: bGlass ? TEXT("/Game/DropSweatDemo/Glass/DSB_GlassRain.DSB_GlassRain")
+		: TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
 	// liaison quelconque : squelettique si son maillage l'est, clip <maillage>_Anim facultatif (nom donné par Interchange)
 	const bool bSkeletal = bCharacter || (bBindingScene && Cast<USkeletalMesh>(MeshObject));
@@ -285,10 +291,27 @@ void ADropSweatShotMode::StartPlay()
 	// support : matériau hôte d'exemple (fonction d'humidité), piloté par le composant
 	if (UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost")))
 	{
-		// personnage : instance à la couleur de peau ; plante : matériau à nervures générés par le commandlet
+		// personnage : instance à la couleur de peau ; plante : matériau à nervures ; canette : rouge métallique
 		UMaterialInterface* Skin = bCharLook ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn)
-			: bPlant ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Plant/M_DropSweat_Leaf.M_DropSweat_Leaf"), nullptr, LOAD_NoWarn) : nullptr;
+			: bPlant ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Plant/M_DropSweat_Leaf.M_DropSweat_Leaf"), nullptr, LOAD_NoWarn)
+			: bCan ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Can/MI_DropSweat_Can.MI_DropSweat_Can"), nullptr, LOAD_NoWarn) : nullptr;
 		HostMesh->SetMaterial(0, Skin ? Skin : Host);
+	}
+	if (bCan)
+	{
+		if (UMaterialInstanceDynamic* Mid = HostMesh->CreateAndSetMaterialInstanceDynamic(0))
+		{
+			Mid->SetScalarParameterValue(TEXT("DropSweat_MicroDensity"), 0.6f);
+			Mid->SetScalarParameterValue(TEXT("DropSweat_Porosity"), 0.1f);
+		}
+		Drops->Condensation = 1.f;
+		Drops->FogAge = 20.f;
+	}
+	if (bGlass)
+	{
+		// vitre : panneau opaque caché pour laisser voir le fond damier contrasté à travers la réfraction des gouttes
+		HostMesh->SetVisibility(false, false);
+		Drops->bPauseWhenNotRendered = false;
 	}
 	// -DropSweatMicro=densité : micro-condensation du support (MID repris par le composant), pour voir le masque
 	float Micro = -1.f;
@@ -475,8 +498,27 @@ void ADropSweatShotMode::StartPlay()
 	// vue « close » sur les feuilles basses
 	const bool bClose = bPlant && FParse::Param(FCommandLine::Get(), TEXT("DropSweatClose"));
 	if (bClose) Prefix += TEXT("-close");
-	FVector Eye = bCharLook ? ToUE(0.55, 0.55, 1.15) : bClose ? ToUE(0.08, 0.22, 0.2) : bPlant ? ToUE(0.1, 0.42, 0.46) : ToUE(0.12, 0.04, 0.25);
-	FVector Target = bCharLook ? ToUE(0, 0.37, 0) : bPlant ? ToUE(0, 0.18, 0) : ToUE(0, 0, 0.02);
+	FVector Eye = bCharLook ? ToUE(0.55, 0.55, 1.15) : bClose ? ToUE(0.08, 0.22, 0.2) : bPlant ? ToUE(0.1, 0.42, 0.46)
+		: bCan ? ToUE(0.0, 0.01, 0.14) : bGlass ? ToUE(0.0, 0.0, 0.26) : ToUE(0.12, 0.04, 0.25);
+	FVector Target = bCharLook ? ToUE(0, 0.37, 0) : bPlant ? ToUE(0, 0.18, 0) : (bCan || bGlass) ? ToUE(0, 0, 0) : ToUE(0, 0, 0.02);
+	if (bGlass)
+	{
+		// fond contrasté damier 22 cm derrière la vitre pour lire la réfraction des gouttes
+		if (UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")))
+		{
+			const FVector BackPos = ToUE(0.0, 0.0, -0.22);
+			const FRotator BackRot = FQuat::FindBetweenNormals(FVector::UpVector, (Eye - BackPos).GetSafeNormal()).Rotator();
+			AStaticMeshActor* Backdrop = World->SpawnActor<AStaticMeshActor>(BackPos, BackRot);
+			Backdrop->SetMobility(EComponentMobility::Movable);
+			UStaticMeshComponent* BC = Backdrop->GetStaticMeshComponent();
+			BC->SetStaticMesh(Plane);
+			BC->SetWorldScale3D(FVector(0.9f, 0.9f, 1.f));
+			if (UMaterialInterface* Grid = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial")))
+			{
+				BC->SetMaterial(0, Grid);
+			}
+		}
+	}
 	if (bBindingScene)
 	{
 		// liaison quelconque : sphère englobante du maillage vue de trois quarts (repère du bake : +y en haut, +z devant),
@@ -523,8 +565,31 @@ void ADropSweatShotMode::StartPlay()
 	}
 #endif
 	CameraActor = CamC->GetOwner();
+	FilmTarget = Target;
 	SweepTarget = Target;
 	SweepAxis = (Eye - Target).GetSafeNormal();
+	bFilmAutoLod = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAutoLod"));
+	bFilmWetLod2 = FParse::Param(FCommandLine::Get(), TEXT("DropSweatWetMapAtLod2"));
+	// -DropSweatCamPath=t:ex,ey,ez,tx,ty,tz;… (lot 6.7d) : trajectoire de caméra en mètres glTF
+	FString CamPathArg;
+	if (FParse::Value(FCommandLine::Get(), TEXT("DropSweatCamPath="), CamPathArg, false))
+	{
+		TArray<FString> Entries;
+		CamPathArg.ParseIntoArray(Entries, TEXT(";"));
+		for (const FString& E : Entries)
+		{
+			FString Ts, Vs;
+			if (!E.Split(TEXT(":"), &Ts, &Vs)) continue;
+			TArray<FString> V;
+			Vs.ParseIntoArray(V, TEXT(","));
+			if (V.Num() != 6) continue;
+			FFilmCamKey K;
+			K.T = FCString::Atof(*Ts);
+			K.Eye = ToUE(FCString::Atod(*V[0]), FCString::Atod(*V[1]), FCString::Atod(*V[2]));
+			K.Target = ToUE(FCString::Atod(*V[3]), FCString::Atod(*V[4]), FCString::Atod(*V[5]));
+			FilmCamPath.Add(K);
+		}
+	}
 	if (Body || Niagara)
 	{
 		// retard au squelette, mesuré après tous les ticks d'acteurs : trame du composant contre une réévaluation sur la
@@ -950,6 +1015,30 @@ float ADropSweatShotMode::FilmValue(const TArray<FVector2f>& Keys, float T)
 	return Keys.Last().Y;
 }
 
+void ADropSweatShotMode::ApplyFilmCam(float T)
+{
+	if (!FilmCamPath.Num() || !CameraActor.IsValid()) return;
+	FVector Eye = FilmCamPath[0].Eye, Target = FilmCamPath[0].Target;
+	if (T >= FilmCamPath.Last().T) { Eye = FilmCamPath.Last().Eye; Target = FilmCamPath.Last().Target; }
+	else
+	{
+		for (int32 I = 1; I < FilmCamPath.Num(); ++I)
+		{
+			if (T <= FilmCamPath[I].T)
+			{
+				const FFilmCamKey& A = FilmCamPath[I - 1];
+				const FFilmCamKey& B = FilmCamPath[I];
+				const float F = FMath::Clamp((T - A.T) / FMath::Max(B.T - A.T, 1e-6f), 0.f, 1.f);
+				Eye = FMath::Lerp(A.Eye, B.Eye, F);
+				Target = FMath::Lerp(A.Target, B.Target, F);
+				break;
+			}
+		}
+	}
+	FilmTarget = Target;
+	CameraActor->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
+}
+
 void ADropSweatShotMode::StartFilm()
 {
 	auto Read = [](const TCHAR* Name, TArray<FVector2f>& Keys)
@@ -967,12 +1056,16 @@ void ADropSweatShotMode::StartFilm()
 	Read(TEXT("DropSweatFilmFrost="), FilmFrost);
 	Read(TEXT("DropSweatFilmDryness="), FilmDryness);
 	GNearClippingPlane = 0.5f; // les gros plans passent sous les 10 cm du réglage par défaut
+	Drops->ForcedLod = bFilmAutoLod ? -1 : 0;
+	Drops->bWetMapAtLod2 = bFilmWetLod2;
 	Drops->PrepareFrost();
 	Drops->bAutoPlay = false;
 	Drops->Seek(Times.Num() ? Times[0] : 0.f);
 	if (Body && Drops->GetClipTime() >= 0.f) Body->SetPosition(Drops->GetClipTime(), false);
 	if (FilmFrost.Num()) Drops->Frost = FilmValue(FilmFrost, 0.f);
 	if (FilmDryness.Num()) Drops->Dryness = FilmValue(FilmDryness, 0.f);
+	ApplyFilmCam(0.f);
+	FilmLog.Reset();
 }
 
 void ADropSweatShotMode::TickFilm(float DeltaSeconds)
@@ -989,6 +1082,8 @@ void ADropSweatShotMode::TickFilm(float DeltaSeconds)
 	}
 	if (Index >= FilmFrames)
 	{
+		const FString Json = TEXT("[\n") + FString::Join(FilmLog, TEXT(",\n")) + TEXT("\n]\n");
+		FFileHelper::SaveStringToFile(Json, *(OutDir / TEXT("frames.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 		UE_LOG(LogDropSweatShot, Display, TEXT("film : fin à τ %.3f s, %d gouttes, retard max au squelette %.3g cm (image %d)"), Drops->LoopTime, Drops->GetStatInstances(), MaxLag, SkinnedFrames);
 		FilmFrames = 0;
 		Drops = nullptr;
@@ -998,6 +1093,10 @@ void ADropSweatShotMode::TickFilm(float DeltaSeconds)
 	const float T = Index * DeltaSeconds;
 	if (FilmFrost.Num()) Drops->Frost = FilmValue(FilmFrost, T);
 	if (FilmDryness.Num()) Drops->Dryness = FilmValue(FilmDryness, T);
+	ApplyFilmCam(T);
+	const double DistM = CameraActor.IsValid() ? FVector::Dist(CameraActor->GetActorLocation(), FilmTarget) * 0.01 : 0.0;
+	FilmLog.Add(FString::Printf(TEXT("  {\"i\":%d,\"t\":%.4f,\"tau\":%.4f,\"drops\":%d,\"lod\":%d,\"pxPerMm\":%.3f,\"dist\":%.3f}"),
+		Index, T, Drops->LoopTime, Drops->GetStatInstances(), Drops->GetLod(), Drops->GetStatPxPerMm(), DistM));
 	FScreenshotRequest::RequestScreenshot(FPaths::Combine(OutDir, FString::Printf(TEXT("f%04d.png"), Index)), false, false);
 }
 

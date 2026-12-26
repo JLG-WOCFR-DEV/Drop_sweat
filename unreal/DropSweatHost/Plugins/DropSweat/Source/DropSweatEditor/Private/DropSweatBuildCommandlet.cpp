@@ -507,6 +507,39 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		}
 	}
 
+	// ---------------------------------------------------------------- canette et vitre pour les films (lot 6.7d)
+	auto ImportFilmSupport = [&](const FString& Label, const FString& GlbRel, const FString& DsweatRel, const FString& SubDir, const TCHAR* MeshName, const TCHAR* AssetName, const TCHAR* BindName)
+	{
+		const FString GlbPath = RepoPath(*GlbRel);
+		const FString DsPath = RepoPath(*DsweatRel);
+		if (!FPaths::FileExists(GlbPath) || !FPaths::FileExists(DsPath))
+		{
+			UE_LOG(LogDropSweatBuild, Warning, TEXT("%s absent (%s) : lancer « pnpm film:assets »"), *Label, *GlbPath);
+			return;
+		}
+		const FString SubDest = Dest / SubDir;
+		UStaticMesh* Mesh = FindFirst<UStaticMesh>(Import(GlbPath, SubDest, MeshName));
+		UDropSweatAsset* Asset = FindFirst<UDropSweatAsset>(Import(DsPath, SubDest, AssetName));
+		if (!Mesh || !Asset || !Asset->IsValidFile())
+		{
+			UE_LOG(LogDropSweatBuild, Error, TEXT("%s : maillage %s, boucle %s"), *Label, *GetPathNameSafe(Mesh), *GetPathNameSafe(Asset));
+			++Errors;
+			return;
+		}
+		Errors += DisableNaniteWithoutUsage(Mesh);
+		if (Asset->WetTexture) Errors += SaveAsset(Asset->WetTexture) ? 0 : 1;
+		Errors += BindAndSave(Asset, Mesh, SubDest / BindName);
+		UE_LOG(LogDropSweatBuild, Display, TEXT("%s : %s, boucle %.1f s, %d pistes"), *Label, *Mesh->GetPathName(), Asset->LoopDuration, Asset->NumTracks);
+	};
+	ImportFilmSupport(TEXT("canette"), TEXT("tools/film/out/assets/can.glb"), TEXT("tools/film/out/assets/can-condensation.dsweat"),
+		TEXT("Can"), TEXT("SM_Can"), TEXT("DS_CanCondensation"), TEXT("DSB_CanCondensation"));
+	if (FPaths::FileExists(RepoPath(TEXT("tools/film/out/assets/can.glb"))))
+	{
+		if (!BuildSkinMaterial(Dest / TEXT("Can/MI_DropSweat_Can"), FColor(0xb8, 0x30, 0x30), 0.35f)) ++Errors;
+	}
+	ImportFilmSupport(TEXT("vitre"), TEXT("tools/film/out/assets/glass.glb"), TEXT("tools/film/out/assets/glass-rain.dsweat"),
+		TEXT("Glass"), TEXT("SM_Glass"), TEXT("DS_GlassRain"), TEXT("DSB_GlassRain"));
+
 	// ---------------------------------------------------------------- banc de charge (lot 6.3d)
 	Errors += BuildBenchMaterials(Dest / TEXT("Bench"), bCompile);
 

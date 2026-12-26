@@ -106,7 +106,14 @@ private:
 	int32 FilmFrames = 0;
 	TArray<FVector2f> FilmFrost;
 	TArray<FVector2f> FilmDryness;
+	struct FFilmCamKey { float T = 0.f; FVector Eye = FVector::ZeroVector; FVector Target = FVector::ZeroVector; };
+	TArray<FFilmCamKey> FilmCamPath;
+	TArray<FString> FilmLog;
+	FVector FilmTarget = FVector::ZeroVector;
+	bool bFilmAutoLod = false;
+	bool bFilmWetLod2 = false;
 	static float FilmValue(const TArray<FVector2f>& Keys, float T);
+	void ApplyFilmCam(float T);
 	void StartFilm();
 	void TickFilm(float DeltaSeconds);
 
