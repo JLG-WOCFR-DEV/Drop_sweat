@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -36,7 +36,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7`, `-DropSweatHaze=0.6` (brume plein écran, éditeur seulement), `-DropSweatDof=1.4,300` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -175,8 +175,9 @@ Cocher ici, détailler dans le journal.
 | 6.7a Diagnostic et scènes de test | fait le 26 décembre. Touche D, pas à pas, sept essais, rapport JSON |
 | 6.7b Fiabilité des films | fait le 26 décembre. Contrôle du nombre et de l'ordre des images, essais courts avec `--frames` |
 | 6.7c Distribution | fait le 26 décembre sur `a924dcd` : clone neuf, paquet Web, Unreal Development et Shipping, avec et sans Niagara |
-| **6.9f Goutte qui saute en gelant** | **lot suivant**, avant les films : [fiche](6.9-corrections.md#69f--goutte-qui-saute-en-gelant) |
-| 6.7d à 6.7f Livraison B | [ordre et critères](6.7-recette.md#lots). Bancs seulement avec l'accord de l'utilisateur |
+| 6.9f Goutte qui saute en gelant | fait le 26 décembre : écart au point d'appui gardé dans le repère du triangle (Web et Unreal) ; `lagFrames` vide dans le témoin |
+| **6.7d Films et captures** | **lot suivant**. Compléter les prises et les regarder ([6.7-recette.md](6.7-recette.md#lots)) |
+| 6.7e à 6.7f Livraison B | [ordre et critères](6.7-recette.md#lots). Bancs seulement avec l'accord de l'utilisateur |
 | 7.1 à 7.6 | après la livraison B, voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal

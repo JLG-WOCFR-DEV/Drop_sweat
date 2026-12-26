@@ -150,6 +150,9 @@ interface Frozen {
   v: number;
   dirA: number;
   dirB: number;
+  offA: number;
+  offB: number;
+  offN: number;
   thawStart: number;
 }
 
@@ -187,14 +190,18 @@ const _t1 = new Float64Array(3), _t2 = new Float64Array(3);
 function evalFrozenOnSurface(f: Frozen, surface: FrostSurface): void {
   surface.position(f.tri, f.u, f.v, _p);
   surface.normal(f.tri, f.u, f.v, _n);
-  f.data[0] = _p[0]; f.data[1] = _p[1]; f.data[2] = _p[2];
   f.data[4] = _n[0]; f.data[5] = _n[1]; f.data[6] = _n[2];
   if (triBasis(surface, f.tri, _n, _t1, _t2)) {
+    f.data[0] = _p[0] + f.offA * _t1[0] + f.offB * _t2[0] + f.offN * _n[0];
+    f.data[1] = _p[1] + f.offA * _t1[1] + f.offB * _t2[1] + f.offN * _n[1];
+    f.data[2] = _p[2] + f.offA * _t1[2] + f.offB * _t2[2] + f.offN * _n[2];
     const dx = f.dirA * _t1[0] + f.dirB * _t2[0];
     const dy = f.dirA * _t1[1] + f.dirB * _t2[1];
     const dz = f.dirA * _t1[2] + f.dirB * _t2[2];
     const dl = Math.hypot(dx, dy, dz) || 1;
     f.data[8] = dx / dl; f.data[9] = dy / dl; f.data[10] = dz / dl;
+  } else {
+    f.data[0] = _p[0]; f.data[1] = _p[1]; f.data[2] = _p[2];
   }
 }
 
@@ -334,17 +341,22 @@ export class FrostHold {
           const data = new Float32Array(16);
           data.set(pr.subarray(o, o + 4), 0); data.set(ns.subarray(o, o + 4), 4); data.set(dp.subarray(o, o + 4), 8); data.set(m.subarray(o, o + 4), 12);
           data[15] = 0; // plus d'asymétrie de glisse
-          let dirA = 1, dirB = 0;
+          let dirA = 1, dirB = 0, offA = 0, offB = 0, offN = 0;
           if (tri >= 0 && surface) {
+            surface.position(tri, u, v, _p);
             surface.normal(tri, u, v, _n);
             if (triBasis(surface, tri, _n, _t1, _t2)) {
               dirA = dp[o] * _t1[0] + dp[o + 1] * _t1[1] + dp[o + 2] * _t1[2];
               dirB = dp[o] * _t2[0] + dp[o + 1] * _t2[1] + dp[o + 2] * _t2[2];
+              const ox = pr[o] - _p[0], oy = pr[o + 1] - _p[1], oz = pr[o + 2] - _p[2];
+              offA = ox * _t1[0] + oy * _t1[1] + oz * _t1[2];
+              offB = ox * _t2[0] + oy * _t2[1] + oz * _t2[2];
+              offN = ox * _n[0] + oy * _n[1] + oz * _n[2];
             }
           }
           this.frozen.set(key, {
             data, publicId: pubId, t0: first ? this.time - FREEZE_SECONDS : this.time,
-            seed, frame, tri, u, v, dirA, dirB, thawStart: NaN,
+            seed, frame, tri, u, v, dirA, dirB, offA, offB, offN, thawStart: NaN,
           });
         } else this.lastSeen.delete(key); // née après le front : reste inconnue, donc cachée tant que la zone est gelée
         continue;

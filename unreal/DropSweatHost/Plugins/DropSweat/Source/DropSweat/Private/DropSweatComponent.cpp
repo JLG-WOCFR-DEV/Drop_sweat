@@ -1114,10 +1114,14 @@ double UDropSweatComponent::MeasureSkeletonLag()
 			if (Frame.Kind[I] != 0) continue;
 			if (Frame.Misc[I].Y < 0.f)
 			{
-				if (!bHasAnchors || Frame.AnchorTri[I] < 0) continue;
-				double P[3];
-				Surf.Position(uint32(Frame.AnchorTri[I]), Frame.AnchorUV[I].X, Frame.AnchorUV[I].Y, P);
-				const FVector3d Expected = Space.IsIdentity() ? FVector3d(P[0], P[1], P[2]) : Space.Point(P[0], P[1], P[2]);
+				FVector3d Expected;
+				if (!FrostHold.ExpectedFrozenPosition(Frame.Source[I], Surf, Space, Expected))
+				{
+					if (!bHasAnchors || Frame.AnchorTri[I] < 0) continue;
+					double P[3];
+					Surf.Position(uint32(Frame.AnchorTri[I]), Frame.AnchorUV[I].X, Frame.AnchorUV[I].Y, P);
+					Expected = Space.IsIdentity() ? FVector3d(P[0], P[1], P[2]) : Space.Point(P[0], P[1], P[2]);
+				}
 				Max = FMath::Max(Max, FVector3d::Dist(Expected, ToD(Frame.PosRadius[I])));
 			}
 			else if (const int32* Ji = NowBySource.Find(Frame.Source[I]))

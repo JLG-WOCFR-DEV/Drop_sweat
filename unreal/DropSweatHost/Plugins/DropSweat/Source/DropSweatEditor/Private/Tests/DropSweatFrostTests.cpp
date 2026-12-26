@@ -271,4 +271,82 @@ bool FDropSweatFrostSkinnedAndWrapTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatFrostNoJumpTest, "DropSweat.Frost.NoJumpOnFreeze", TestFlags)
+bool FDropSweatFrostNoJumpTest::RunTest(const FString& Parameters)
+{
+	// 6.9f : une goutte interpolée entre deux triangles (décalée par rapport à son ancre) gèle sans sauter,
+	// sur support immobile puis animé (translation + rotation de 90° autour de Z).
+	class FRotatingTestSurface : public IDropSweatSurface
+	{
+	public:
+		double Angle = 0.0;
+		FVector3d Shift = FVector3d::ZeroVector;
+		virtual void Position(uint32 Tri, double U, double V, double Out[3]) const override
+		{
+			const double Lx = U * 0.1, Ly = V * 0.1;
+			const double Ca = FMath::Cos(Angle), Sa = FMath::Sin(Angle);
+			Out[0] = Shift.X + Ca * Lx - Sa * Ly;
+			Out[1] = Shift.Y + Sa * Lx + Ca * Ly;
+			Out[2] = Shift.Z;
+		}
+		virtual void Normal(uint32 Tri, double U, double V, double Out[3]) const override
+		{
+			Out[0] = 0.0; Out[1] = 0.0; Out[2] = 1.0;
+		}
+	};
+
+	FRotatingTestSurface Surf;
+	FDropSweatSpace Space;
+	Space.Scale = 100.0; // m -> cm
+	const TArray<uint32> Idx = { 0, 1, 2 };
+	const TArray<float> VSeeds = { 0.2f, 0.2f, 0.2f };
+	FDropSweatFrostHold::FApplyContext Ctx;
+	Ctx.Surface = &Surf;
+	Ctx.Space = Space;
+	Ctx.Indices = Idx;
+	Ctx.VertexSeeds = VSeeds;
+
+	FDropSweatFrostHold Hold;
+	Hold.Frost = 0.8f;
+	FDropSweatFrame F;
+	F.SetCapacity(8);
+
+	// Ancre (0.2, 0.3) -> (2, 3, 0) cm ; goutte interpolée entre deux triangles : décalée de (+0.4, +0.2, +0.05) cm
+	const FVector3f OffCm(0.4f, 0.2f, 0.05f);
+	const FVector3f FreezePos(2.0f + OffCm.X, 3.0f + OffCm.Y, OffCm.Z);
+	auto PutOne = [&](const FVector3f& Pos)
+	{
+		F.Num = 1;
+		F.PosRadius[0] = FVector4f(Pos.X, Pos.Y, Pos.Z, 0.1f);
+		F.NormalStretch[0] = FVector4f(0.f, 0.f, 1.f, 1.f);
+		F.DirPend[0] = FVector4f(1.f, 0.f, 0.f, 0.f);
+		F.Misc[0] = FVector4f(1.f, 0.f, 0.5f, 0.f);
+		F.Id[0] = 9; F.Kind[0] = 0; F.Time[0] = 0; F.Source[0] = 0;
+		F.AnchorTri[0] = 0; F.AnchorUV[0] = FVector2f(0.2f, 0.3f);
+	};
+
+	// 1. Support immobile : gel à l'image 0, contrôle à l'image 1 (aucun saut vers l'ancre)
+	PutOne(FreezePos);
+	Hold.Apply(F, 1.0 / 60.0, &Ctx);
+	TestEqual(TEXT("gelée"), Hold.FrozenCount(), 1);
+
+	PutOne(FreezePos + FVector3f(0.5f, 0.f, 0.f)); // la piste continue dessous
+	Hold.Apply(F, 1.0 / 60.0, &Ctx);
+	const double StaticJump = FVector3d::Dist(FVector3d(F.PosRadius[0].X, F.PosRadius[0].Y, F.PosRadius[0].Z), FVector3d(FreezePos));
+	TestEqual(TEXT("support immobile : aucun saut au gel (cm)"), StaticJump, 0.0, 1e-4);
+
+	// 2. Support animé : rotation +90° autour de Z et translation (+30, -20, 0) cm
+	Surf.Angle = UE_HALF_PI;
+	Surf.Shift = FVector3d(0.3, -0.2, 0.0);
+	PutOne(FVector3f(27.0f, -18.0f, 0.f));
+	Hold.Apply(F, 1.0 / 60.0, &Ctx);
+	const FVector3d Expected(30.0 - (3.0 + OffCm.Y), -20.0 + (2.0 + OffCm.X), double(OffCm.Z));
+	const double AnimErr = FVector3d::Dist(FVector3d(F.PosRadius[0].X, F.PosRadius[0].Y, F.PosRadius[0].Z), Expected);
+	TestEqual(TEXT("support animé : écart suit le triangle (cm)"), AnimErr, 0.0, 1e-4);
+	FVector3d ExpectedCheck = FVector3d::ZeroVector;
+	TestTrue(TEXT("ExpectedFrozenPosition trouvée"), Hold.ExpectedFrozenPosition(F.Source[0], Surf, Space, ExpectedCheck));
+	TestEqual(TEXT("ExpectedFrozenPosition concorde (cm)"), FVector3d::Dist(ExpectedCheck, Expected), 0.0, 1e-4);
+	return true;
+}
+
 #endif

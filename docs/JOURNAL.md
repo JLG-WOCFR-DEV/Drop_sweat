@@ -4280,3 +4280,26 @@ charge. `target/L67` et `target/B67` sont gardés.
 | `Shipping, DropSweatHost-Windows.ucas` | `6f427255eb7b3936c1d417abb7820e5d547cc2a471a42e3b142d6e561943bebe` |
 
 Lot suivant : 6.9f, puis les films de 6.7d.
+
+## 2026-12-26 | Lot 6.9f. Goutte qui saute en gelant
+
+Fait : quand une goutte en glisse gèle entre deux triangles, l'écart entre sa position dessinée et son point d'appui barycentrique est
+conservé dans le repère orthonormé (T1, T2, N) du triangle (offA, offB, offN), puis rajouté à chaque image dans `packages/three/src/frost.ts`
+et `DropSweatFrost.cpp`. Le format `.dsweat` et l'évaluateur ne changent pas. `FDropSweatFrostHold::ExpectedFrozenPosition` expose cette
+position attendue pour `UDropSweatComponent::MeasureSkeletonLag`.
+
+Constaté : dans `DropSweatFrost.cpp`, la capture au moment du gel construisait le repère du triangle depuis la normale interpolée alors que la
+mise à jour utilisait la normale au point d'appui ; les deux utilisent maintenant la normale au point d'appui pour une reconstruction exacte.
+Les deux tests ajoutés ont d'abord échoué sur le code précédent (saut de 32 mm en TypeScript et 0,45 cm en Unreal, sur support immobile et
+animé) avant de passer à 0 après correction.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `pnpm typecheck`, `pnpm lint`, `pnpm verify:rattle`, `pnpm test` | réussi | 196 tests (dont 6.9f), 952 359 comparaisons Rattle |
+| `unreal/build.ps1 -Build -Test` | réussi | 43 tests (dont `DropSweat.Frost.NoJumpOnFreeze`) |
+| Témoin Unreal temps réel (`-DropSweatWitness`, éditeur `-game`) | réussi | `maxSkeletonLagCm = 0,0000`, `lagFrames = []` sur 4 101 contrôles |
+| Témoin Unreal à pas fixe (60 Hz), avant (`L67`) contre après | réussi | retard 0,2426 cm avant, 0,0000 cm après (`lagFrames = []`, 1 702 contrôles) ; `09_wrap_char_60s` : même instant 0,8 s et 2 975 gouttes |
+| `node tools/dist-check/run-web.mjs` (WebGPU et WebGL2) | réussi | 0 erreur ; 7 captures sans givre + dégel identiques à `L67` (écart moyen 0,0000, max 0 en WebGPU, 1/255 sur un pixel en WebGL2) ; givre : 49 et 54 pixels changés |
+| Captures regardées | réussi | `05_close_character.png` et `06_frost_overview.png` du témoin Unreal |
+
+Reste ouvert : les paquets autonomes Development et Shipping ne sont pas reconstruits dans ce lot (à refaire avant la livraison B, étape 6.7c.2/3). Lot suivant : 6.7d (films et captures).

@@ -337,6 +337,28 @@ void FDropSweatFrostHold::Reset()
 	bWasActive = false;
 }
 
+bool FDropSweatFrostHold::ExpectedFrozenPosition(int32 FrameSource, const IDropSweatSurface& Surface, const FDropSweatSpace& Space, FVector3d& OutPosition) const
+{
+	const FFrozen* Z = Frozen.Find(~FrameSource);
+	if (!Z) Z = Frozen.Find(FrameSource);
+	if (!Z || Z->AnchorTri < 0) return false;
+	double P[3], N[3];
+	Surface.Position(uint32(Z->AnchorTri), Z->AnchorU, Z->AnchorV, P);
+	Surface.Normal(uint32(Z->AnchorTri), Z->AnchorU, Z->AnchorV, N);
+	const FVector3d FP = Space.IsIdentity() ? FVector3d(P[0], P[1], P[2]) : Space.Point(P[0], P[1], P[2]);
+	const FVector3d FN = (Space.IsIdentity() ? FVector3d(N[0], N[1], N[2]) : Space.Direction(N[0], N[1], N[2])).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector3d(0, 0, 1));
+	FVector3d T1, T2;
+	if (TriBasis(Surface, Space, Z->AnchorTri, FN, T1, T2))
+	{
+		OutPosition = FP + Z->OffA * T1 + Z->OffB * T2 + Z->OffN * FN;
+	}
+	else
+	{
+		OutPosition = FP;
+	}
+	return true;
+}
+
 void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt, const FApplyContext* Ctx)
 {
 	Time += FMath::Max(0.0, Dt);
@@ -368,13 +390,18 @@ void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt, const FApplyConte
 			Surface->Normal(uint32(Z.AnchorTri), Z.AnchorU, Z.AnchorV, N);
 			const FVector3d FP = Space.IsIdentity() ? FVector3d(P[0], P[1], P[2]) : Space.Point(P[0], P[1], P[2]);
 			const FVector3d FN = (Space.IsIdentity() ? FVector3d(N[0], N[1], N[2]) : Space.Direction(N[0], N[1], N[2])).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector3d(0, 0, 1));
-			Z.PosRadius.X = float(FP.X); Z.PosRadius.Y = float(FP.Y); Z.PosRadius.Z = float(FP.Z);
 			Z.NormalStretch.X = float(FN.X); Z.NormalStretch.Y = float(FN.Y); Z.NormalStretch.Z = float(FN.Z);
 			FVector3d T1, T2;
 			if (TriBasis(*Surface, Space, Z.AnchorTri, FN, T1, T2))
 			{
+				const FVector3d Pos = FP + Z.OffA * T1 + Z.OffB * T2 + Z.OffN * FN;
+				Z.PosRadius.X = float(Pos.X); Z.PosRadius.Y = float(Pos.Y); Z.PosRadius.Z = float(Pos.Z);
 				const FVector3d D = (Z.DirA * T1 + Z.DirB * T2).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, T1);
 				Z.DirPend.X = float(D.X); Z.DirPend.Y = float(D.Y); Z.DirPend.Z = float(D.Z);
+			}
+			else
+			{
+				Z.PosRadius.X = float(FP.X); Z.PosRadius.Y = float(FP.Y); Z.PosRadius.Z = float(FP.Z);
 			}
 		}
 		if (!Z.bThawing)
@@ -486,13 +513,21 @@ void FDropSweatFrostHold::Apply(FDropSweatFrame& F, double Dt, const FApplyConte
 				Z.AnchorTri = Tri; Z.AnchorU = U; Z.AnchorV = V;
 				if (Tri >= 0 && Surface)
 				{
-					const FVector3d FN = FVector3d(Z.NormalStretch.X, Z.NormalStretch.Y, Z.NormalStretch.Z).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector3d(0, 0, 1));
+					double P[3], N[3];
+					Surface->Position(uint32(Tri), U, V, P);
+					Surface->Normal(uint32(Tri), U, V, N);
+					const FVector3d FP = Space.IsIdentity() ? FVector3d(P[0], P[1], P[2]) : Space.Point(P[0], P[1], P[2]);
+					const FVector3d FN = (Space.IsIdentity() ? FVector3d(N[0], N[1], N[2]) : Space.Direction(N[0], N[1], N[2])).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER, FVector3d(0, 0, 1));
 					FVector3d T1, T2;
 					if (TriBasis(*Surface, Space, Tri, FN, T1, T2))
 					{
 						const FVector3d D(Z.DirPend.X, Z.DirPend.Y, Z.DirPend.Z);
 						Z.DirA = FVector3d::DotProduct(D, T1);
 						Z.DirB = FVector3d::DotProduct(D, T2);
+						const FVector3d Off = FVector3d(Z.PosRadius.X, Z.PosRadius.Y, Z.PosRadius.Z) - FP;
+						Z.OffA = FVector3d::DotProduct(Off, T1);
+						Z.OffB = FVector3d::DotProduct(Off, T2);
+						Z.OffN = FVector3d::DotProduct(Off, FN);
 					}
 				}
 				Frozen.Add(Id, Z);

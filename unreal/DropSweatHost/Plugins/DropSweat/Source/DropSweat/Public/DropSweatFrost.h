@@ -98,6 +98,8 @@ public:
 
 	/** Filtre la trame sur place (copies gelées et en cours de dégel ajoutées en fin, dans la capacité). */
 	void Apply(FDropSweatFrame& Frame, double DeltaSeconds, const FApplyContext* Context = nullptr);
+	/** Position attendue sur `Surface` de la copie gelée de clé `FrameSource` (ancre et écart du lot 6.9f). */
+	bool ExpectedFrozenPosition(int32 FrameSource, const IDropSweatSurface& Surface, const FDropSweatSpace& Space, FVector3d& OutPosition) const;
 
 private:
 	struct FFrozen
@@ -112,6 +114,9 @@ private:
 		float AnchorV = 0.f;
 		double DirA = 1.0;
 		double DirB = 0.0;
+		double OffA = 0.0;
+		double OffB = 0.0;
+		double OffN = 0.0;
 		bool bThawing = false;
 		double ThawStart = 0.0;
 	};

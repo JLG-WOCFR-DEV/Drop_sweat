@@ -300,4 +300,74 @@ describe('givre', () => {
     expect(prepAllMs).toBeLessThan(5000);
     for (const p of players) p.dispose();
   });
+
+  it('6.9f : une goutte entre deux triangles gèle sans sauter, sur support immobile puis animé', () => {
+    // 1. Support immobile avec TrackEvaluator : clé 0 sur triLeft, clé 1 sur triRight, évaluation au milieu du segment
+    const g = meshFromGrid(0.2, 10);
+    const asset = makeMultiCopyDsweat(g);
+    const ev = new TrackEvaluator(asset.file);
+    const sampler = ProxySampler.fromFile(asset.file);
+    const buf = createInstanceBuffers(16);
+    const field = new DropField({ maxInstances: 16 });
+    const hold = new FrostHold(() => 0.2);
+
+    const n0 = ev.evaluate(0.6, 1, sampler, buf);
+    expect(n0).toBe(1);
+    const fx = buf.posRadius[0], fy = buf.posRadius[1], fz = buf.posRadius[2];
+    const copyBuf = (count: number) => {
+      field.posRadius.set(buf.posRadius.subarray(0, count * 4));
+      field.normalStretch.set(buf.normalStretch.subarray(0, count * 4));
+      field.dirPend.set(buf.dirPend.subarray(0, count * 4));
+      field.misc.set(buf.misc.subarray(0, count * 4));
+      field.ids.set(buf.id.subarray(0, count));
+    };
+    hold.frost = 0.8;
+    copyBuf(n0);
+    hold.apply(field, n0, buf.id, 1 / 60, { keys: buf.source, anchorTri: buf.anchorTri, anchorUV: buf.anchorUV, surface: sampler, seedAtAnchor: () => 0.2 });
+    expect(hold.frozenCount).toBe(1);
+    // Image suivante : la goutte reste exactement à sa position de gel (aucun saut vers la clé d'appui)
+    const n1 = ev.evaluate(0.62, 1, sampler, buf);
+    copyBuf(n1);
+    const outN = hold.apply(field, n1, buf.id, 1 / 60, { keys: buf.source, anchorTri: buf.anchorTri, anchorUV: buf.anchorUV, surface: sampler, seedAtAnchor: () => 0.2 });
+    expect(outN).toBe(1);
+    expect(Math.hypot(field.posRadius[0] - fx, field.posRadius[1] - fy, field.posRadius[2] - fz)).toBeLessThan(1e-6);
+
+    // 2. Support animé (translation + rotation de 90° autour de Z) : l'écart au point d'appui suit la pose du triangle
+    const field2 = new DropField({ maxInstances: 8 });
+    let angle = 0, shiftX = 0, shiftY = 0;
+    const animSurf: FrostSurface = {
+      position(_tri, u, v, out) {
+        const lx = u * 0.1, ly = v * 0.1;
+        const ca = Math.cos(angle), sa = Math.sin(angle);
+        out[0] = shiftX + ca * lx - sa * ly;
+        out[1] = shiftY + sa * lx + ca * ly;
+        out[2] = 0;
+      },
+      normal(_tri, _u, _v, out) { out[0] = 0; out[1] = 0; out[2] = 1; },
+    };
+    const hold2 = new FrostHold(() => 0.2);
+    const tri = Int32Array.from([0]);
+    const uv = Float32Array.from([0.2, 0.3]);
+    // Goutte interpolée entre deux triangles : décalée de (+4 mm, +2 mm, +0,5 mm) par rapport à son ancre (0.02, 0.03, 0)
+    const offX = 0.004, offY = 0.002, offZ = 0.0005;
+    field2.posRadius.set([0.02 + offX, 0.03 + offY, offZ, 0.001], 0);
+    field2.normalStretch.set([0, 0, 1, 1], 0);
+    field2.dirPend.set([1, 0, 0, 0], 0);
+    field2.misc.set([1, 0, 0.5, 0], 0);
+    field2.ids[0] = 9;
+    hold2.frost = 0.8;
+    hold2.apply(field2, 1, field2.ids, 1 / 60, { anchorTri: tri, anchorUV: uv, surface: animSurf, seedAtAnchor: () => 0.2 });
+    expect(hold2.frozenCount).toBe(1);
+
+    // Rotation de +90° autour de Z et translation (+0.3, -0.2) : (x, y, z) -> (shiftX - y, shiftY + x, z)
+    angle = Math.PI / 2; shiftX = 0.3; shiftY = -0.2;
+    field2.posRadius.set([0.3 - 0.03, -0.2 + 0.02, 0, 0.001], 0);
+    field2.misc.set([1, 0, 0.5, 0], 0);
+    field2.ids[0] = 9;
+    hold2.apply(field2, 1, field2.ids, 1 / 60, { anchorTri: tri, anchorUV: uv, surface: animSurf, seedAtAnchor: () => 0.2 });
+    const expX = shiftX - (0.03 + offY);
+    const expY = shiftY + (0.02 + offX);
+    const expZ = offZ;
+    expect(Math.hypot(field2.posRadius[0] - expX, field2.posRadius[1] - expY, field2.posRadius[2] - expZ)).toBeLessThan(1e-6);
+  });
 });
