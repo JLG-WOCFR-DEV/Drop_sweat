@@ -183,7 +183,8 @@ Cocher ici, détailler dans le journal.
 | 7.2d Distance à la boîte englobante | fait le 26 décembre : boîte locale orientée pour les supports statiques (et boîte monde pour les squelettiques) en Three.js et Unreal ; visite Web, `distance-normal` (3 moteurs identiques au millième) et Raider (`vitre` `2,328`, `appui` `2,669 px/mm`, niveau 1) |
 | 7.2b Envoi des instances selon la distance | fait le 26 décembre : `DropSweat.UploadPixels = 0,25` px dans `DropSweatComponent`, vecteurs de mouvement exacts (0 vitesse résiduelle contre 19 327 avant), `-66 %` d'écritures sur `ledge` à 100 cm, `-26 %` sur `plant × 50` (`update_ms` `-15 %`, `full - bare` `+1,52 ms` moy. encore > 1,0 ms) |
 | 7.2e Mode live Web (passe unique et WASM) | fait le 26 décembre : passe unique sur les triangles (`PosedProxy.update` + `setPoseGravity`), `fillFromSim` / `MergeBlend` / `WetMapRasterizer` accélérés sans changer un bit, solveur WASM optionnel (`createSim`). `Lee skinné (2 os)` : `7,68` → `4,81 ms` TS et **`3,37 ms`** WASM (< 4 ms) |
-| **7.2c, 7.1, 7.3 à 7.6** | **suites possibles :** 7.2c (niveau 1 Unreal à mi-cadence, dernier recours pour `plant × 50`), ou passer à 7.1 / 7.3 / 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 7.2c Niveau 1 à mi-cadence | refusé le 26 décembre (code retiré) : saccade visible à 1,1 m en 60 Hz 1440p (gouttes en glisse/chute figées une image puis saut ~55 px sur `ledge`, divergence TSR sur `plant` jusqu'à `206/255`) et gain insuffisant sur `plant × 50` (`full` `2,62` → `2,37 ms`, `full - bare` p95 `+1,72 ms` sur paires propres, toujours > 1,0 ms) |
+| **7.1, 7.3 à 7.6** | **suites possibles :** 7.1 (solveur : 7.1a rayons parallèles aux axes, 7.1b défauts dont gouttes oscillantes des feuilles, 7.1c vitre), 7.3 (image), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 

@@ -4451,3 +4451,24 @@ Constaté :
 | `node tools/dist-check/run-web.mjs` | réussi | WebGPU et WebGL 2 : 0 erreur |
 
 Reste ouvert : `plant × 50` en Unreal reste au-dessus de 1,0 ms (dernier recours **7.2c** : niveau 1 à mi-cadence) ; le reste de l'étape 7 (7.1 solveur, 7.3 image, 7.6 boue) est ouvert au choix de l'utilisateur.
+
+## 2026-12-26 | Lot 7.2c. Niveau 1 à mi-cadence : essayé, mesuré, refusé
+
+Fait : essai de la mise à jour à mi-cadence du niveau 1 sur supports statiques sans givre dans `UDropSweatComponent` (CVar `DropSweat.Lod1HalfRate`, parité répartie à la construction, accumulation de `DeltaTime` et des impacts sur l'image suivante, test `DropSweat.Lod1HalfRate` vert, 46/46 tests). Après mesure visuelle à 60 Hz (1440p) à 1,1 m et 3,5 m et banc `plant × 50`, le lot est **refusé** selon le critère de `7-suite.md` (« aucune saccade à 1,1 m ni à 3,5 m ; à refuser si visible ») et le code du plugin est retiré pour revenir à l'état propre (45/45 tests).
+
+Constaté :
+- Visuel à 60 Hz en 2560 × 1440 (`DropSweat.Lod1HalfRate = 0` contre `1`, 48 images par prise, `-DropSweatAutoLod`) :
+  - `ledge` à 1,1 m (`2,341 px/mm`, niveau 1) : saccade nette à l'œil sur les gouttes qui glissent et se détachent (figées une image puis saut d'environ 55 px en chute libre ; `f2f px > 16` alterne `73` / `187` contre `165` / `168` en 60 Hz ; écart à la référence `px > 16 = 258`, `px > 32 = 67`, `maxDiff = 181 / 255`).
+  - `plant` à 1,1 m (`2,324 px/mm`, fixe et en travelling) : écart visible sur les deux parités d'images (`px > 16 = 808` fixe / `719` en travelling, `px > 32 = 379` / `342`, `maxDiff = 195` / `206` sur 255). Pendant l'image sautée, `PerInstancePrevTransform` conserve la vitesse de l'image précédente alors que l'instance est immobile, ce qui fausse la reprojection temporelle TSR.
+  - `ledge` à 3,5 m (`0,728 px/mm`, niveau 1) : écart plus faible (`px > 16 = 39`, `px > 32 = 10`, `maxDiff = 151 / 255` sur une goutte en chute).
+- Charge Unreal `plant × 50` (`load-ue-plant-50-20261226-162724.csv`, 0/9 passage perturbé, comparé à 7.2b `142521.csv`) : `written` baisse de `1 594` à `1 092` (-31 %), `runs` de `500` à `393` (-21 %), `update_ms` de `0,244` à `0,195 ms` (-20 %) et `async_ms` de `8,67` à `6,52 ms` (-25 %). Sur le fil de jeu, `full` ne gagne qu'environ `0,25 ms` en moyenne (`2,620` → `2,374 ms`, p95 `3,357` → `3,032 ms`) et `full - nodrops` passe de `+1,209` à `+0,947 ms` moy. (`+1,277 ms` p95). Sur les deux paires propres (la paire 3 a un pic système isolé de `294 ms` sur `bare`), `full - bare` reste à `+1,23` et `+1,38 ms` moy. (`+1,72 ms` p95), toujours au-dessus du seuil de `1,0 ms`, car les 15 plantes au niveau 0 et les gouttes oscillantes des bords de feuilles (piste 7.1b) restent actives à chaque image.
+- Three.js n'a pas été modifié : le même saut d'une image sur deux à 1,1 m s'y produirait à l'identique.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Essai `DropSweat.Lod1HalfRate` (tests) | réussi (essai) | 46/46 tests Unreal dont `DropSweat.Lod1HalfRate` |
+| Captures 60 Hz 1440p à 1,1 m et 3,5 m (`hr=0` vs `hr=1`) | **refusé** | saccade nette à 1,1 m (`ledge` saut ~55 px, `maxDiff 181/255` ; `plant` `maxDiff 195 à 206/255`, TSR faussé) |
+| `unreal/build.ps1 -Load plant -Count 50` (essai) | mesuré (seuil 1,0 non atteint) | `written` -31 %, `runs` -21 %, `full` `2,62` → `2,37 ms` (-0,25 ms), `full - bare` p95 `+1,72 ms` sur paires propres |
+| Retour propre (`unreal/build.ps1 -Build -Test`) | réussi | code 7.2c retiré, 45/45 tests Unreal |
+
+Reste ouvert : jalon **7.2** clos (4 lots livrés : 7.2a, 7.2d, 7.2b, 7.2e ; 7.2c refusé). La baisse restante sur `plant × 50` passe par la correction des gouttes qui oscillent au bord des feuilles (**7.1b**). Lot suivant dans l'ordre : **7.1a** (rayons parallèles à un axe dans `bvh.ts` et Rust).
