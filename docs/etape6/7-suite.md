@@ -31,7 +31,7 @@ Point de départ, 23 décembre : 50 plantes, fil de jeu +2,40 ms (seuil 1,0) ; 1
 
 | Lot | Changement | Preuve |
 |---|---|---|
-| 7.2a Shader Unreal | Buée et givre calculés seulement s'ils servent, comme le Web depuis 6.5e. Mesurer d'abord : les deux moteurs ne compilent pas pareil | percentile 2 de `gpu_ms` par paire ; capture identique |
+| 7.2a Shader Unreal | fait le 26 décembre : branches uniformes `[branch]` autour de `WetMap`, buée (+ `MaskMap`), givre (+ `FrostSeed`, scintillement) et normale ; `asuint(int(Seed))` en HLSL et `.toInt()` avant `hash()` en TSL (`UV - 3` corrigé sur les 2 moteurs). `plant × 50` p2 `nodrops - bare` : `+0,315` → `+0,196 ms` (-38 %, moy. `+0,304` → `+0,151 ms`), `full - bare` p2 : `+0,914` → `+0,817 ms`, captures identiques | percentile 2 de `gpu_ms` par paire ; capture identique |
 | 7.2b Envoi des instances | Tolérance d'envoi qui grandit avec la distance, au plus 0,25 pixel d'erreur | fil de jeu à 50 plantes ; vecteurs de mouvement corrects |
 | 7.2c Niveau 1 à mi-cadence | Une image sur deux, supports répartis | aucune saccade à 1,1 m ni à 3,5 m ; à refuser si visible |
 | 7.2d Distance à la boîte | Remplace la distance à la sphère englobante, dans les deux moteurs. La sphère bloque le niveau 0 dès que la caméra y entre (relevé 6.3c) | niveaux attendus sur la visite Web et dans Raider |

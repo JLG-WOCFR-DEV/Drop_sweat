@@ -327,10 +327,11 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
       for (const o of OCT) {
         const q = uvNode.mul(u.metersPerUV.div(u.fogScale.mul(o.cell))).mul(u.uvStretch);
         const cell = floor(q);
-        const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)).add(o.salt));
-        const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(o.salt + 7.0));
-        const h2 = hash(cell.x.mul(13.7).add(cell.y.mul(171.3)).add(o.salt + 3.3));
-        const h3 = hash(cell.x.mul(53.9).add(cell.y.mul(29.1)).add(o.salt + 11.0));
+        // .toInt() avant hash() (lot 7.2a) : u32(f32 < 0) sature à 0 en WGSL/GLSL, rendant la buée périodique sur UV < 0
+        const h0 = hash(cell.x.mul(157.1).add(cell.y.mul(311.7)).add(o.salt).toInt());
+        const h1 = hash(cell.x.mul(91.3).add(cell.y.mul(47.9)).add(o.salt + 7.0).toInt());
+        const h2 = hash(cell.x.mul(13.7).add(cell.y.mul(171.3)).add(o.salt + 3.3).toInt());
+        const h3 = hash(cell.x.mul(53.9).add(cell.y.mul(29.1)).add(o.salt + 11.0).toInt());
         const present = step(h3, u.microDensity.mul(o.dens)).mul(pres).mul(free);
         const g = pow(saturate(age.sub(T.mul(o.t0)).div(T.mul(o.t1 - o.t0))), 0.5);
         const rC = mix(float(o.r * 0.45), float(o.r), h2).mul(g); // rayon en cellules
@@ -395,7 +396,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   // scintillement : une facette sur ~70 par cellule de 0,3 mm s'allume pour une direction de vue donnée
   const sparkCell = floor(positionLocal.mul(3000));
   const viewQ = floor(normalize(positionWorld.sub(cameraPosition)).mul(7));
-  const sparkle = step(0.986, hash(sparkCell.x.mul(12.9).add(sparkCell.y.mul(78.2)).add(sparkCell.z.mul(37.7)).add(viewQ.x.mul(3.1)).add(viewQ.y.mul(5.7)).add(viewQ.z.mul(9.3))));
+  const sparkle = step(0.986, hash(sparkCell.x.mul(12.9).add(sparkCell.y.mul(78.2)).add(sparkCell.z.mul(37.7)).add(viewQ.x.mul(3.1)).add(viewQ.y.mul(5.7)).add(viewQ.z.mul(9.3)).toInt()));
   mat.colorNode = mix(mix(mat.colorNode as any, vec3(0.9, 0.93, 0.97), frozen.mul(mc.y).mul(0.3).mul(float(1).sub(frostAmt))), vec3(0.84, 0.88, 0.93), frostAmt.mul(0.7)).add(glaze.mul(0.06));
   mat.roughnessNode = mix(mix(mat.roughnessNode as any, float(0.75), frostAmt), float(0.06), glaze.mul(0.8));
   mat.clearcoatNode = max((mat.clearcoatNode as any).mul(float(1).sub(frostAmt)), glaze);

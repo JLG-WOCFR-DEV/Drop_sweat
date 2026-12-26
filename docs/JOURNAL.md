@@ -4371,3 +4371,22 @@ Verdicts de la livraison B (détail et empreintes SHA-256 dans `docs/etape6/6.7-
 - **Macro (canette, buée balayée sur boucle `.dsweat`) :** à corriger (palier 8 bits de `lastPassageTime`, 78,4 ms sur 20 s, renvoi **7.3** ; mode live 60 Hz validé sur démonstrateur).
 
 Reste ouvert : étape 7, dans l'ordre justifié par la décision B : **7.2** (charge CPU WebGPU, live animé skinné et gros effectifs Unreal), puis **7.3** (palier 8 bits de buée balayée et finitions macro), et le report du plugin et des raccords dans le vrai projet Raider.
+
+## 2026-12-26 | Lot 7.2a. Shader d'humidité Unreal conditionnel et hachage sur UV négatives
+
+Fait : ajout de branches uniformes `[branch]` dans `DropSweatMaterialCode.h` (`Wetness`) autour des 4 lectures `WetMap`, de la buée (3 octaves), du givre (3 bruits 3D + scintillement) et de la normale perturbée quand ils ne servent pas. Passage de `DropSweat_MaskMap` et `DropSweat_FrostSeed` en `UMaterialExpressionTextureObjectParameter` dans `DropSweatContentBuilder.cpp` pour ne plus les échantillonner hors des branches actives, et régénération de `MF_DropSweat_Wetness` et `M_DropSweat_DemoHost`. Correction du hachage sur UV négatives dans les deux moteurs : `asuint(int(Seed))` en HLSL (`H`) et `.toInt()` avant `hash()` en TSL (`packages/three/src/wetness.ts`, buée et scintillement).
+
+Constaté :
+- Reproduction sur `UV - 3` avant correction : en WebGPU comme en WebGL 2, `toUint()` sur flottant négatif saturait à `0u` et transformait la buée en grille périodique uniforme. Après `.toInt()`, le motif redevient organique sur `UV - 3` dans les deux moteurs Web, avec un écart strictement nul (`mean = 0,0000`, `max = 0`) sur `UV >= 0`.
+- Mesure GPU Unreal sur `plant × 50` (2560 × 1440, 3 paires × 2 000 images, `0/9` passage perturbé sur la référence 6.7e `load-ue-plant-50-20261226-065344.csv` et après 7.2a `load-ue-plant-50-20261226-125743.csv`) : au percentile 2 de `gpu_ms` par paire, `nodrops - bare` passe de `+0,333 / +0,303 / +0,309 ms` (moy. `+0,315 ms`) à `+0,202 / +0,188 / +0,199 ms` (moy. `+0,196 ms`, soit **-38 %**, moyenne globale `-50 %` de `+0,304` à `+0,151 ms`) ; `full - bare` au p2 passe de `+0,868 / +0,934 / +0,941 ms` (moy. `+0,914 ms`) à `+0,788 / +0,833 / +0,830 ms` (moy. `+0,817 ms`). Un premier passage « avant » dans la séance (`120437.csv`) a été perturbé (8/9 passages) et écarté au profit de la référence propre 6.7e et du p2.
+- Captures Unreal avant contre après (`ledge`, `plant`, `plant -Frost 0.6`, `can`) : identiques dans le bruit TSR/Lumen (`mean = 0,104` à `0,233 / 255`, `p99 = 2,0`).
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `unreal/build.ps1 -Build -Content -Test` | réussi | `M_DropSweat_DemoHost`, `M_DropSweat_Leaf` : 0 erreur SM6 ; 43/43 tests |
+| `unreal/build.ps1 -Load plant -Count 50` (7.2a vs 6.7e, 0/9 perturbé) | réussi | p2 `nodrops - bare` : `+0,315` → `+0,196 ms` (-38 %), moy. `+0,304` → `+0,151 ms` (-50 %) ; p2 `full - bare` : `+0,914` → `+0,817 ms` |
+| Captures Unreal avant/après (`ledge`, `plant`, `plant -Frost 0.6`, `can`) | réussi | écart moyen 0,104 à 0,233 / 255 ; `can` et `plant` givre vérifiés à l'œil |
+| Web `UV - 3` (WebGPU et WebGL 2) + `run-material.mjs` | réussi | grille périodique disparue sur `UV - 3` ; `UV >= 0` `mean = 0,0000`, `max = 0` ; 20/20 contrôles `run-material`, 4 lectures/pixel |
+| `pnpm verify` | réussi | `typecheck`, `lint`, tests Rust et 196/196 tests TypeScript |
+
+Reste ouvert : les paquets autonomes Unreal `Development` et `Shipping` ainsi que la copie Raider n'ont pas encore été recuits avec le nouveau `MF_DropSweat_Wetness`. Lot suivant : **7.2d** (distance à la boîte englobante dans les deux moteurs).

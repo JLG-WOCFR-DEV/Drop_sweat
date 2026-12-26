@@ -17,10 +17,10 @@ namespace DropSweatMaterialCode
 	inline const TCHAR* Wetness = TEXT(R"HLSL(
 struct FDropSweatHash
 {
-	// hash de three/tsl (pcg, shadertoy XlGcRh) : graine convertie en entier non signé
+	// hash de three/tsl (pcg, shadertoy XlGcRh) : conversion signée puis bits non signés (défini sur UV < 0)
 	float H(float Seed)
 	{
-		uint S = uint(Seed) * 747796405u + 2891336453u;
+		uint S = asuint(int(Seed)) * 747796405u + 2891336453u;
 		uint W = ((S >> ((S >> 28u) + 4u)) ^ S) * 277803737u;
 		return float((W >> 22u) ^ W) * (1.0 / 4294967296.0);
 	}
@@ -57,40 +57,50 @@ struct FDropSweatHash
 };
 FDropSweatHash Hs;
 
-float2 Size;
-WetMap.GetDimensions(Size.x, Size.y);
 float K = Intensity * (1.0 - Dryness);
-float2 P = UV * Size - 0.5;
-float2 I0 = floor(P);
-float2 F = P - I0;
-int2 Hi = int2(Size) - 1;
-int2 C0 = clamp(int2(I0), int2(0, 0), Hi);
-int2 C1 = clamp(int2(I0) + 1, int2(0, 0), Hi);
-float W[4];
-float Sn[4];
-// eau absorbée (lot 6.4b) : même carte, séchage Absorb fois plus long que le film, jamais plus court (wetClocks)
-float Ab[4];
 float Slow = max(Absorb, 1.0);
+float KAbs = Intensity * saturate((1.0 - Dryness) * Slow);
 float Cap = max(RegrowTime, 1e-3) * 4.0;
-[unroll] for (int S = 0; S < 4; ++S)
+// sorties anticipées uniformes (lot 7.2a) : même branche sur toute la vague, dérivées ddx/ddy valides dedans
+bool bFogOn = (MicroDensity * Condensation * K) > 0.0;
+bool bFrostOn = Frost > 0.0;
+bool bNeedWetMap = (K > 0.0 || KAbs > 0.0) && (WetOverride < 0.0 || bFogOn);
+
+float Wl = 0.0, Wh = 0.0, Al = 0.0, Since = Cap;
+[branch] if (bNeedWetMap)
 {
-	int2 C = int2((S & 1) ? C1.x : C0.x, (S & 2) ? C1.y : C0.y);
-	float4 T = WetMap.Load(int3(C, 0));
-	// RGBA8 : R, G = instants / durée de boucle ; B, A = forces. Âge pris modulo la boucle (toujours >= 0).
-	float2 Age = Time - T.rg * Loop;
-	if (Loop > 0) Age -= Loop * floor(Age / Loop);
-	float W1 = T.b * saturate(1.0 - Age.x / DryTime);
-	float W2 = T.a * saturate(1.0 - Age.y / DryTime);
-	W[S] = max(W1, W2);
-	Ab[S] = max(T.b * saturate(1.0 - Age.x / (DryTime * Slow)), T.a * saturate(1.0 - Age.y / (DryTime * Slow)));
-	Sn[S] = min(Cap, min(T.b > 0 ? Age.x : 1e6, T.a > 0 ? Age.y : 1e6));
+	float2 Size;
+	WetMap.GetDimensions(Size.x, Size.y);
+	float2 P = UV * Size - 0.5;
+	float2 I0 = floor(P);
+	float2 F = P - I0;
+	int2 Hi = int2(Size) - 1;
+	int2 C0 = clamp(int2(I0), int2(0, 0), Hi);
+	int2 C1 = clamp(int2(I0) + 1, int2(0, 0), Hi);
+	float W[4];
+	float Sn[4];
+	// eau absorbée (lot 6.4b) : même carte, séchage Absorb fois plus long que le film, jamais plus court (wetClocks)
+	float Ab[4];
+	[unroll] for (int S = 0; S < 4; ++S)
+	{
+		int2 C = int2((S & 1) ? C1.x : C0.x, (S & 2) ? C1.y : C0.y);
+		float4 T = WetMap.Load(int3(C, 0));
+		// RGBA8 : R, G = instants / durée de boucle ; B, A = forces. Âge pris modulo la boucle (toujours >= 0).
+		float2 Age = Time - T.rg * Loop;
+		if (Loop > 0) Age -= Loop * floor(Age / Loop);
+		float W1 = T.b * saturate(1.0 - Age.x / DryTime);
+		float W2 = T.a * saturate(1.0 - Age.y / DryTime);
+		W[S] = max(W1, W2);
+		Ab[S] = max(T.b * saturate(1.0 - Age.x / (DryTime * Slow)), T.a * saturate(1.0 - Age.y / (DryTime * Slow)));
+		Sn[S] = min(Cap, min(T.b > 0 ? Age.x : 1e6, T.a > 0 ? Age.y : 1e6));
+	}
+	Wl = lerp(lerp(W[0], W[1], F.x), lerp(W[2], W[3], F.x), F.y);
+	// relief : poids quintiques (dérivée continue d'un texel à l'autre)
+	float2 G = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
+	Wh = lerp(lerp(W[0], W[1], G.x), lerp(W[2], W[3], G.x), G.y);
+	Since = lerp(lerp(Sn[0], Sn[1], G.x), lerp(Sn[2], Sn[3], G.x), G.y);
+	Al = lerp(lerp(Ab[0], Ab[1], F.x), lerp(Ab[2], Ab[3], F.x), F.y);
 }
-float Wl = lerp(lerp(W[0], W[1], F.x), lerp(W[2], W[3], F.x), F.y);
-// relief : poids quintiques (dérivée continue d'un texel à l'autre)
-float2 G = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
-float Wh = lerp(lerp(W[0], W[1], G.x), lerp(W[2], W[3], G.x), G.y);
-float Since = lerp(lerp(Sn[0], Sn[1], G.x), lerp(Sn[2], Sn[3], G.x), G.y);
-float Al = lerp(lerp(Ab[0], Ab[1], F.x), lerp(Ab[2], Ab[3], F.x), F.y);
 if (WetOverride >= 0)
 {
 	Wl = WetOverride; Wh = 0; Al = WetOverride;
@@ -105,84 +115,102 @@ if (WetOverride >= 0)
 float Wet = Wl * K;
 float WetH = Wh * K;
 // séchage par le jeu retardé comme l'absorption : le film part d'abord (absorbedStrength)
-Absorbed = max(Al, AbsorbMin) * Intensity * saturate((1.0 - Dryness) * Slow);
+Absorbed = max(Al, AbsorbMin) * KAbs;
 
 )HLSL" // coupure : MSVC refuse une chaîne littérale de plus de 16 Ko (C2026) ; les deux morceaux sont accolés
 R"HLSL(
 // buée (figures de souffle, PLAN §13.3) : trois octaves de cellules (1,4, 0,6 et 0,25 mm × FogScale) ; une gouttelette
 // au plus par cellule, qui grossit en √âge ; les grosses n'apparaissent qu'après un temps plus long ; zone sèche de
 // 1,3 r autour d'une gouttelette pour les octaves plus petites ; sous ~3 à 8 pixels par cellule, la gouttelette fond
-// dans le voile
-float FAge = min(FogAge, Since);
-float RT = max(RegrowTime, 1e-3);
-float Pres = Condensation * Intensity * (1.0 - Dryness) * MicroMask;
-float FogH = 0, Cover = 0, Rim = 0, Unres = 0, Free = 1;
-const float OCell[3] = { 1.4e-3, 0.6e-3, 0.25e-3 };
-const float ODens[3] = { 0.45, 0.75, 0.8 };
-const float ORad[3] = { 0.34, 0.36, 0.38 };
-const float OT0[3] = { 0.55, 0.2, 0.0 };
-const float OT1[3] = { 1.0, 0.75, 0.4 };
-const float OSalt[3] = { 31.7, 17.3, 5.1 };
-[unroll] for (int O = 0; O < 3; ++O)
+// dans le voile. Sautée intégralement quand MicroDensity, Condensation ou K vaut 0 (lot 7.2a).
+float FogH = 0, Cover = 0, Rim = 0, Veil = 0;
+[branch] if (bFogOn)
 {
-	float2 Q = UV * (MetersPerUV / (FogScale * OCell[O])) * float2(UVStretchU, UVStretchV);
-	float2 Cell = floor(Q);
-	float H0 = Hs.H(Cell.x * 157.1 + Cell.y * 311.7 + OSalt[O]);
-	float H1 = Hs.H(Cell.x * 91.3 + Cell.y * 47.9 + OSalt[O] + 7.0);
-	float H2 = Hs.H(Cell.x * 13.7 + Cell.y * 171.3 + OSalt[O] + 3.3);
-	float H3 = Hs.H(Cell.x * 53.9 + Cell.y * 29.1 + OSalt[O] + 11.0);
-	float Present = step(H3, MicroDensity * ODens[O]) * Pres * Free;
-	float Gr = pow(saturate((FAge - RT * OT0[O]) / (RT * (OT1[O] - OT0[O]))), 0.5);
-	float RC = lerp(ORad[O] * 0.45, ORad[O], H2) * Gr;
-	float2 Center = float2(H0, H1) * (1.0 - 2.0 * ORad[O]) + ORad[O];
-	float D = length(frac(Q) - Center) / max(RC, 1e-4);
-	float Fw = max(length(float2(ddx(Q.x), ddx(Q.y))), length(float2(ddy(Q.x), ddy(Q.y))));
-	float Vis = (1.0 - smoothstep(0.12, 0.3, Fw)) * LodMask;
-	float Inside = step(D, 1.0) * step(1e-4, RC) * Present;
-	float Dome = saturate(1.0 - D * D) * Present * Vis;
-	FogH = max(FogH, Dome * RC * FogScale * OCell[O] * 0.7);
-	Cover = max(Cover, Inside * Vis);
-	Rim = max(Rim, Inside * Vis * smoothstep(0.5, 1.0, D));
-	Unres += Present * (1.0 - Vis) * RC * RC * 3.14;
-	Free *= 1.0 - Present * step(D, 1.3) * step(1e-4, RC);
+	float MaskVal = MaskMap.Sample(MaskMapSampler, UV).r;
+	float FAge = min(FogAge, Since);
+	float RT = max(RegrowTime, 1e-3);
+	float Pres = Condensation * K * MaskVal;
+	float Unres = 0, Free = 1;
+	const float OCell[3] = { 1.4e-3, 0.6e-3, 0.25e-3 };
+	const float ODens[3] = { 0.45, 0.75, 0.8 };
+	const float ORad[3] = { 0.34, 0.36, 0.38 };
+	const float OT0[3] = { 0.55, 0.2, 0.0 };
+	const float OT1[3] = { 1.0, 0.75, 0.4 };
+	const float OSalt[3] = { 31.7, 17.3, 5.1 };
+	[unroll] for (int O = 0; O < 3; ++O)
+	{
+		float2 Q = UV * (MetersPerUV / (FogScale * OCell[O])) * float2(UVStretchU, UVStretchV);
+		float2 Cell = floor(Q);
+		float H0 = Hs.H(Cell.x * 157.1 + Cell.y * 311.7 + OSalt[O]);
+		float H1 = Hs.H(Cell.x * 91.3 + Cell.y * 47.9 + OSalt[O] + 7.0);
+		float H2 = Hs.H(Cell.x * 13.7 + Cell.y * 171.3 + OSalt[O] + 3.3);
+		float H3 = Hs.H(Cell.x * 53.9 + Cell.y * 29.1 + OSalt[O] + 11.0);
+		float Present = step(H3, MicroDensity * ODens[O]) * Pres * Free;
+		float Gr = pow(saturate((FAge - RT * OT0[O]) / (RT * (OT1[O] - OT0[O]))), 0.5);
+		float RC = lerp(ORad[O] * 0.45, ORad[O], H2) * Gr;
+		float2 Center = float2(H0, H1) * (1.0 - 2.0 * ORad[O]) + ORad[O];
+		float D = length(frac(Q) - Center) / max(RC, 1e-4);
+		float Fw = max(length(float2(ddx(Q.x), ddx(Q.y))), length(float2(ddy(Q.x), ddy(Q.y))));
+		float Vis = (1.0 - smoothstep(0.12, 0.3, Fw)) * LodMask;
+		float Inside = step(D, 1.0) * step(1e-4, RC) * Present;
+		float Dome = saturate(1.0 - D * D) * Present * Vis;
+		FogH = max(FogH, Dome * RC * FogScale * OCell[O] * 0.7);
+		Cover = max(Cover, Inside * Vis);
+		Rim = max(Rim, Inside * Vis * smoothstep(0.5, 1.0, D));
+		Unres += Present * (1.0 - Vis) * RC * RC * 3.14;
+		Free *= 1.0 - Present * step(D, 1.3) * step(1e-4, RC);
+	}
+	// voile : gouttelettes sous le pixel ; se forme en ~0,15 T après le passage d'une goutte ; buée dense seulement
+	Veil = Pres * smoothstep(0.2, 0.5, MicroDensity) * saturate(FAge / (RT * 0.15)) * min(0.55 + Unres * 0.6, 1.0) * (1.0 - Cover) * FogVeil;
 }
-// voile : gouttelettes sous le pixel ; se forme en ~0,15 T après le passage d'une goutte ; buée dense seulement
-float Veil = Pres * smoothstep(0.2, 0.5, MicroDensity) * saturate(FAge / (RT * 0.15)) * min(0.55 + Unres * 0.6, 1.0) * (1.0 - Cover) * FogVeil;
 
 // givre (PLAN §13.4) : front au seuil FrostSeed ; plumes (bruit « en crête » sur deux échelles, ~2 et 0,7 mm) ;
-// épaisseur croissante après le passage du front, ajourée ; buée gelée ; verglas sur les traînées mouillées
-float3 PL = LocalPosM;
-// saturate : le bruit de gradient dépasse parfois 1 en valeur absolue, et pow d'un négatif donne NaN (exp2(log2))
-float R1 = saturate(1.0 - abs(Hs.Noise(PL * 520.0)));
-float R2 = saturate(1.0 - abs(Hs.Noise(PL * 1500.0 + 7.1)));
-float Plume = pow(R1, 3.0) * 0.6 + pow(R2, 4.0) * 0.4;
-float Low = Hs.Noise(PL * 160.0 + 3.3);
-float FQ = Frost - FrostSeed + Low * 0.03 + (Plume - 0.5) * 0.05;
-float Cov = Frost > 0 ? smoothstep(0.0, 0.04, FQ) : 0.0;
-float Thick = saturate((Frost - FrostSeed) / 0.35);
-float Patch = smoothstep(-0.4, 0.5, Low);
-float Full = smoothstep(0.15, 0.75, Plume) * 0.55 + Patch * 0.3 + smoothstep(0.35, 0.1, FrostSeed) * 0.25;
-float Density = Cov * lerp(smoothstep(0.35, 0.8, Plume + Thick * 0.45) * (Thick * 0.6 + 0.4), saturate(Full), smoothstep(0.6, 1.0, Thick));
-FrostOut = float4(Density * (1.0 - Wet * 0.6), Cov, Plume, Cov * Wet);
-// scintillement : une facette sur ~70 par cellule de 0,3 mm s'allume pour une direction de vue donnée
-float3 SC = floor(PL * 3000.0);
-float3 VQ = floor(-Parameters.CameraVector * 7.0);
-Sparkle = step(0.986, Hs.H(abs(SC.x * 12.9 + SC.y * 78.2 + SC.z * 37.7 + VQ.x * 3.1 + VQ.y * 5.7 + VQ.z * 9.3) + 0.5)) * FrostOut.x;
+// épaisseur croissante après le passage du front, ajourée ; buée gelée ; verglas sur les traînées mouillées.
+// Sauté intégralement quand Frost <= 0 (lot 7.2a).
+FrostOut = float4(0.0, 0.0, 0.0, 0.0);
+Sparkle = 0.0;
+float FrostH = 0.0;
+[branch] if (bFrostOn)
+{
+	float FSeed = FrostSeed.Sample(FrostSeedSampler, UV).r;
+	float3 PL = LocalPosM;
+	// saturate : le bruit de gradient dépasse parfois 1 en valeur absolue, et pow d'un négatif donne NaN (exp2(log2))
+	float R1 = saturate(1.0 - abs(Hs.Noise(PL * 520.0)));
+	float R2 = saturate(1.0 - abs(Hs.Noise(PL * 1500.0 + 7.1)));
+	float Plume = pow(R1, 3.0) * 0.6 + pow(R2, 4.0) * 0.4;
+	float Low = Hs.Noise(PL * 160.0 + 3.3);
+	float FQ = Frost - FSeed + Low * 0.03 + (Plume - 0.5) * 0.05;
+	float Cov = smoothstep(0.0, 0.04, FQ);
+	float Thick = saturate((Frost - FSeed) / 0.35);
+	float Patch = smoothstep(-0.4, 0.5, Low);
+	float Full = smoothstep(0.15, 0.75, Plume) * 0.55 + Patch * 0.3 + smoothstep(0.35, 0.1, FSeed) * 0.25;
+	float Density = Cov * lerp(smoothstep(0.35, 0.8, Plume + Thick * 0.45) * (Thick * 0.6 + 0.4), saturate(Full), smoothstep(0.6, 1.0, Thick));
+	FrostOut = float4(Density * (1.0 - Wet * 0.6), Cov, Plume, Cov * Wet);
+	FrostH = FrostOut.x * Plume * 2.5e-4;
+	// scintillement : une facette sur ~70 par cellule de 0,3 mm s'allume pour une direction de vue donnée
+	float3 SC = floor(PL * 3000.0);
+	float3 VQ = floor(-Parameters.CameraVector * 7.0);
+	Sparkle = step(0.986, Hs.H(abs(SC.x * 12.9 + SC.y * 78.2 + SC.z * 37.7 + VQ.x * 3.1 + VQ.y * 5.7 + VQ.z * 9.3) + 0.5)) * FrostOut.x;
+}
 
 // normale : gradient d'écran de la hauteur (m), repère d'écran normalisé, comme wetness.ts
-float Height = WetH * FilmHeight * 0.002 + FogH + FrostOut.x * Plume * 2.5e-4;
-float2 DH = float2(ddx(Height), ddy(Height));
-float3 Pos = Parameters.WorldPosition_CamRelative;
-float3 SX = normalize(ddx(Pos));
-float3 SY = normalize(ddy(Pos));
 float3 N = normalize(NormalWS);
-float3 R1v = cross(SY, N);
-float3 R2v = cross(N, SX);
-float Det = dot(SX, R1v);
-float3 Grad = sign(Det) * (DH.x * R1v + DH.y * R2v);
-float3 WN = abs(Det) * N - Grad;
-// repli sur la normale géométrique si le repère d'écran dégénère (dérivées nulles ou non finies)
-WetNormal = dot(WN, WN) > 1e-20 && all(abs(WN) < 1e10) ? normalize(WN) : N;
+WetNormal = N;
+[branch] if ((K > 0.0 && (WetOverride < 0.0 || bFogOn)) || bFrostOn)
+{
+	float Height = WetH * FilmHeight * 0.002 + FogH + FrostH;
+	float2 DH = float2(ddx(Height), ddy(Height));
+	float3 Pos = Parameters.WorldPosition_CamRelative;
+	float3 SX = normalize(ddx(Pos));
+	float3 SY = normalize(ddy(Pos));
+	float3 R1v = cross(SY, N);
+	float3 R2v = cross(N, SX);
+	float Det = dot(SX, R1v);
+	float3 Grad = sign(Det) * (DH.x * R1v + DH.y * R2v);
+	float3 WN = abs(Det) * N - Grad;
+	// repli sur la normale géométrique si le repère d'écran dégénère (dérivées nulles ou non finies)
+	WetNormal = dot(WN, WN) > 1e-20 && all(abs(WN) < 1e10) ? normalize(WN) : N;
+}
 return float4(Wet, Cover, Rim, Veil);
 )HLSL");
 

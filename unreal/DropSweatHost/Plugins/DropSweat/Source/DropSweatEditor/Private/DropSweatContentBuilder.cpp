@@ -501,21 +501,19 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	auto* AbsorbMin = P(TEXT("DropSweat_AbsorbMin"), 0.f);
 	auto* FilmCoat = P(TEXT("DropSweat_FilmCoat"), 0.4f);
 
-	// masque d'émission (bloc MASK, étape 4.1) : lu à l'UV du support, filtré, il multiplie la micro-condensation
-	// (PLAN §5.3.4 : présence = intensité × masque × repousse). Défaut : texture pleine.
-	auto* MaskMap = Node<UMaterialExpressionTextureSampleParameter2D>(F, -2000, Y);
+	// masque d'émission (bloc MASK, étape 4.1) et seuil de gel : passés en objets texture pour n'être échantillonnés
+	// que dans les branches actives (buée et givre, lot 7.2a).
+	auto* MaskMap = Node<UMaterialExpressionTextureObjectParameter>(F, -2000, Y);
 	MaskMap->ParameterName = TEXT("DropSweat_MaskMap");
 	MaskMap->Group = TEXT("DropSweat");
 	MaskMap->Texture = FullMask;
 	MaskMap->SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(FullMask);
-	MaskMap->Coordinates.Connect(0, InUV);
 	// seuil de gel (frostSeed) rastérisé à l'UV du support par le composant ; défaut 0,5 (texture grise)
-	auto* FrostSeed = Node<UMaterialExpressionTextureSampleParameter2D>(F, -2000, Y + 250);
+	auto* FrostSeed = Node<UMaterialExpressionTextureObjectParameter>(F, -2000, Y + 250);
 	FrostSeed->ParameterName = TEXT("DropSweat_FrostSeed");
 	FrostSeed->Group = TEXT("DropSweat");
 	FrostSeed->Texture = NoFrost ? NoFrost : FullMask;
 	FrostSeed->SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(FrostSeed->Texture);
-	FrostSeed->Coordinates.Connect(0, InUV);
 	// position objet en mètres (unités Unreal / 100), avant skinning : le motif du givre suit la peau
 	auto* LocalPos = Node<UMaterialExpressionLocalPosition>(F, -2000, Y + 500);
 	LocalPos->LocalOrigin = ELocalPositionOrigin::InstancePreSkinning;
@@ -532,14 +530,14 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	ToWorld->TransformType = TRANSFORM_World;
 	ToWorld->Input.Connect(0, InNormal);
 
-	// MicroMask : masque d'émission (R de la carte) ; LodMask : niveau de détail (paramètre DropSweat_MicroMask)
+	// MaskMap / FrostSeed : Texture2D lus seulement dans les branches actives ; LodMask : paramètre DropSweat_MicroMask
 	auto* Wet = Custom(F, TEXT("DropSweatWetness"), DropSweatMaterialCode::Wetness, CMOT_Float4,
 		{ { TEXT("UV"), FPin(InUV) }, { TEXT("WetMap"), FPin(WetMap) }, { TEXT("NormalWS"), FPin(ToWorld) },
-		  { TEXT("LocalPosM"), FPin(LocalPosV) }, { TEXT("FrostSeed"), FPin(FrostSeed, 1) },
+		  { TEXT("LocalPosM"), FPin(LocalPosV) }, { TEXT("FrostSeed"), FPin(FrostSeed) },
 		  { TEXT("Time"), FPin(Time) }, { TEXT("Loop"), FPin(Loop) }, { TEXT("DryTime"), FPin(DryTime) },
 		  { TEXT("Intensity"), FPin(Intensity) }, { TEXT("Dryness"), FPin(Dryness) }, { TEXT("FilmHeight"), FPin(Film) },
 		  { TEXT("MetersPerUV"), FPin(Mpu) }, { TEXT("UVStretchU"), FPin(StretchU) }, { TEXT("UVStretchV"), FPin(StretchV) },
-		  { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MicroMask"), FPin(MaskMap, 1) },
+		  { TEXT("MicroDensity"), FPin(MicroDensity) }, { TEXT("MaskMap"), FPin(MaskMap) },
 		  { TEXT("LodMask"), FPin(MicroMask) }, { TEXT("RegrowTime"), FPin(Regrow) }, { TEXT("WetOverride"), FPin(Override) },
 		  { TEXT("Condensation"), FPin(Condensation) }, { TEXT("FogAge"), FPin(FogAge) }, { TEXT("FogScale"), FPin(FogScale) },
 		  { TEXT("FogVeil"), FPin(FogVeil) }, { TEXT("Frost"), FPin(Frost) },
