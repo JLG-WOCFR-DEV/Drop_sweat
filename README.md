@@ -32,7 +32,18 @@ pnpm example    # exemple minimal hors Studio sur http://localhost:5179 (ajouter
 pnpm --filter @drop-sweat/three build   # paquet : packages/three/dist (module ES + déclarations de types)
 ```
 
-Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `torus`, `ledge`, `can`, `plant`, `glb`), `cam` (`front`, `close`, `side`, `under`, `top`),
+**Diagnostic du Studio.** Appuyer sur **D**. Choisir un essai et cliquer sur **Ouvrir dans un nouvel onglet**.
+L'essai démarre en pause, sans lire ni écrire le masque du navigateur. **Espace** relance la lecture.
+**→** avance d'un pas de 1/120 s, givre compris. Les réglages de diagnostic s'appliquent aux deux côtés de la comparaison.
+Cocher **masquer gouttes** pour voir le support seul. Décocher la case et choisir **Rendu normal** pour revenir à l'image initiale.
+
+- `wetdebug=1` montre le film en rouge, la buée en vert et le givre en bleu. Avec `wetdebug=2`, le vert indique l'eau absorbée.
+- [Dégel](http://localhost:5177/?essai=givre), [corniche](http://localhost:5177/?essai=pierre), [buée seule sur le support](http://localhost:5177/?essai=buee&sansgouttes=1). Les [sept essais](docs/etape6/6.7-recette.md#essais) fonctionnent avec `pnpm dev`, après `pnpm assets` pour la peau animée.
+- Le diagnostic JSON décrit l'instant courant. Joindre le projet et les fichiers source pour reproduire une retouche.
+  L'empreinte porte sur les entrées du bake du Studio. Elle n'identifie pas une boucle importée.
+- `pnpm test:diagnostic` contrôle les sept essais dans Chrome sans fenêtre en WebGPU et WebGL2.
+
+Paramètres d'URL du Studio : `scene` (`plane`, `sphere`, `uvsphere`, `torus`, `ledge`, `can`, `plant`, `glb`), `cam` (`front`, `close`, `side`, `under`, `top`),
 `preset`, `seed`, `t` (secondes simulées avant la première image), `webgl=1` (repli WebGL2), `shot=1` (interface masquée),
 `bake=1` (bake de boucle au démarrage), `periodic=1` (forçage périodique du live, comme le bake), `src=file` (lecture du
 fichier baké au même instant que le live, via `DropSweatPlayer`), `mask=y+` (masque d'émission procédural pour les

@@ -7,6 +7,7 @@
     "dev": "pnpm --filter studio dev",
     "build": "pnpm --filter @drop-sweat/three build && pnpm --filter studio build",
     "test": "vitest run",
+    "test:diagnostic": "node --experimental-strip-types --no-warnings tools/dist-check/run-diagnostics.mjs",
     "test:watch": "vitest",
     "bench": "node --experimental-strip-types tools/bench.ts",
     "bench:player": "node --experimental-strip-types --no-warnings packages/three/bench/player.ts",

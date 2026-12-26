@@ -69,7 +69,10 @@ describe('raccourcis', () => {
     expect(actionOf(k('r', { ctrlKey: true }), 'none')).toBeNull();
     expect(actionOf(k('b', { repeat: true }), 'none')).toBeNull();
     expect(actionOf(k('+', { repeat: true }), 'none')).toBe('larger');
-    expect(HELP.length).toBe(13);
+    expect(actionOf(k('D'), 'none')).toBe('diagnostic');
+    expect(actionOf(k('d'), 'field')).toBeNull();
+    expect(actionOf(k('d', { ctrlKey: true }), 'none')).toBeNull();
+    expect(HELP.map(([key]) => key)).toContain('D');
     expect(['z', 'Z', 'y'].map((c) => actionOf(k(c, { ctrlKey: true, shiftKey: c === 'Z', repeat: true }), 'none'))).toEqual(['undo', 'redo', 'redo']);
     expect(actionOf(k('z', { ctrlKey: true }), 'field')).toBeNull();
     expect(actionOf(k('s', { ctrlKey: true }), 'field')).toBe('save');

@@ -517,6 +517,27 @@ try {
     const same = [];
     for (const x of [0.5, 0, 1]) { await page.evaluate((v) => window.__studio.setCurtain(v), x); same.push(...await diff(alone, await grab())); }
     check(`comparer, ${name} : A contre A redonne l'image simple, rideau au milieu et aux bords`, same.every((n) => n === 0), same.join(' '));
+    // Changer la vue après avoir gardé A. La carte et le masquage doivent affecter les deux lecteurs.
+    await page.keyboard.press('d');
+    const layers = page.locator('.tp-lblv', { hasText: 'couches' }).locator('select');
+    const hide = page.locator('.tp-lblv', { hasText: 'masquer gouttes' }).locator('label');
+    await layers.selectOption({ label: 'Film et absorption' });
+    await page.evaluate(() => window.__studio.setCurtain(0.5));
+    const map = await grab();
+    const changed = await diff(alone, map);
+    await hide.click();
+    const hidden = await grab();
+    const masked = await diff(map, hidden);
+    await page.evaluate(() => window.__studio.setCurtain(0));
+    const equal = await diff(hidden, await grab());
+    await hide.click();
+    await layers.selectOption({ label: 'Rendu normal' });
+    await layers.blur();
+    await page.keyboard.press('d');
+    const restored = await diff(alone, await grab());
+    check(`diagnostic, ${name} : couches et masquage des deux côtés, retour à l'identique`,
+      [...changed, ...masked].every((n) => n > 0) && [...equal, ...restored].every((n) => n === 0),
+      [changed, masked, equal, restored].join(' / '));
     await page.evaluate(() => { const s = window.__studio; s.setCurtain(0.5); s.aspect.porosity = 0.9; s.aspect.darken = 0.2; s.syncAspect(); });
     const look = await diff(alone, await grab());
     await show('simulation');

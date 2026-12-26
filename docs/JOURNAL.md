@@ -4175,3 +4175,27 @@ contrôles du tableau, dans `run-studio`. Unreal n'a pas changé, ses tests n'on
 essayées à la main, remplacées par un fichier de la page. La démo en ligne ne contient pas le Studio.
 
 Lot suivant : reprise de la recette 6.7.
+
+## 2026-12-26 | Lot 6.7a. Diagnostic du Studio et essais
+
+Départ sur 7eed210. Le Studio ne proposait les vues du matériau que par l'adresse. Le mode pause arrêtait le solveur mais
+le givre et le fondu des copies continuaient. À +0,1/s, sur six images en pause, le front avançait de 0,00364 dans Chrome
+WebGPU et WebGL2. Après correction, zéro en pause et +0,00083333 pour un pas de 1/120 s. En lecture, le gel garde son horloge réelle.
+
+D ouvre le diagnostic. Les deux vues existantes et le masquage des gouttes s'appliquent aux deux côtés du rideau.
+Le rapport local garde les réglages, la caméra, le pas et l'état des champs. Le contrôle des attributs des instances
+tourne seulement quand le diagnostic est ouvert ou demandé. Aucun changement de shader, de solveur ou de format.
+
+- Chrome sans fenêtre sur Windows, Node 22.23.4. `pnpm test:diagnostic` réussi deux fois, avec contrôles du masque et du clip ajoutés au second passage.
+  Mêmes compteurs dans les deux moteurs Web pour les sept essais. Dans l'ordre du catalogue, 1124, 487, 1072, 1407, 1196, 2212 et 8244 instances.
+  Au dégel, 1185 copies tenues au départ. Aucune composante non finie ni rayon non positif. Les compteurs ne mesurent pas la visibilité.
+- `node tools/dist-check/run-studio.mjs` réussi, 62/62. Après masquage, A contre A et retour au rendu simple sans écart au seuil du test.
+  Au premier passage, titre renommé introuvable et clic sur une case cachée de Tweakpane. Titre rétabli et clic sur son étiquette.
+- `pnpm typecheck`, `pnpm lint`, `pnpm test` (195) et `pnpm build` réussis. L'ancien test comptait 13 lignes d'aide.
+  Il contrôle maintenant D, la saisie et Ctrl+D. Vite signale encore un fichier JS de plus de 500 ko.
+- Captures du panneau au dégel et sur la corniche, vérification du nouvel onglet. Texte tronqué corrigé. Les adresses avec & étaient
+  coupées par la commande Windows. `pnpm shots tools/shots/diagnostic.json --out tools/shots/out/67-buee` réussi.
+  Sur la carte de buée sans les gouttes, écart absolu moyen WebGPU et WebGL2 de 0,051/255 à 1280 × 800.
+
+Pas de mesure de performance ni de recette Unreal. Le plan divise la suite en lots 6.7b à 6.7f. La copie target/B67, modifiée et restée
+à 56b4f07, est conservée. Aucun verdict de livraison B.

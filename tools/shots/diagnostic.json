@@ -1,0 +1,5 @@
+[
+  { "name": "buee-webgpu", "query": "essai=buee&sansgouttes=1" },
+  { "name": "buee-webgl2", "query": "essai=buee&sansgouttes=1&webgl=1" },
+  { "name": "buee-rendu", "query": "essai=buee&wetdebug=0" }
+]

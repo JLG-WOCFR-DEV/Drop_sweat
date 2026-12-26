@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+import { CASES, inspectField } from './diagnostics.ts';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -24,6 +26,14 @@ import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSna
 /** commit du code, posé par vite.config.ts */
 declare const __APP_COMMIT__: string;
 const Q = new URLSearchParams(location.search);
+const testCase = CASES.find((c) => c.name === Q.get('essai') && (c.name !== 'peau' || import.meta.env.DEV));
+if (testCase) {
+  for (const [key, value] of new URLSearchParams(testCase.query)) if (!Q.has(key)) Q.set(key, value);
+} else if (Q.has('essai')) {
+  const message = 'Essai inconnu ou indisponible dans cette version du Studio.';
+  if (Q.has('shot')) throw new Error(message);
+  notify(message, 'error');
+}
 const qs = (k: string, d: string) => Q.get(k) ?? d;
 const qn = (k: string, d: number) => (Q.has(k) ? Number(Q.get(k)) : d);
 const shot = Q.has('shot') && Q.get('shot') !== '0';
@@ -81,7 +91,9 @@ const state = {
   tilt: qn('tilt', 75),
   preset: qs('preset', 'sweat'),
   seed: qn('seed', 1),
-  playing: !shot,
+  playing: !shot && !testCase,
+  hideDrops: Q.get('sansgouttes') === '1',
+  debugView: qn('wetdebug', 0) > 1.5 ? 2 : qn('wetdebug', 0) > 0.5 ? 1 : 0,
   speed: qn('speed', 1),
   intensity: qn('intensity', 1),
   wetRes: qn('wetres', 1024),
@@ -269,7 +281,10 @@ function shownSolver(): ShownSolver {
   return { contactAngle: own.contactAngle ?? params.contactAngle, dryTime: own.dryTime ?? params.dryTime };
 }
 
-function syncAspect() { applyAspect(field, wet, aspect, shownSolver(), ts.metersPerUV, qn('wetdebug', 0)); }
+function syncAspect() {
+  applyAspect(field, wet, aspect, shownSolver(), ts.metersPerUV, state.debugView);
+  if (reference) reference.debugView = state.debugView;
+}
 
 function applyPreset(name: string) {
   state.preset = name;
@@ -371,10 +386,10 @@ async function rebuildScene(project: StudioProject | null = null, model: Dropped
   // proxy soudé partagé par le live et le masque ; masque : ?mask=y+ (procédural, captures), sinon mémoire du navigateur
   painter = new MaskPainter(ts.geometry, proxy);
   const maskSpec = Q.get('mask');
-  if (project) { if (project.mask) painter.set(project.mask); painter.save(maskKey()); }
+  if (project) { if (project.mask) painter.set(project.mask); if (!testCase) painter.save(maskKey()); }
   else if (maskSpec) {
     if (!painter.procedural(maskSpec)) notify(`Masque « ${maskSpec} » ignoré : axe inconnu, ou support sans épaisseur sur cet axe. Le support émet partout.`, 'error');
-  } else if (!painter.load(maskKey()) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
+  } else if ((testCase || !painter.load(maskKey())) && ts.mask && params.mode === 'sweat') painter.procedural(ts.mask);
   updateMaskInfo();
   // ?mat=paint|skin|stone|metal : matériau du support imposé (contrôles visuels)
   const forced = Q.get('mat');
@@ -651,6 +666,7 @@ const warmMs = performance.now() - t0;
 if (!shot) {
   pane = buildPanel({
     state, params, aspect, sun: sun.position, view: gameView, scenes: SCENES, onEdit: recordEdit,
+    testCase: testCase?.name, development: import.meta.env.DEV,
     actions: {
       rebuildScene: () => { void rebuildScene(); }, rebuildSim, exportGlb: () => { void downloadGlb(); }, setCam: () => setCam(state.cam), applyPreset, syncAspect, applySupport,
       setSeed: () => { params.seed = state.seed; rebuildSim(); }, paramChanged,
@@ -659,6 +675,8 @@ if (!shot) {
       fillMask: (v) => editMask(v ? 'masque rempli' : 'masque vidé', () => painter!.fill(v)), invertMask: () => editMask('masque inversé', () => painter!.invert()),
       saveProject: () => { void saveProject(); }, openFiles: () => { void openFromDisk(); },
       startBake, cancelBake: () => cancelBake(true), downloadBake, refreshBakeStatus, applyWetSource,
+      singleStep, exportReport,
+      openTest: (name) => window.open(`?essai=${name}${backend === 'webgl2' ? '&webgl=1' : ''}`, '_blank', 'noopener'),
       keepAsReference, pickReference: () => { void pickReference(); }, showCompare: refreshCompare,
     },
   });
@@ -681,6 +699,13 @@ function viewLikeGame() {
   camera.position.sub(controls.target).setLength(d).add(controls.target);
   controls.update();
 }
+let manualTime = 0;
+function singleStep() {
+  state.playing = false;
+  stepSim(1);
+  manualTime += DT;
+  lastPanel = -Infinity;
+}
 function installKeyboard() {
   const help = document.createElement('div');
   help.id = 'help'; help.hidden = true;
@@ -697,7 +722,7 @@ function installKeyboard() {
     if (!action) return;
     e.preventDefault();
     if (action === 'play') state.playing = !state.playing;
-    else if (action === 'step') { state.playing = false; stepSim(1); }
+    else if (action === 'step') singleStep();
     else if (action === 'restart') rebuildSim();
     else if (action === 'bake') { if (activeWorker) cancelBake(true); else startBake(); }
     else if (action === 'compare') toggleCompare();
@@ -706,6 +731,7 @@ function installKeyboard() {
     else if (action === 'undo' || action === 'redo') stepHistory(action);
     else if (action === 'save') void saveProject();
     else if (action === 'open') void openFromDisk();
+    else if (action === 'diagnostic') pane?.toggleDiagnostic();
     else if (action === 'panel') pane?.toggle();
     else help.hidden = !help.hidden;
     pane?.refresh();
@@ -721,7 +747,7 @@ function updateMaskInfo() {
 }
 /** fin de trait : mémoire du navigateur, solveur live reconstruit (sites et pluie suivent le masque) */
 function commitMask() {
-  painter!.save(maskKey());
+  if (!testCase) painter!.save(maskKey());
   updateMaskInfo();
   rebuildSim();
 }
@@ -999,7 +1025,7 @@ function setReference(asset: DropSweatAsset, name: string, start: number) {
   dropReference();
   reference = new Reference(renderer, {
     asset, name, start, host: host!, material: supportMaterial(ts.material), aspect: { ...aspect }, solver: params,
-    metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0, debugView: qn('wetdebug', 0), maxInstances: field!.maxInstances,
+    metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0, debugView: state.debugView, maxInstances: field!.maxInstances,
   });
   state.compare = true;
   refreshCompare();
@@ -1122,6 +1148,7 @@ async function downloadGlb() {
   startBake,
   cancelBake,
   refreshBakeStatus,
+  diagnostic,
   getBakeStatus: () => state.bakeStatus,
   getBakeFilename: () => (state.bakeStatus === 'prêt' && baked && bakedSnapshot ? bakedFilename(bakedSnapshot) : null),
   isDownloadDisabled: () => (pane ? pane.downloadDisabled() : state.bakeStatus !== 'prêt' || !baked || !bakedSnapshot),
@@ -1238,9 +1265,12 @@ let acc = 0, frames = 0, lastUpload = 0, lastPanel = -Infinity, tickMs = 0;
 renderer.setAnimationLoop(() => {
   timer.update();
   if (exporting) return; // la dernière image reste à l'écran
-  const dt = Math.min(0.1, timer.getDelta());
+  const elapsed = Math.min(0.1, timer.getDelta());
+  // En pause, seul un pas demandé avance le front de gel et les fondus de dégel, y compris dans A.
+  const dt = (state.playing ? elapsed : 0) + manualTime;
+  manualTime = 0;
   if (live && state.playing) {
-    acc += dt * state.speed;
+    acc += elapsed * state.speed;
     let n = Math.floor(acc / DT);
     acc -= n * DT;
     if (n > 8) { n = 8; acc = 0; }
@@ -1296,6 +1326,11 @@ renderer.setAnimationLoop(() => {
         fogAge: wet.uniforms.fogAge.value, lightDir: ld,
       }, camera);
     }
+    // commit() remet la visibilité à chaque image. La carte et les deux lecteurs continuent à évoluer.
+    if (state.hideDrops) {
+      field.visible = false;
+      if (reference) reference.field.visible = false;
+    }
     const now = performance.now();
     if (live.raster.dirty && (now - lastUpload > 50 || shot)) {
       live.raster.applyDilation();
@@ -1303,16 +1338,7 @@ renderer.setAnimationLoop(() => {
     }
     if (now - lastPanel < PANEL_MS && !shot) return present();
     lastPanel = now;
-    const s = sim.stats;
-    state.stats = `${backend}, ${field.instanceCount} instances\n` + `t ${(sim.tick * DT).toFixed(1)} s   gouttes ${sim.alive}   arcs ${sim.arcCount}\n` +
-      `émises ${s.emitted}  fusions ${s.merged}  perles ${s.beads}\n` +
-      `détachées ${s.detached}  arêtes ${s.edgeEscapes}  atterries ${s.landed}\n` +
-      `sauts coque ${s.shellJumps}  croisements max ${s.maxCrossings}\n` +
-      `tick ${tickMs.toFixed(3)} ms   sites ${sim.siteCount}\n` +
-      `proxy ${live.proxy.nTris} tri  bords ${live.proxy.boundaryEdges}  coques ${live.proxy.shells}\n` +
-      `humidité : ${sim.wet.size} cellules` +
-      (player ? `
-fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${evalMs.toFixed(3)} ms` : '');
+    if (pane?.diagnosticOpen) state.stats = diagnosticText();
     if (pane?.viewOpen) gameView.report = describeView(gameView, dropDiameters(field.posRadius, field.instanceCount, host!.matrixWorld.getMaxScaleOnAxis()));
     updateHud();
     refreshCompare();
@@ -1320,6 +1346,56 @@ fichier τ ${player.time.toFixed(2)} s  niveau ${player.stats.lod}  éval ${eval
   }
   present();
 });
+/** Les statistiques du solveur en parallèle ne décrivent pas forcément le fichier affiché. */
+function diagnostic() {
+  if (!live || !field || !wet) return null;
+  const file = state.source === 'file' ? player : null;
+  const A = state.compare ? reference : null;
+  return {
+    commit: __APP_COMMIT__, backend, initialCase: testCase?.name ?? null,
+    scene: shown.scene, preset: state.preset, seed: params.seed, tick: live.sim.tick, playing: state.playing,
+    camera: { position: camera.position.toArray(), target: controls.target.toArray(), fov: camera.fov, width: canvas.width, height: canvas.height },
+    view: wet.uniforms.debugView.value, hideDrops: state.hideDrops, frost: state.frost, frostRate: state.frostRate, dryness: state.dryness, intensity: state.intensity,
+    source: file ? 'file' : 'live', wetMap: (file || state.showBaked) && bakedWet ? 'file' : 'live',
+    fileTime: file?.time ?? null, lod: file?.stats.lod ?? null,
+    frozen: (file ? file.frostHold : frostHold)?.activeCount ?? 0, ...inspectField(field),
+    reference: A ? { fileTime: A.player.time, frozen: A.player.frostHold.activeCount, ...inspectField(A.field) } : null,
+    live: { alive: live.sim.alive, arcs: live.sim.arcCount, ...live.sim.stats },
+  };
+}
+
+function diagnosticText() {
+  const d = diagnostic();
+  if (!d || !live) return '';
+  const s = d.live, p = live.proxy;
+  const source = d.fileTime === null ? 'simulation' : `fichier ${d.fileTime.toFixed(3)} s · niv. ${d.lod}`;
+  return [
+    `${backend} · ${source}`,
+    `pas ${d.tick} · graine ${d.seed} · UV${ts.uvChannel ?? 0}`,
+    `${d.instances}/${d.capacity} instances · ${d.airborne} en vol`,
+    `${d.frozen} gelées · ${d.invalid} invalides`,
+    d.reference ? `A : ${d.reference.instances} dont ${d.reference.invalid} invalides` : `carte : ${d.wetMap === 'file' ? 'fichier' : 'simulation'}`,
+    `${p.nTris} tri · ${p.shells} coques · ${p.boundaryEdges} bords`,
+    `${live.sim.siteCount} sites · ${live.sim.wet.size} cellules humides`,
+    `simulation : ${s.alive} gouttes · ${s.arcs} arcs`,
+    `${s.emitted} émises · ${s.merged} fusions · ${s.beads} perles`,
+    `${s.detached} détachées · ${s.landed} atterries`,
+    `${s.edgeEscapes} sorties · ${s.shellJumps} sauts · max ${s.maxCrossings}`,
+    (tickMs ? `pas ${tickMs.toFixed(3)} ms` : 'pas non mesuré') + (d.fileTime === null ? '' : ` · lecture ${evalMs.toFixed(3)} ms`),
+  ].join('\n');
+}
+
+function exportReport() {
+  const d = diagnostic();
+  if (!d || !live || !painter) return;
+  const report = { ...d, fingerprint: currentBakeFingerprint(), maskCoverage: painter.coverage(),
+    solver: live.sim.p, displayedSolver: shownSolver(), aspect, sun: sun.position.toArray(), lightMode,
+    speed: state.speed, periodic: state.periodic, tilt: state.tilt, clipTime: poseSrc ? clipTimeAt(d.tick) : null,
+    mesh: { triangles: live.proxy.nTris, shells: live.proxy.shells, boundaryEdges: live.proxy.boundaryEdges },
+    support: state.support, uvChannel: ts.uvChannel ?? 0, bakeStatus: state.bakeStatus };
+  downloadBlob(`diagnostic-${d.scene}-${d.tick}.json`, new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+}
+
 function present() {
   controls.update();
   if (reference && state.compare && field) curtainView.render(scene, camera, curtain.position, reference, field); else renderer.render(scene, camera);

@@ -61,6 +61,7 @@ export class Reference {
   }
 
   get material(): THREE.Material { return this.wet.material; }
+  set debugView(value: number) { this.wet.uniforms.debugView.value = value; }
 
   update(f: SharedFrame, camera: THREE.Camera): void {
     const p = this.player;

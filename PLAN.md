@@ -804,7 +804,7 @@ Les seuils servent à prendre des décisions. Seuls les résultats accompagnés 
 | 6.5 Performance | Réduire le coût dominant sans régression visuelle | après `6.4a`–`6.4b`, avant tout nouvel effet (`6.4c`–`6.4f`) | [6.5](docs/etape6/6.5-performance.md) |
 | 6.6 Studio | Projet enregistré, annulation, comparaison | après 6.3b, indépendant de 6.4 et 6.5 | [6.6](docs/etape6/6.6-studio.md) |
 | 6.9 Corrections | Défauts qui fausseraient la recette, corrigés d'abord | fait (25 décembre) | [6.9](docs/etape6/6.9-corrections.md) |
-| 6.7 Scènes cibles | Comparatif final et décision de livraison B par usage | **à reprendre** | [6.7](docs/etape6/6.7-recette.md) |
+| 6.7 Scènes cibles | Diagnostic, films, charge et décision de livraison B par usage | 6.7a terminé, recette en cours | [6.7](docs/etape6/6.7-recette.md) |
 
 **Ce qui a changé dans cette révision**
 
@@ -935,7 +935,18 @@ Cinq cibles visuelles servent de jugement : vitre mouillée, pierre, peau, feuil
 
 **Dossier de livraison B.** Version exacte du modèle et de la boucle, cadrage reproductible, courte séquence côte à côte WebGPU / Unreal, contrôle WebGL2, temps de calcul, écarts connus. Verdict par usage : « validé sur cible », « validé sur démonstrateur », « à corriger » ou « non testé ». Mettre à jour les deux README et le journal avec les seules configurations vérifiées.
 
-**Révision du 25 décembre 2026.** Ce jalon passe après 6.9. Son début a trouvé trois défauts éliminatoires. Les juger puis les corriger obligerait à refaire la recette.
+**Ordre du 26 décembre 2026.** Les corrections 6.9 sont terminées. Les [lots de recette](docs/etape6/6.7-recette.md#lots) séparent les contrôles rapides du Studio, la preuve sur les versions distribuées et la décision sur cible.
+
+| Lot | Résultat pour passer au suivant |
+|---|---|
+| 6.7a Diagnostic | Sept scènes reproductibles en pause. Même pas et mêmes compteurs WebGPU et WebGL2. Les deux côtés du rideau reviennent au rendu initial. |
+| 6.7b Films | Une piste demandée absente, tronquée ou décalée dans la numérotation fait échouer le montage. Une piste ancienne ne complète jamais une nouvelle prise. |
+| 6.7c Distribution | Refaire les ressources et les contrôles sur le même commit propre. Distinguer le paquet Web, Unreal Development et Shipping. |
+| 6.7d Image | Couvrir les cinq cibles, le raccord de boucle et le passage proche/lointain. Séparer chaque démonstrateur de la cible réelle. |
+| 6.7e Charge | Mesurer les coûts sur les mêmes versions, hors diagnostic. Donner les écarts par paire, la dispersion et les passages perturbés. |
+| 6.7f Décision B | Un verdict par usage, avec les preuves, les manques et le premier lot de correction justifié. |
+
+Si les états divergent, vérifier d'abord le solveur puis le lecteur. Si les états concordent, isoler la carte du support et les gouttes avant de modifier le rendu. Un changement de trajectoire reste soumis à Q8. Un dépassement de budget à image correcte ouvre 7.2. Un défaut de forme ou de lumière à états égaux ouvre 7.3 ou le lot 6.4 concerné si la livraison en dépend.
 
 ### 14.10 Jalon 6.8 — Étalonner l'accrochage et le glissement (facultatif)
 

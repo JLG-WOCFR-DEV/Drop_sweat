@@ -4,6 +4,7 @@ import { Pane } from 'tweakpane';
 import { PRESET_NAMES, type DropParams } from '@drop-sweat/core';
 import { CAM_LABELS, HOST_MATERIAL_LABELS, LOOP_CONTROL, PARAM_GROUPS, PRESET_LABELS, SCENE_LABELS, displayProxy, optionsOf, type ParamControl } from './controls.ts';
 import type { GameView } from './screenSize.ts';
+import { CASES, LEGENDS, VIEWS } from './diagnostics.ts';
 
 export interface PanelContext {
   state: any;
@@ -13,6 +14,8 @@ export interface PanelContext {
   sun: { x: number; y: number; z: number };
   view: GameView & { report: string };
   scenes: readonly string[];
+  testCase?: string;
+  development: boolean;
   /** valeur changée par l'utilisateur, une fois l'action faite. `held` : curseur encore tenu */
   onEdit(field: string, label: string, held: boolean): void;
   actions: {
@@ -22,6 +25,7 @@ export interface PanelContext {
     saveProject(): void; openFiles(): void;
     startBake(): void; cancelBake(): void; downloadBake(): void; refreshBakeStatus(): void; applyWetSource(): void;
     keepAsReference(): void; pickReference(): void; showCompare(): void;
+    singleStep(): void; exportReport(): void; openTest(name: string): void;
   };
 }
 
@@ -30,6 +34,8 @@ export interface Panel {
   refresh(): void;
   /** taille à l'écran : à calculer seulement si le dossier est ouvert */
   readonly viewOpen: boolean;
+  readonly diagnosticOpen: boolean;
+  toggleDiagnostic(): void;
   downloadDisabled(): boolean;
   /** `loaded` : une boucle bakée ou ouverte est prête à jouer */
   setBake(o: { canDownload: boolean; running: boolean; loaded: boolean }): void;
@@ -47,6 +53,23 @@ export function buildPanel(ctx: PanelContext): Panel {
   const a = Object.fromEntries(Object.entries(ctx.actions).map(([k, f]) => [k, (...args: unknown[]) => { if (!refreshing) (f as (...x: unknown[]) => void)(...args); }])) as unknown as PanelContext['actions'];
 
   pane.on('change', (e: { target: { key?: string; label?: string }; last?: boolean }) => { if (!refreshing) ctx.onEdit(e.target.key ?? '', e.target.label ?? '', e.last === false); });
+
+  const fD = pane.addFolder({ title: 'Diagnostic', expanded: !!ctx.testCase || !!state.debugView });
+  fD.addBinding(state, 'debugView', { label: 'couches', options: VIEWS }).on('change', () => a.syncAspect());
+  fD.addBinding(state, 'hideDrops', { label: 'masquer gouttes' });
+  const info = { get legend() { return LEGENDS[state.debugView]; } };
+  fD.addBinding(info, 'legend', { readonly: true, multiline: true, rows: 2, label: '' });
+  fD.addButton({ title: 'Avancer de 1/120 s (→)' }).on('click', () => a.singleStep());
+  fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 12, label: '' });
+  fD.addButton({ title: 'Télécharger le diagnostic (.json)' }).on('click', () => a.exportReport());
+  const cases = CASES.filter((c) => c.name !== 'peau' || ctx.development);
+  const test = {
+    name: ctx.testCase ?? cases[0].name,
+    get check() { return cases.find((c) => c.name === this.name)?.check ?? ''; },
+  };
+  fD.addBinding(test, 'name', { label: 'essai', options: Object.fromEntries(cases.map((c) => [c.label, c.name])) });
+  fD.addBinding(test, 'check', { readonly: true, multiline: true, rows: 2, label: '' });
+  fD.addButton({ title: 'Ouvrir dans un nouvel onglet' }).on('click', () => a.openTest(test.name));
 
   const fScene = pane.addFolder({ title: 'Support' });
   fScene.addButton({ title: 'Ouvrir… (Ctrl+O)' }).on('click', () => a.openFiles());
@@ -139,9 +162,6 @@ export function buildPanel(ctx: PanelContext): Panel {
   fV.addBinding(view, 'report', { readonly: true, multiline: true, rows: 4, label: 'résultat' });
   fV.addButton({ title: 'Voir à cette échelle' }).on('click', () => a.gameView());
 
-  const fD = pane.addFolder({ title: 'Diagnostic', expanded: false });
-  fD.addBinding(state, 'stats', { readonly: true, multiline: true, rows: 8, label: '' });
-
   // après un clic, le bouton ou la case rend le clavier aux raccourcis (Tab garde sa cible : detail = 0)
   (pane.element as HTMLElement).addEventListener('click', (e) => {
     const t = document.activeElement;
@@ -165,6 +185,12 @@ export function buildPanel(ctx: PanelContext): Panel {
   return {
     refresh,
     get viewOpen() { return fV.expanded as boolean; },
+    get diagnosticOpen() { return !pane.hidden && fD.expanded; },
+    toggleDiagnostic() {
+      fD.expanded = pane.hidden || !fD.expanded;
+      pane.hidden = false;
+      if (fD.expanded) pane.element.scrollTop = 0;
+    },
     downloadDisabled: () => Boolean(download.disabled),
     setBake({ canDownload, running, loaded }) {
       download.disabled = !canDownload;
