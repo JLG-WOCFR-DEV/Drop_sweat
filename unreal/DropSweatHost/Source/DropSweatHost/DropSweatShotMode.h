@@ -186,6 +186,8 @@ private:
 	bool bWitnessFrostStarted = false;
 	double WitnessFirstFrostMs = 0.0;
 	double WitnessMaxSkeletonLagCm = 0.0;
+	/** images en retard de plus de 0,01 cm (vingt au plus) : étape, image dans l'étape, retard en cm */
+	TArray<FString> WitnessLagFrames;
 	int32 WitnessSkinnedChecks = 0;
 	int32 WitnessFrozenLagInvalid = 0;
 	FString WitnessNiagaraMode;

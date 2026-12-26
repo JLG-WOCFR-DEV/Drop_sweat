@@ -3,7 +3,7 @@
 #     [-Frost x] [-Condensation x] [-FogAge s] [-Close] [-Times a,b] [-CVars ...]]
 #     [-Bench [-Scene ledge|static|character] [-Niagara drops] [-Intensity x] [-BenchFrames 600] [-NoTrace] [-CVars 'DropSweat.EvalChunks=1,…']]
 #     [-Load plant|character|mixed -Count 1,10,50 [-Pairs 3] [-LoadFrames 2000] [-Insights] [-CVars …]]   (banc de charge, lot 6.3d)
-#     [-Cycles [-CycleCount 10] [-CVars …]]   (cycles de chargement et contrôles en jeu, lot 6.3f)
+#     [-Cycles [-CycleCount 40] [-CVars …]]   (cycles de chargement et contrôles en jeu, lot 6.3f)
 #     [-Bind -Dsweat <fichier ou /Game/…> -Mesh /Game/… [-Glb <fichier>] [-MeshType static|skeletal] [-Dest /Game/…] [-Binding /Game/…] [-Report <f.json>]]
 #     [-Shots -Binding /Game/…/DSB_X [-Times a,b]]   (capture d'une liaison quelconque, tools/shots/out/bind)
 # Sans option : -Build. Un éditeur Unreal ouvert sur le poste n'est jamais fermé : la compilation passe alors
@@ -43,7 +43,7 @@ param(
     [int]$LoadFrames = 2000,
     [switch]$Insights,
     [switch]$Cycles,
-    [int]$CycleCount = 10,
+    [int]$CycleCount = 40,
     [switch]$NoTrace,
     [int]$BenchFrames = 600,
     [double]$Intensity = -1,
@@ -206,7 +206,8 @@ if ($Bench) {
     if ($q.ExitCode -ne 0) { Write-Host "Insights : code $($q.ExitCode) (voir $insightsLog)" }
 }
 if ($Cycles) {
-    # cycles et contrôles fonctionnels en jeu (lot 6.3f) : hors écran, 1280 × 720, pas fixe de 1/60 s ; dix chargements,
+    # cycles et contrôles fonctionnels en jeu (lot 6.3f) : hors écran, 1280 × 720, pas fixe de 1/60 s ; 40 chargements
+    # (en dessous, l'échauffement du processus, une quinzaine de cycles, passe pour une fuite),
     # destruction pendant la tâche, retour après occultation, image du support sec. Résultats dans
     # tools/bench/out/cycles-ue-<date>.json ; les contrôles sans rendu sont des tests (-Test -Filter DropSweat.Cycles).
     # Rien n'y est chronométré : un autre processus sur le poste ne fausse pas les verdicts.
@@ -218,9 +219,13 @@ if ($Cycles) {
         "-log=$logName", "-dpcvars=r.VSync=0,t.MaxFPS=0$(if ($CVars) { ",$CVars" })")
     Write-Host 'cycles et contrôles en jeu'
     $p = Start-Process -FilePath "$Engine\Binaries\Win64\UnrealEditor.exe" -ArgumentList $cycleArgs -PassThru -Wait
-    Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatCycles|Ensure condition failed|Assertion failed|Fatal error' |
-        ForEach-Object { Write-Host $_.Line }
+    $lines = @(Select-String -Path (Join-Path $root "DropSweatHost\Saved\Logs\$logName") -Pattern 'LogDropSweatCycles|Ensure condition failed|Assertion failed|Fatal error' |
+        ForEach-Object { $_.Line })
+    $lines | ForEach-Object { Write-Host $_ }
     if ($p.ExitCode -ne 0) { throw "cycles : code $($p.ExitCode)" }
+    # l'exécutable sort avec le code 0 même si un verdict est mauvais
+    if ($lines -match 'échoué|écriture impossible|condition failed|Assertion failed|Fatal error') { throw 'cycles : au moins un contrôle échoué' }
+    if (@($lines -match ' réussi ').Count -ne 4) { throw 'cycles : quatre verdicts attendus' }
 }
 if ($Load) {
     # banc de charge (lot 6.3d) : un processus par effectif, hors écran, 2560 × 1440, pas fixe de 1/60 s ; états full,

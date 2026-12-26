@@ -727,6 +727,7 @@ void ADropSweatShotMode::PostActorTick(UWorld* InWorld, ELevelTick, float DeltaS
 			if (S.bSkinned && S.Comp.IsValid() && S.Comp->IsFollowingSkeleton())
 			{
 				const double Lag = S.Comp->MeasureSkeletonLag();
+				if (Lag > 0.01 && WitnessLagFrames.Num() < 20) WitnessLagFrames.Add(FString::Printf(TEXT("[%d,%d,%.3f]"), WitnessPhase + 1, WitnessPhaseFrames, FMath::Min(Lag, 1e6)));
 				if (S.Comp->Frost > 0.f || S.Comp->GetFrozenCount() > 0 || S.Comp->GetThawingCount() > 0)
 				{
 					if (Lag > 1e6) ++WitnessFrozenLagInvalid;
@@ -1183,6 +1184,7 @@ void ADropSweatShotMode::StartWitness()
 	bWitnessFrostStarted = false;
 	WitnessFirstFrostMs = 0.0;
 	WitnessMaxSkeletonLagCm = 0.0;
+	WitnessLagFrames.Reset();
 	WitnessSkinnedChecks = 0;
 	WitnessFrozenLagInvalid = 0;
 	WitnessPendingFile.Empty();
@@ -1304,7 +1306,7 @@ void ADropSweatShotMode::WriteWitnessReport() const
 	}
 	FString Phases = FString::Join(WitnessPhaseJson, TEXT(",\n    "));
 	const FString Report = FString::Printf(
-		TEXT("{\n  \"buildConfig\": \"%s\",\n  \"withEditor\": %s,\n  \"withNiagara\": %s,\n  \"niagaraMode\": \"%s\",\n  \"executable\": \"%s\",\n  \"mapName\": \"%s\",\n  \"supportCount\": %d,\n  \"firstFrostMs\": %.2f,\n  \"maxSkeletonLagCm\": %.4f,\n  \"skinnedChecks\": %d,\n  \"frozenLagInvalid\": %d,\n  \"niagara\": {\"frames\":%d,\"maxDrops\":%d,\"countMismatch\":%d,\"tagMismatch\":%d,\"maxPosCm\":%.4f,\"splashImpacts\":%d,\"splashBorn\":%d,\"splashMaxParticles\":%d,\"splashMismatch\":%d,\"pushMs\":%.3f},\n  \"supports\": {%s},\n  \"phases\": [\n    %s\n  ]\n}\n"),
+		TEXT("{\n  \"buildConfig\": \"%s\",\n  \"withEditor\": %s,\n  \"withNiagara\": %s,\n  \"niagaraMode\": \"%s\",\n  \"executable\": \"%s\",\n  \"mapName\": \"%s\",\n  \"supportCount\": %d,\n  \"firstFrostMs\": %.2f,\n  \"maxSkeletonLagCm\": %.4f,\n  \"lagFrames\": [%s],\n  \"skinnedChecks\": %d,\n  \"frozenLagInvalid\": %d,\n  \"niagara\": {\"frames\":%d,\"maxDrops\":%d,\"countMismatch\":%d,\"tagMismatch\":%d,\"maxPosCm\":%.4f,\"splashImpacts\":%d,\"splashBorn\":%d,\"splashMaxParticles\":%d,\"splashMismatch\":%d,\"pushMs\":%.3f},\n  \"supports\": {%s},\n  \"phases\": [\n    %s\n  ]\n}\n"),
 		*BuildCfg,
 #if WITH_EDITOR
 		TEXT("true"),
@@ -1322,6 +1324,7 @@ void ADropSweatShotMode::WriteWitnessReport() const
 		WitnessSupports.Num(),
 		WitnessFirstFrostMs,
 		WitnessMaxSkeletonLagCm,
+		*FString::Join(WitnessLagFrames, TEXT(",")),
 		WitnessSkinnedChecks,
 		WitnessFrozenLagInvalid,
 		NiagaraFrames, NiagaraMaxDrops, NiagaraCountMismatch, NiagaraTagMismatch, NiagaraMaxPos,

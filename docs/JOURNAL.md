@@ -4218,3 +4218,65 @@ Le catalogue des cadrages reste disponible. Le nouveau fichier prises.json disti
   `node --check tools/film/film.mjs` et `pnpm lint` réussis.
 - Essai de l'outil avec le consommateur Web déjà construit. Pas de nouvelle exécution Unreal, de film long, ni de mesure GPU.
   Les prises de la vitre et de la canette restent à construire en 6.7d. Prochain lot 6.7c, distribution.
+
+## 2026-12-26 | Lot 6.7c. Versions distribuées
+
+Clone neuf depuis GitHub dans `target/L67`, commit `a924dcdcf05dddf9fb6d8683b87b7da3e5c2742f`. Windows, Node 22.23.4, pnpm 11.20.0,
+cargo 1.100.1, three 0.187.0, Chrome 159.0.8154.113, Unreal 5.9.0 (61469031), RTX 4080, pilote 621.47.
+
+| Contrôle dans le clone | Résultat |
+| --- | --- |
+| `pnpm assets` | dix modèles et boucles identiques à l'octet à ceux de la copie de travail |
+| les cinq parties de `pnpm verify`, lancées à part | types, lint, contrats Rattle, Rust, 195 tests : réussis |
+| `pnpm validate:physics` | 41 sur 41, parité TypeScript et WASM exacte |
+| `pnpm test:diagnostic` | 14 sur 14 |
+| `run-studio`, `test-studio-61a` | 62 sur 62, puis réussi |
+| `run-web`, `run-material`, `run-cycles` | réussis en WebGPU et WebGL2, aucune erreur de page |
+| `run-pipeline` | 19 sur 19 en 377 s |
+| `-Build`, `-Content`, `-Test` | 42 tests sur 42, avec les ressources régénérées puis avec celles du commit |
+| `-Cycles`, 40 cycles | réussi, mémoire +1,20 % du 21e au dernier, objets revenus |
+| paquets Development et Shipping | construits avec les ressources du commit |
+| témoins Development et Shipping, chacun en ISM, Niagara `drops`, Niagara `splash` | six sur six, 0 écart de compte, d'étiquette ou de position |
+| `run-ue-no-niagara.ps1`, Development | éditeur compilé, paquet construit, témoin réussi, `withNiagara` faux |
+
+Captures regardées : cinq étapes des témoins Development ISM, Shipping ISM et Shipping `drops`. Même aspect dans les trois.
+
+**Défaut trouvé : une goutte qui glisse saute quand elle gèle.** Le témoin notait depuis longtemps un « retard au squelette » de 0,25 à
+1,04 cm, alors que le test donne 0. Le rapport liste maintenant les images en retard (`lagFrames`). Dans l'éditeur, 16 images sur 1649, toutes
+pendant le gel et le dégel, aucune sans givre. La peau n'est donc pas en cause. J'ai d'abord soupçonné les appels à `Refresh` et `Seek` du
+témoin : faux. Entre deux triangles, la position est interpolée, mais le point d'appui est celui de la clé la plus proche. Lu dans les
+deux moteurs, mesuré avec l'évaluateur TypeScript : 0,1 à 0,3 % des gouttes, 0,23 à 1,30 mm de médiane, 9,03 mm au plus. Fiche 6.9f.
+
+**`-Cycles` corrigé.** À 10 cycles, il écrivait « échoué » (mémoire +3,79 %, chauffe du processus) et sortait avec le code 0. Il fait
+maintenant 40 cycles et s'arrête en erreur si un verdict manque ou échoue. Rejoué : réussi, +1,11 %. Refus contrôlé sur le texte du
+passage à 10 cycles, pas par un nouveau lancement.
+
+Erreurs de manipulation, rejouées correctement : `run-cycles` Web avec `--skip-build` ne trouve pas la boucle masquée, que lui seul copie.
+Une variable écrasée dans mon script a empêché les premiers témoins de partir.
+
+Limites. Le clone est dans le dossier du projet : Node pourrait y trouver un paquet manquant dans le dossier parent. Les ajouts à l'hôte
+Unreal (`lagFrames`) et à `build.ps1` viennent après `a924dcd`, et ne touchent ni le plugin ni le paquet Web. Shipping sans Niagara non testé. Pas de mesure de
+charge. `target/L67` et `target/B67` sont gardés.
+
+| Fichier livré | SHA-256 |
+| --- | --- |
+| `ledge.glb` | `f5310d6e08384f07d40da7a6013cab90aa1e59781fdc60e700f932078776b8bb` |
+| `ledge-storm.dsweat` | `187ca83b81530dc1ef1a9fa6921dd8a3b2ea2262415b8ef8b318a755c77b84b6` |
+| `plant.glb` | `5ea9b7e6105bc5048f9a72977a8195c8a51e370d0e11158600c4e497f301de2e` |
+| `plant-leafrain.dsweat` | `3611d78f6c22fe1a3644fb31dd1306a1f2aadbca1d381381616a3ee0002b6b30` |
+| `character-uv.glb` | `83581eba90ad464986e953a3f4ed52bed0e79b22ec34bf775ff84e3ccf152b2e` |
+| `character.glb` | `4c902cd6d5640f7556185a563d22f06dfaf32df1964ef28a08a8e9ea3b4c2807` |
+| `character-sweat-anim.dsweat` | `6ac0e96050912a8817942400d329a3b519e038e2122da209a140bc28040e57e4` |
+| `character-sweat-mask.dsweat` | `5c0b9d7bbef431dd9fedf76259bb735398452a964b67a689c89bd4d206dcaf3f` |
+| `character-sweat-uv.dsweat` | `77c279444994b9637a0df63fb0f6aceec54e66e697d9ad9b8b39e1895ae948e0` |
+| `character-sweat.dsweat` | `d727336eef17ab2441f2f2adc3fcf9208d9923c10be2f2e69ec82299c57340e7` |
+| `drop_sweat_sim.wasm` | `2b22bbc7ef7f544494c6a2ddb719cb906a4bc2ca8b50d6c76ab198f0b5dd228d` |
+| `drop-sweat-three-0.1.0.tgz` | `960bf16d87e1dc9b0cb6006bf99fda7f7a560298726c602bbf8390e3f82ba540` |
+| `Development, DropSweatHost.exe` | `bab5eb806303471961add886116268fcf5fc849258e8a3cad1535d1c0a0cdaca` |
+| `Shipping, DropSweatHost-Win64-Shipping.exe` | `88afbce7987af70dfb6558d3c48ff09878e5e33aec3fec7065fa92e2795392e8` |
+| `Development, DropSweatHost-Windows.pak` | `1f1de5bd3099eaaa44c2a8bd5c9db5a587cdaeefd748c8e58aeead2fce15107d` |
+| `Development, DropSweatHost-Windows.ucas` | `6f427255eb7b3936c1d417abb7820e5d547cc2a471a42e3b142d6e561943bebe` |
+| `Shipping, DropSweatHost-Windows.pak` | `4b006eeb2f0a1da8b8755bc5f4f0c71afb52a525840d0c0f8ea2c591be0bc098` |
+| `Shipping, DropSweatHost-Windows.ucas` | `6f427255eb7b3936c1d417abb7820e5d547cc2a471a42e3b142d6e561943bebe` |
+
+Lot suivant : 6.9f, puis les films de 6.7d.

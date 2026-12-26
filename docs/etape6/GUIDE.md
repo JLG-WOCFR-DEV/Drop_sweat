@@ -49,7 +49,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Banc de charge Web (6.3e) | `node tools/dist-check/run-load.mjs [--scene plant,character,mixed] [--count 1,10,50] [--pairs 3] [--frames 2000] [--backends webgpu,webgl2] [--skip-build] [--no-pause]` (`--no-pause` : supports hors champ évalués, pour comparer) ; CSV et rapports séparés dans `tools/bench/out/load-webgpu-*` et `load-webgl2-*` |
 | Rapport de charge (UE et Web) | `node tools/bench/load-report.mjs <a.csv> [b.csv …] --out <base> [--seuil plant=1,character=1.5]` |
 | Cycles et contrôles Web (6.3f) | `node tools/dist-check/run-cycles.mjs [--cycles 10] [--backends webgpu,webgl2] [--skip-build]` ; rapport `tools/bench/out/cycles-web-*.md` et `.json` ; contrôles unitaires dans `packages/three/test/cycles.test.ts` |
-| Cycles et contrôles UE (6.3f) | `unreal/build.ps1 -Cycles [-CycleCount 40]` (hors écran, environ 30 s ; à lancer seul, 40 cycles pour départager chauffe et fuite) ; verdicts `LogDropSweatCycles`, rapport `tools/bench/out/cycles-ue-*.json` ; tests `DropSweat.Cycles.*` dans `-Test` |
+| Cycles et contrôles UE (6.3f) | `unreal/build.ps1 -Cycles` (40 cycles, hors écran, environ 1 min 40 ; à lancer seul ; en dessous de 20 cycles, la chauffe passe pour une fuite ; un verdict « échoué » arrête la commande) ; verdicts `LogDropSweatCycles`, rapport `tools/bench/out/cycles-ue-*.json` ; tests `DropSweat.Cycles.*` dans `-Test` |
 
 **Contrôles communs avant commit**
 
@@ -174,7 +174,8 @@ Cocher ici, détailler dans le journal.
 | 6.9e Studio | fait le 25 décembre : neuf défauts corrigés, un contrôle pour chacun |
 | 6.7a Diagnostic et scènes de test | fait le 26 décembre. Touche D, pas à pas, sept essais, rapport JSON |
 | 6.7b Fiabilité des films | fait le 26 décembre. Contrôle du nombre et de l'ordre des images, essais courts avec `--frames` |
-| **6.7c Distribution** | **lot suivant**. Repartir du même commit propre sur le Web et dans Unreal |
+| 6.7c Distribution | fait le 26 décembre sur `a924dcd` : clone neuf, paquet Web, Unreal Development et Shipping, avec et sans Niagara |
+| **6.9f Goutte qui saute en gelant** | **lot suivant**, avant les films : [fiche](6.9-corrections.md#69f--goutte-qui-saute-en-gelant) |
 | 6.7d à 6.7f Livraison B | [ordre et critères](6.7-recette.md#lots). Bancs seulement avec l'accord de l'utilisateur |
 | 7.1 à 7.6 | après la livraison B, voir [7-suite.md](7-suite.md) |
 
