@@ -136,4 +136,49 @@ describe('bvh', () => {
       expect(Math.abs(h.dist - best)).toBeLessThan(1e-12);
     }
   });
+  it('rayons parallèles à un axe sur plans alignés (lot 7.1a) : bord de boîte sans NaN', () => {
+    // plan horizontal y = 0 sur [0, 1] × [0, 1] (bord exact en x = 0, x = 1, z = 0, z = 1)
+    const horiz = buildProxy({
+      positions: [0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1],
+      indices: [0, 2, 1, 0, 3, 2],
+    });
+    // rayons verticaux sur les bords de la boîte englobante (0 × Infinity = NaN sans garde sur direction nulle)
+    for (const [ox, oz] of [[0, 0.5], [1, 0.5], [0.5, 0], [0.5, 1], [0.5, 0.5]]) {
+      const h = horiz.bvh.raycast(ox, 1, oz, 0, -1, 0, 10);
+      expect(h, `vertical (${ox}, ${oz})`).not.toBeNull();
+      expect(h!.t).toBeCloseTo(1, 12);
+    }
+    // zéro négatif en direction : même comportement
+    expect(horiz.bvh.raycast(0, 1, 0.5, -0, -1, -0, 10)?.t).toBeCloseTo(1, 12);
+    // hors boîte sur un axe de direction nulle : aucun impact
+    expect(horiz.bvh.raycast(-0.01, 1, 0.5, 0, -1, 0, 10)).toBeNull();
+    expect(horiz.bvh.raycast(0.5, 1, 1.01, 0, -1, 0, 10)).toBeNull();
+    // direction nulle sur les trois axes : aucun impact
+    expect(horiz.bvh.raycast(0.5, 0, 0.5, 0, 0, 0, 10)).toBeNull();
+
+    // vitre verticale en z = 0, rayons parallèles à Z sur ses bords x = 0 et y = 0
+    const pane = buildProxy({
+      positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0],
+      indices: [0, 1, 2, 0, 2, 3],
+    });
+    for (const [ox, oy] of [[0, 0.5], [1, 0.5], [0.5, 0], [0.5, 1]]) {
+      const h = pane.bvh.raycast(ox, oy, 1, 0, 0, -1, 10);
+      expect(h, `vitre (${ox}, ${oy})`).not.toBeNull();
+      expect(h!.t).toBeCloseTo(1, 12);
+    }
+
+    // cube aligné aux axes : rayons sur les six axes, y compris sur les plans de coupe du BVH
+    const box = buildProxy(cube24());
+    for (const [ox, oy, oz, dx, dy, dz] of [
+      [0, 2, 0, 0, -1, 0],
+      [0.5, 2, 0, 0, -1, 0],
+      [0, 2, -0.5, 0, -1, 0],
+      [2, 0, 0.5, -1, 0, 0],
+      [0, -0.5, 2, 0, 0, -1],
+    ]) {
+      const h = box.bvh.raycast(ox, oy, oz, dx, dy, dz, 10);
+      expect(h, `cube (${ox},${oy},${oz}) dir (${dx},${dy},${dz})`).not.toBeNull();
+      expect(h!.t).toBeCloseTo(1.5, 12);
+    }
+  });
 });

@@ -69,8 +69,10 @@ impl Proxy {
     /// Premier impact d'un rayon dans ]t_min, t_max]. `skip_tri` est ignoré.
     #[allow(clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
     pub fn raycast(&self, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, t_max: f64, skip_tri: i32, t_min: f64) -> Option<RayHit> {
-        if self.node_count == 0 { return None; }
-        let idx = 1.0 / dx; let idy = 1.0 / dy; let idz = 1.0 / dz;
+        if self.node_count == 0 || (dx == 0.0 && dy == 0.0 && dz == 0.0) { return None; }
+        let idx = if dx != 0.0 { 1.0 / dx } else { 0.0 };
+        let idy = if dy != 0.0 { 1.0 / dy } else { 0.0 };
+        let idz = if dz != 0.0 { 1.0 / dz } else { 0.0 };
         let mut best: Option<RayHit> = None;
         let mut best_t = t_max;
         let mut stack = [0i32; STACK];
@@ -80,12 +82,20 @@ impl Proxy {
             sp -= 1;
             let node = stack[sp] as usize;
             let o = node * 6;
-            let mut t0 = (b[o] - ox) * idx; let mut t1 = (b[o + 3] - ox) * idx;
-            let mut tn = jmin(t0, t1); let mut tf = jmax(t0, t1);
-            t0 = (b[o + 1] - oy) * idy; t1 = (b[o + 4] - oy) * idy;
-            tn = jmax(tn, jmin(t0, t1)); tf = jmin(tf, jmax(t0, t1));
-            t0 = (b[o + 2] - oz) * idz; t1 = (b[o + 5] - oz) * idz;
-            tn = jmax(tn, jmin(t0, t1)); tf = jmin(tf, jmax(t0, t1));
+            let mut tn = f64::NEG_INFINITY;
+            let mut tf = f64::INFINITY;
+            if dx != 0.0 {
+                let t0 = (b[o] - ox) * idx; let t1 = (b[o + 3] - ox) * idx;
+                tn = jmin(t0, t1); tf = jmax(t0, t1);
+            } else if ox < b[o] || ox > b[o + 3] { continue; }
+            if dy != 0.0 {
+                let t0 = (b[o + 1] - oy) * idy; let t1 = (b[o + 4] - oy) * idy;
+                tn = jmax(tn, jmin(t0, t1)); tf = jmin(tf, jmax(t0, t1));
+            } else if oy < b[o + 1] || oy > b[o + 4] { continue; }
+            if dz != 0.0 {
+                let t0 = (b[o + 2] - oz) * idz; let t1 = (b[o + 5] - oz) * idz;
+                tn = jmax(tn, jmin(t0, t1)); tf = jmin(tf, jmax(t0, t1));
+            } else if oz < b[o + 2] || oz > b[o + 5] { continue; }
             if !(tf >= tn) || tf < 0.0 || tn > best_t { continue; }
             let l = self.left[node];
             if l >= 0 { stack[sp] = self.right[node]; stack[sp + 1] = l; sp += 2; continue; }
@@ -182,5 +192,36 @@ impl Proxy {
         if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); return (1.0 - w, w); }
         let denom = 1.0 / (va + vb + vc);
         (vb * denom, vc * denom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_quad_y0() -> Proxy {
+        let mut p = Proxy::new(4, 2, 1);
+        p.pos = vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+        p.tri = vec![0, 2, 1, 0, 3, 2];
+        p.bounds = vec![0.0, 0.0, 0.0, 1.0, 0.0, 1.0];
+        p.left = vec![-1];
+        p.right = vec![2];
+        p.tri_order = vec![0, 1];
+        p
+    }
+
+    #[test]
+    fn raycast_axis_aligned_on_bounds() {
+        let p = flat_quad_y0();
+        for (ox, oz) in [(0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0), (0.5, 0.5)] {
+            let h = p.raycast(ox, 1.0, oz, 0.0, -1.0, 0.0, 10.0, -1, 1e-9);
+            assert!(h.is_some(), "vertical hit expected at ({ox}, {oz})");
+            assert!((h.unwrap().t - 1.0).abs() < 1e-12);
+        }
+        let h_neg0 = p.raycast(0.0, 1.0, 0.5, -0.0, -1.0, -0.0, 10.0, -1, 1e-9);
+        assert!(h_neg0.is_some() && (h_neg0.unwrap().t - 1.0).abs() < 1e-12);
+        assert!(p.raycast(-0.01, 1.0, 0.5, 0.0, -1.0, 0.0, 10.0, -1, 1e-9).is_none());
+        assert!(p.raycast(0.5, 1.0, 1.01, 0.0, -1.0, 0.0, 10.0, -1, 1e-9).is_none());
+        assert!(p.raycast(0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 10.0, -1, 1e-9).is_none());
     }
 }

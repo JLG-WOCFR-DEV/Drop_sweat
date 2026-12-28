@@ -4472,3 +4472,21 @@ Constaté :
 | Retour propre (`unreal/build.ps1 -Build -Test`) | réussi | code 7.2c retiré, 45/45 tests Unreal |
 
 Reste ouvert : jalon **7.2** clos (4 lots livrés : 7.2a, 7.2d, 7.2b, 7.2e ; 7.2c refusé). La baisse restante sur `plant × 50` passe par la correction des gouttes qui oscillent au bord des feuilles (**7.1b**). Lot suivant dans l'ordre : **7.1a** (rayons parallèles à un axe dans `bvh.ts` et Rust).
+
+## 2026-12-29 | Lot 7.1a. Rayons parallèles à un axe dans le BVH (TypeScript et Rust)
+
+Fait : traitement dédié des composantes nulles de la direction dans `Bvh.raycast` (`packages/core/src/mesh/bvh.ts`) et `Proxy::raycast` (`crates/drop-sweat-sim/src/proxy.rs`), avec reconstruction du binaire WebAssembly (`packages/sim-wasm/wasm/drop_sweat_sim.wasm`, 133,0 Ko). Quand une composante vaut `0` (y compris `-0`), la tranche AABB teste `o < min || o > max` sans multiplier par `1 / 0 = ±Infinity`, et une direction `(0, 0, 0)` renvoie aussitôt vide. Ajout de tests dédiés en TypeScript (`packages/core/test/mesh.test.ts`), en Rust (`proxy::tests::raycast_axis_aligned_on_bounds`) et en parité TS / WASM (`packages/sim-wasm/test/parity.test.ts`).
+
+Constaté :
+- Avant le correctif, sur un plan horizontal aligné aux axes (`y = 0`, `x, z ∈ [0, 1]`), un rayon vertical sur un bord de boîte (`ox = 0`, `dx = 0`) produisait `(0 - 0) * Infinity = NaN`, faisait échouer le test de tranche `!(tf >= tn)` et renvoyait `null` en TypeScript comme en Rust. Après correction, les deux moteurs renvoient l'impact exact (`t = 1`), y compris pour `-0`, sur une vitre verticale et sur les plans de coupe d'un cube aligné.
+- Toutes les empreintes de référence restent strictement identiques : 5 cas `tools/golden/hashes.json`, fichiers `sphere-sweat.dsweat` et `sphere-sweat-mask.dsweat` identiques à l'octet, ainsi que les boucles de démonstration alignées aux axes (`ledge-storm.dsweat`, `glass-rain.dsweat`, `can-condensation.dsweat`, mêmes empreintes SHA-256 avant et après). Le lot est donc livré seul, conformément à `docs/etape6/7-suite.md`.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Tests avant / après (`mesh.test.ts`, Rust `raycast_axis_aligned_on_bounds`) | réussi | échec avant sur `(0, 0.5)` (`null`/`None`), vert après dans les deux moteurs |
+| `pnpm build:wasm` | réussi | `packages/sim-wasm/wasm/drop_sweat_sim.wasm` : 133,0 Ko |
+| `pnpm validate:physics` | réussi | 41/41 contrôles physiques et parité TS / WASM |
+| `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle`, Rust clippy + tests, 200/200 tests TypeScript (dont `golden` et parité pluie verticale sur corniche) |
+| Boucles `ledge-storm`, `glass-rain`, `can-condensation` | réussi | SHA-256 identiques à l'octet avant et après |
+
+Reste ouvert : lot suivant dans l'ordre, **7.1b** (prouver un à un les défauts du solveur avant toute régénération unique de `golden`, sous réserve de l'accord Q8).

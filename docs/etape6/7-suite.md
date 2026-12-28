@@ -8,7 +8,7 @@ Rien ici ne bloque la livraison B. Chaque lot s'ouvre après la décision 6.7, d
 
 **Principe.** Toute correction du solveur change des empreintes `pnpm golden`, donc toutes les boucles. On les groupe : on prouve chaque défaut à part, puis on régénère une seule fois. **Demander l'accord avant de régénérer** (question Q8). TypeScript et Rust changent ensemble.
 
-**7.1a, sans changer d'empreinte.** Rayons parallèles à un axe : traiter à part une direction nulle dans `raycast` (`bvh.ts` et Rust). Si toutes les empreintes restent identiques, livrer seul. Sinon, passer le changement en 7.1b. Effet attendu : exposition à la pluie et chutes verticales justes sur les modèles faits de plans alignés (murs, vitres, corniches).
+**7.1a, sans changer d'empreinte.** fait le 29 décembre : direction nulle traitée à part dans `raycast` (`packages/core/src/mesh/bvh.ts` et `crates/drop-sweat-sim/src/proxy.rs`, module WASM reconstruit) pour éviter `0 × Infinity = NaN` sur les bords des boîtes alignées aux axes, et sortie rapide sur direction `(0, 0, 0)`. Toutes les empreintes `golden` (5 cas + 2 `.dsweat`) et les boucles de démonstration (`ledge-storm`, `glass-rain`, `can-condensation`) restent identiques à l'octet ; parité TS / WASM exacte vérifiée sur pluie verticale et plans alignés. Livré seul.
 
 **7.1b, avec changement.** Pour chaque ligne : un test qui échoue d'abord, puis l'effet compté sur la plante, le rebord et le personnage. Une ligne sans effet mesurable est abandonnée.
 

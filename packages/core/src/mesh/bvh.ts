@@ -71,8 +71,8 @@ export class Bvh {
 
   /** Premier impact d'un rayon dans ]tMin, tMax]. `skipTri` est ignoré. */
   raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, tMax: number, skipTri = -1, tMin = 1e-9): RayHit | null {
-    if (this.nodeCount === 0) return null;
-    const idx = 1 / dx, idy = 1 / dy, idz = 1 / dz;
+    if (this.nodeCount === 0 || (dx === 0 && dy === 0 && dz === 0)) return null;
+    const idx = dx !== 0 ? 1 / dx : 0, idy = dy !== 0 ? 1 / dy : 0, idz = dz !== 0 ? 1 / dz : 0;
     let best: RayHit | null = null;
     let bestT = tMax;
     const stack: number[] = [0];
@@ -80,12 +80,19 @@ export class Bvh {
     while (stack.length) {
       const node = stack.pop()!;
       const o = node * 6, b = this.bounds;
-      let t0 = (b[o] - ox) * idx, t1 = (b[o + 3] - ox) * idx;
-      let tn = Math.min(t0, t1), tf = Math.max(t0, t1);
-      t0 = (b[o + 1] - oy) * idy; t1 = (b[o + 4] - oy) * idy;
-      tn = Math.max(tn, Math.min(t0, t1)); tf = Math.min(tf, Math.max(t0, t1));
-      t0 = (b[o + 2] - oz) * idz; t1 = (b[o + 5] - oz) * idz;
-      tn = Math.max(tn, Math.min(t0, t1)); tf = Math.min(tf, Math.max(t0, t1));
+      let tn = -Infinity, tf = Infinity;
+      if (dx !== 0) {
+        const t0 = (b[o] - ox) * idx, t1 = (b[o + 3] - ox) * idx;
+        tn = Math.min(t0, t1); tf = Math.max(t0, t1);
+      } else if (ox < b[o] || ox > b[o + 3]) continue;
+      if (dy !== 0) {
+        const t0 = (b[o + 1] - oy) * idy, t1 = (b[o + 4] - oy) * idy;
+        tn = Math.max(tn, Math.min(t0, t1)); tf = Math.min(tf, Math.max(t0, t1));
+      } else if (oy < b[o + 1] || oy > b[o + 4]) continue;
+      if (dz !== 0) {
+        const t0 = (b[o + 2] - oz) * idz, t1 = (b[o + 5] - oz) * idz;
+        tn = Math.max(tn, Math.min(t0, t1)); tf = Math.min(tf, Math.max(t0, t1));
+      } else if (oz < b[o + 2] || oz > b[o + 5]) continue;
       if (!(tf >= tn) || tf < 0 || tn > bestT) continue;
       const L = this.left[node];
       if (L >= 0) { stack.push(this.right[node], L); continue; }

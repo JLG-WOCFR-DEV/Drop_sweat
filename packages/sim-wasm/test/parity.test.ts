@@ -144,4 +144,23 @@ describe('sim-wasm : parité avec DropSim', () => {
     expect(Math.abs(L.emitted - rhs) / L.emitted).toBeLessThan(1e-9);
     b.dispose();
   });
+
+  it('plans alignés et pluie verticale (lot 7.1a) : parité TS/WASM exacte', () => {
+    // corniche en deux plateaux alignés aux axes (y = 0,10 et y = 0) sous pluie verticale (dx = 0, dz = 0)
+    const pos = new Float32Array([
+      0, 0.1, 0,   0.2, 0.1, 0,   0.2, 0.1, 0.1,   0, 0.1, 0.1,
+      0, 0.0, 0,   0.2, 0.0, 0,   0.2, 0.0, 0.2,   0, 0.0, 0.2,
+    ]);
+    const idx = new Uint32Array([0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6]);
+    const px = buildProxy({ positions: pos, indices: idx });
+    const params: Partial<DropParams> = { ...PRESETS.storm, gravity: [0, -9.81, 0], rainDir: [0, -1, 0], seed: 11 };
+    const a = new DropSim(px, params);
+    const b = new WasmDropSim(px, params);
+    for (let k = 0; k < 240; k++) { a.step(); b.step(); }
+    expect(a.stats.emitted).toBeGreaterThan(0);
+    expect(b.stateHash(true)).toBe(a.stateHash(true));
+    expect(b.stats).toEqual(a.stats);
+    expect(b.ledger).toEqual(a.ledger);
+    b.dispose();
+  });
 });
