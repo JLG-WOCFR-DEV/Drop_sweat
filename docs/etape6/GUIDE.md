@@ -99,6 +99,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | CSV de `csvprofile` | Colonnes ajoutées en cours de capture : l'en-tête complet est la ligne `EVENTS` de la fin |
 | `-Content` réenregistre les assets suivis du plugin | Octets différents, graphe identique : `git checkout -- unreal/DropSweatHost/Plugins/DropSweat/Content` si aucun matériau du plugin n'a changé |
 | `FindOrCreate` du constructeur de contenu | Refuse tout chemin hors de `/DropSweat` : pour `/Game`, créer l'objet dans le commandlet et appeler la fonction `Fill…` |
+| `film.mjs --frames 1` | Refusé (2 au moins), et la page Web n'est alors pas reconstruite : un `--skip-build` suivant filme l'ancienne |
 | Variables PowerShell | Insensibles à la casse : un `$trace` local écrase le commutateur `-Trace` (d'où `-Insights` pour `-Load`), un `$p` de processus écrase le chemin `$P` |
 | `WasRecentlyRendered` en pas fixe | La date de rendu arrive une à deux images plus tard : tolérance de 0,1 s, pas 0,02 |
 | `renderer.info` de Three hors de `setAnimationLoop` | Remis à zéro seulement par la boucle d'animation : compteurs cumulés d'une image à l'autre. `info.autoReset = false` puis `info.reset()` avant chaque rendu |
@@ -162,7 +163,7 @@ Cocher ici, détailler dans le journal.
 | 6.5d Unreal, pose | fait (23 décembre) : personnages évalués en même temps, en tâche de fond. Composant à 10 personnages, 3,5 → 1,2 ms ; image identique |
 | 6.5e Web, humidité | fait (23 décembre) : calcul recopié quatre fois par three, puis buée et givre calculés sans servir. 50 plantes, 1,1 → 0,12 ms de GPU en WebGPU ; image identique |
 | 6.6a Projet enregistré | fait (23 décembre) : `.dsproj.json`, Ctrl+S et Ctrl+O ; même fichier baké après réouverture, à l'octet près |
-| 6.4c à 6.4f Effets optionnels | reste de 6.4d et 6.4e en 7.3 ; 6.4c et 6.4f si la recette le demande |
+| 6.4c à 6.4f Effets optionnels | reste de 6.4e en 7.3 ; 6.4c et 6.4f si la recette le demande |
 | 6.6b Annuler et rétablir | fait (23 décembre) : Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y ; un geste, une entrée |
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
 | 6.9a Modèles et fichiers quelconques | fait (25 décembre) : os sous une armature, version 0 et nombres non finis refusés |
@@ -190,7 +191,8 @@ Cocher ici, détailler dans le journal.
 | 7.1c Vitre : méandres lents et preset `glassRain` | fait le 29 décembre : `wanderSlowAmp` (défaut `0`) et `wanderSlowFreq` (`18 /m`) en TS, Rust/WASM (`136,9 Ko`) et Studio, preset `glassRain` dans `presets.ts` et `make-scenes.ts`. Toutes les références `golden` restent identiques à l'octet. Sur `glass-rain.dsweat`, écart à la corde `11,65 → 21,07 mm` (p90 `22,61 → 43,68 mm`), sinuosité `1,054 → 1,153`. 213 tests TS, 41/41 physique, parité TS / WASM exacte |
 | 6.4d.2 Gouttes pendantes sous les feuilles | fait le 29 décembre : `leafRain` avec `edgeEscapeSpeed` 1 et `hangRadius` 1,9. Chutes pendantes de 3 sur 52 à 28 sur 35, attente médiane 3,1 s. Outil `tools/plant/detach-stats.ts`, prise de film `pointe` |
 | 6.4d.3 Col d'une goutte qui se détache | fait le 29 décembre : la goutte reste entière jusqu'à la chute (toujours actif), puis étirement, col et rupture (`pinchTime` / `PinchTime`, 0,04 s par défaut, 0 pour le couper). Passe sur les instances, aucun shader modifié. Liens calculés au chargement du fichier. Option `--pinch` de `film.mjs` |
-| **7.3 à 7.6** | **suites possibles :** 7.3 (image : lentille 6.4d.4, buée, relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 6.4d.4 Lentille des gouttes pendantes et en vol | fait le 29 décembre : le fond s'inverse dans la goutte (`lens` / `DropSweat_Lens`, 5 par défaut, 1 pour le couper). Gouttes posées inchangées. Prise de film `lentille`, option `--lens` |
+| **7.3 à 7.6** | **suites possibles :** 7.3 (image : buée, relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 

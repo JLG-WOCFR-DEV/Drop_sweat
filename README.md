@@ -162,6 +162,8 @@ new DropSweatPlayer(asset, mesh, { renderer, wetness: { ...HOST_MATERIALS.limest
 
 Quand une goutte se détache, elle gonfle, s'étire, puis son col se rompt. C'est un effet artistique, actif par défaut (0,04 s).
 `player.pinchTime = 0` (ou l'option `pinchTime`) le coupe. Dans Unreal : propriété `PinchTime` du composant.
+Une goutte pendante ou en vol montre le fond à l'envers, comme une lentille. `player.field.material.dropUniforms.lens.value = 1`
+coupe l'effet (5 par défaut). Dans Unreal : paramètre `DropSweat_Lens` du matériau des gouttes.
 `player.wet.uniforms.absorbMin` (0 à 1) garde un support sombre entre deux averses. `player.dryness` retire d'abord le film,
 puis la teinte. Sans ces réglages, l'image est celle d'avant.
 

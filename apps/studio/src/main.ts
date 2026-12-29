@@ -141,6 +141,7 @@ const params: DropParams = { ...DEFAULT_PARAMS, ...PRESETS[state.preset], ...par
 // État d'aspect persistant lié aux curseurs Tweakpane (6.1a) : survit aux reconstructions de field et wet
 const aspect: Aspect = {
   refract: 1,
+  lens: qn('lens', 5),
   rimDark: 0.7,
   darken: 0.6,
   porosity: 0.12,

@@ -243,11 +243,12 @@ return C;
 	 * fondu, pendant, graine, asymétrie, étirement, rayon de contact A (unités de la trame), gel. A = 0 (Niagara, sans
 	 * données par instance) ou goutte en vol : pas de déformation. Renvoie le décalage en espace d'instance (la
 	 * transformation d'instance de ComputeDropTransform reste celle de l'ancienne calotte étirée, pour les bornes) ;
-	 * sorties additionnelles ShapeN (normale monde) et RimFz (bord, gel 0..2).
+	 * sorties additionnelles ShapeN (normale monde) et RimFz (bord, gel 0..2, part de lentille 0..1).
 	 */
 	inline const TCHAR* DropWPO = TEXT(R"HLSL(
 ShapeN = normalize(VertexN);
-RimFz = float2(saturate(UV.x * UV.x), 0);
+// lentille (lot 6.4d.4) : 1 en vol, selon la pendance sinon
+RimFz = float3(saturate(UV.x * UV.x), 0, Falling > 0.5 ? 1.0 : 0.0);
 float A = CA;
 if (Falling > 0.5 || A <= 0) return float3(0, 0, 0);
 float3 Tw = normalize(AxisX), Bw = normalize(AxisY), Nw = normalize(AxisZ);
@@ -323,7 +324,7 @@ X += Dd.x * Shift; Y += Dd.y * Shift;
 Nz -= (Ks + 2.0 * Qp / Sz) * (Dd.x * Nx + Dd.y * Ny);
 float3 Nl = normalize(float3(Nx, Ny, Nz));
 ShapeN = normalize(Tw * Nl.x + Bw * Nl.y + Nw * Nl.z);
-RimFz = float2(Rim, clamp(CFrozen, 0.0, 2.0));
+RimFz = float3(Rim, clamp(CFrozen, 0.0, 2.0), smoothstep(0.2, 0.8, Pend));
 // espace d'instance de ComputeDropTransform : calotte dessinée (angle DrawnDeg) mise à l'échelle
 // (A (1 + étirement) / 2, A · Ey, A · Hr · (1 + 1,2 pendant)), centre reculé de A (étirement − 1) / 2
 float ThC = radians(clamp(ContactDeg * (1.0 + (Seed - 0.5) * 0.25), 5.0, 175.0));
@@ -364,10 +365,13 @@ float NdotV = Falling > 0.5 ? 0.0 : saturate(dot(N, Parameters.CameraVector));
 // loupe de dropMaterial.ts : fond lu en screenUV - (n.x P00, -n.y P11) × a / profondeur × 0,5 × Refract
 // (repère vue d'Unreal : x à droite, y en haut, comme celui de Three.js ; UV de vue vers le bas dans les deux)
 float A = length(AxisY); // rayon de contact (largeur de l'instance, à la variation de graine près)
-float S = A / max(Depth, 1e-3) * 0.5 * Refract;
+// lentille (lot 6.4d.4, docs/SHAPE.md) : pendante ou en vol, la goutte lit au-delà de son centre, le fond s'inverse
+float S = A / max(Depth, 1e-3) * 0.5 * Refract * lerp(1.0, Lens, LensIn);
 float3 NV = normalize(TransformWorldVectorToView(ShapeNWS));
 float2 P = float2(ResolvedView.ViewToClip[0][0], ResolvedView.ViewToClip[1][1]);
 SceneUV = GetViewportUV(Parameters) - float2(NV.x * P.x, -NV.y * P.y) * S;
+// hors de l'écran : image en miroir, sans la traînée du pixel de bord
+SceneUV = 1.0 - abs(1.0 - abs(SceneUV));
 return float4(Rim, Caustic * smoothstep(0.45, 0.9, Rim), SideDot, NdotV);
 )HLSL");
 

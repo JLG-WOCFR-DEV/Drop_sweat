@@ -86,6 +86,19 @@ Sans col : une goutte qui arrive en courant et tombe aussitôt, une chute plus c
 3 P, deux chutes trop proches de la même goutte. L'effet s'arrête tant que du givre tient des gouttes. Le mode live ne
 l'a pas : il ne connaît pas la chute à l'avance.
 
+## Loupe et lentille (lot 6.4d.4)
+
+La goutte lit l'image du fond, déjà rendue, à l'UV d'écran `uv − n.xy P a / profondeur · 0,5 · refract · k`, avec `n` la normale
+en vue et `P` les deux échelles de la projection. À `k = 1`, une sphère lit partout son propre centre : couleur presque unie.
+Au-delà, elle lit de l'autre côté du centre : le fond s'inverse, réduit `k − 1` fois.
+
+`k = 1 + (lens − 1) · w`, `lens = 5` par défaut (`DropSweat_Lens` dans Unreal). `w = 1` en vol, `smoothstep(0,2, 0,8, pend)` pour une
+goutte posée, 0 sur le disque de base. Une goutte posée sur un support ne change donc pas : le support est trop près
+pour s'inverser. Une UV hors de l'écran est repliée en miroir : `1 − |1 − |uv||`.
+
+Limites : `lens` est un choix d'image, pas un calcul d'optique. La goutte ne voit que ce que l'écran montre, objets proches de la
+caméra compris.
+
 ## Propriétés vérifiées par les tests
 
 - `a = 0,2 mm` : calotte sphérique exacte (position à 1e−7 m, normale de sphère).

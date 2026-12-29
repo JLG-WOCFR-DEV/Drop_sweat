@@ -90,6 +90,31 @@ namespace
 		return CamC;
 	}
 
+	/**
+	 * Paysage schématique face à la caméra, 25 cm derrière la cible (lentille, 6.4d.4) : ciel, sol, repère rouge à gauche.
+	 * Mêmes dimensions que `fond` dans film.ts.
+	 */
+	void SpawnLandscape(UWorld* World, const FVector& Eye, const FVector& Target)
+	{
+		UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+		UMaterialInterface* Host = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_DemoHost.M_DropSweat_DemoHost"));
+		if (!Plane || !Host) return;
+		const FVector Fwd = (Target - Eye).GetSafeNormal();
+		const FRotationMatrix View(Fwd.Rotation());
+		const FVector Right = View.GetUnitAxis(EAxis::Y), Up = View.GetUnitAxis(EAxis::Z);
+		struct FPanel { FColor Color; double X, Y, Z, W, H; }; // cm ; Z vers la caméra
+		for (const FPanel& P : { FPanel{ FColor(0x7f, 0xb2, 0xe5), 0, 50, 0, 200, 100 }, FPanel{ FColor(0x9a, 0x7b, 0x4f), 0, -50, 0, 200, 100 }, FPanel{ FColor(0xc8, 0x20, 0x1e), -6, 3, 0.2, 2, 6 } })
+		{
+			AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(Target + Fwd * (25.0 - P.Z) + Right * P.X + Up * P.Y, FRotationMatrix::MakeFromZX(-Fwd, Up).Rotator());
+			A->SetMobility(EComponentMobility::Movable);
+			UStaticMeshComponent* C = A->GetStaticMeshComponent();
+			C->SetStaticMesh(Plane);
+			C->SetWorldScale3D(FVector(P.H / 100.0, P.W / 100.0, 1.0)); // plan du moteur : 100 cm
+			C->SetMaterial(0, Host);
+			if (UMaterialInstanceDynamic* Mid = C->CreateAndSetMaterialInstanceDynamic(0)) Mid->SetVectorParameterValue(TEXT("HostColor"), FLinearColor::FromSRGBColor(P.Color));
+		}
+	}
+
 #if WITH_EDITOR
 	/** Brume plein écran posée avant le flou de profondeur, comme celle du ciel de Raider (lot 6.4i) : clarté unie 0,8. */
 	UMaterial* MakeHazeMaterial(float Amount)
@@ -372,6 +397,14 @@ void ADropSweatShotMode::StartPlay()
 	// captures de comparaison et banc : niveau 0 imposé (toutes les gouttes) ; le balayage laisse le composant choisir
 	bLodSweep = FParse::Param(FCommandLine::Get(), TEXT("DropSweatLodSweep"));
 	Drops->ForcedLod = bLodSweep ? -1 : 0;
+	// -DropSweatLens=x : lentille des gouttes pendantes et en vol (lot 6.4d.4), sur les instances de matériau des ISM
+	if (float Lens = 0.f; FParse::Value(FCommandLine::Get(), TEXT("DropSweatLens="), Lens))
+	{
+		Ledge->ForEachComponent<UInstancedStaticMeshComponent>(false, [Lens](UInstancedStaticMeshComponent* Ism)
+		{
+			if (UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(Ism->GetMaterial(0))) Mid->SetScalarParameterValue(TEXT("DropSweat_Lens"), Lens);
+		});
+	}
 	float DebugMode = 0.f;
 	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatDebug"))) DebugMode = 1.f;
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatDebug="), DebugMode);
@@ -541,6 +574,7 @@ void ADropSweatShotMode::StartPlay()
 			Target = ToUE(FCString::Atod(*C[3]), FCString::Atod(*C[4]), FCString::Atod(*C[5]));
 		}
 	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatLandscape"))) SpawnLandscape(World, Eye, Target);
 	UCameraComponent* CamC = SpawnShotCamera(World, Eye, (Target - Eye).Rotation(), bCharLook || bBindingScene ? 0.f : 1.f);
 	UE_LOG(LogDropSweatShot, Display, TEXT("caméra %s → %s, champ horizontal %.2f°"), *Eye.ToString(), *Target.ToString(), CamC->FieldOfView);
 	// -DropSweatDof=ouverture,distance en cm (lot 6.4i) : flou de profondeur, coupé par défaut

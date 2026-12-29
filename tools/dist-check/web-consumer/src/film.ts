@@ -1,6 +1,6 @@
 // Film image par image du paquet @drop-sweat/three (jalon 6.7, piloté par tools/film/film.mjs) : mêmes modèle, boucle,
 // caméra, lumière et instants que l'option -DropSweatFilm de l'hôte Unreal (DropSweatShotMode).
-// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&pinch=0.04][&autolod=1][&wetlod2=1][&webgl=1]
+// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&pinch=0.04][&lens=5][&fond=1][&autolod=1][&wetlod2=1][&webgl=1]
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -101,6 +101,20 @@ const target = new THREE.Vector3(cam[3], cam[4], cam[5]);
 camera.position.set(cam[0], cam[1], cam[2]);
 camera.lookAt(target);
 camera.updateMatrixWorld(true);
+if (Q.has('lens')) player.field.material.dropUniforms.lens.value = Number(Q.get('lens'));
+if (Q.get('fond') === '1') {
+  // paysage schématique face à la caméra, 25 cm derrière la cible (lentille, 6.4d.4) : ciel, sol, repère rouge à gauche.
+  // Mêmes dimensions que SpawnLandscape (DropSweatShotMode.cpp)
+  const fond = new THREE.Group();
+  for (const [color, x, y, z, sx, sy] of [[0x7fb2e5, 0, 0.5, 0, 2, 1], [0x9a7b4f, 0, -0.5, 0, 2, 1], [0xc8201e, -0.06, 0.03, 0.002, 0.02, 0.06]]) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(sx, sy), new THREE.MeshStandardMaterial({ color, roughness: 0.9 }));
+    m.position.set(x, y, z);
+    fond.add(m);
+  }
+  fond.quaternion.copy(camera.quaternion);
+  fond.position.copy(target).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), 0.25);
+  scene.add(fond);
+}
 
 const w = window as unknown as Record<string, unknown>;
 w.__film = {

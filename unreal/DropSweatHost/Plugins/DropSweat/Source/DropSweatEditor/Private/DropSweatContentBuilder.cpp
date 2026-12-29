@@ -282,8 +282,9 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	bool bRecompile = false;
 	for (EMaterialUsage Usage : { MATUSAGE_InstancedStaticMeshes, MATUSAGE_NiagaraMeshParticles }) UMaterialEditingLibrary::SetMaterialUsage(M, Usage, bRecompile);
 
-	// paramètres (PLAN §5.2, lot 6.4a) : rugosité 0,03, F0 0,02 (indice 1,333), bord 0,7, fausse caustique 0,8, loupe 1
+	// paramètres (PLAN §5.2, lot 6.4a) : rugosité 0,03, F0 0,02 (indice 1,333), bord 0,7, fausse caustique 0,8, loupe 1, lentille 5 (6.4d.4)
 	auto* Refract = Scalar(M, TEXT("DropSweat_Refract"), 1.f, -1400, 400);
+	auto* Lens = Scalar(M, TEXT("DropSweat_Lens"), 5.f, -1400, 440);
 	auto* Roughness = Scalar(M, TEXT("DropSweat_Roughness"), 0.03f, -1400, 300);
 	auto* RimDark = Scalar(M, TEXT("DropSweat_RimDark"), 0.7f, -1400, 500);
 	auto* Caustic = Scalar(M, TEXT("DropSweat_Caustic"), 0.8f, -1400, 600);
@@ -344,7 +345,7 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 		  { TEXT("CStretch"), FPin(Data(4)) }, { TEXT("CA"), FPin(Data(5)) }, { TEXT("CFrozen"), FPin(Data(6)) },
 		  { TEXT("ContactDeg"), FPin(Contact) }, { TEXT("DrawnDeg"), FPin(Drawn) }, { TEXT("Capillary"), FPin(Capillary) },
 		  { TEXT("Sag"), FPin(Sag) }, { TEXT("Gravity"), FPin(Gravity) }, { TEXT("Falling"), FPin(Falling) } },
-		{ { TEXT("ShapeN"), CMOT_Float3 }, { TEXT("RimFz"), CMOT_Float2 } }, -2600, -500);
+		{ { TEXT("ShapeN"), CMOT_Float3 }, { TEXT("RimFz"), CMOT_Float3 } }, -2600, -500);
 	auto* WpoWorld = Node<UMaterialExpressionTransform>(M, -2300, -600);
 	WpoWorld->TransformSourceType = TRANSFORMSOURCE_Instance;
 	WpoWorld->TransformType = TRANSFORM_World;
@@ -359,11 +360,14 @@ UMaterial* DropSweatContent::BuildDropMaterial(const FString& Path, bool bCompil
 	auto* Frozen = Node<UMaterialExpressionComponentMask>(M, -2000, -300);
 	Frozen->R = false; Frozen->G = true; Frozen->B = false; Frozen->A = false;
 	Frozen->Input.Connect(0, RimFz);
+	auto* LensPart = Node<UMaterialExpressionComponentMask>(M, -2000, -200);
+	LensPart->R = false; LensPart->G = false; LensPart->B = true; LensPart->A = false;
+	LensPart->Input.Connect(0, RimFz);
 
 	auto* Shape = Custom(M, TEXT("DropSweatDropShape"), DropSweatMaterialCode::DropShape, CMOT_Float4,
 		{ { TEXT("UV"), FPin(UV) }, { TEXT("AxisX"), FPin(AxisX) }, { TEXT("AxisY"), FPin(AxisY) }, { TEXT("AxisZ"), FPin(AxisZ) },
 		  { TEXT("LightDir"), FPin(LightDir) }, { TEXT("Falling"), FPin(Falling) }, { TEXT("Depth"), FPin(Depth) }, { TEXT("Refract"), FPin(Refract) },
-		  { TEXT("RimIn"), FPin(Rim) }, { TEXT("ShapeNWS"), FPin(ShapeN) } },
+		  { TEXT("Lens"), FPin(Lens) }, { TEXT("LensIn"), FPin(LensPart) }, { TEXT("RimIn"), FPin(Rim) }, { TEXT("ShapeNWS"), FPin(ShapeN) } },
 		{ { TEXT("SceneUV"), CMOT_Float2 } }, -1000, -200);
 
 	// fond : couleur de scène (opaques seuls) à l'UV de la loupe (sortie 1 de DropShape)

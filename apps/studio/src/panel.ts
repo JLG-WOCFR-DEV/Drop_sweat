@@ -125,7 +125,7 @@ export function buildPanel(ctx: PanelContext): Panel {
 
   const fA = pane.addFolder({ title: 'Aspect (immédiat)', expanded: false });
   const look = (k: string, label: string, min: number, max: number, step = 0.01) => fA.addBinding(aspect, k, { min, max, step, label }).on('change', () => a.syncAspect());
-  look('refract', 'réfraction', 0, 3); look('rimDark', 'bord sombre', 0, 1); look('caustic', 'caustique', 0, 2);
+  look('refract', 'réfraction', 0, 3); look('lens', 'lentille (pendantes)', 1, 8, 0.1); look('rimDark', 'bord sombre', 0, 1); look('caustic', 'caustique', 0, 2);
   look('sag', 'affaissement', 0, 3);
   const mm = { get capillary() { return +(aspect.capillaryLength * 1e3).toPrecision(9); }, set capillary(v: number) { aspect.capillaryLength = +(v / 1e3).toPrecision(12); } };
   fA.addBinding(mm, 'capillary', { min: 0.5, max: 10, step: 0.1, label: 'capillarité (mm)' }).on('change', () => a.syncAspect());

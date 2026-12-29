@@ -4648,3 +4648,24 @@ Le col étant toujours là, son coût d'activation compte. Les liens entre chute
 Échecs en route : un quatrième passage du banc Unreal, col coupé, a été perturbé (médiane 0,988 ms, maximum 72,8 ms) et n'est pas retenu. Le script de mesure écrasait `$P` par `$p` : trois lancements perdus.
 
 À savoir : dans le Studio, le fichier rejoué a un col, la simulation en direct n'en a pas. Non mesuré : aspect dans Raider, coût à plusieurs personnages. La copie de Raider garde l'ancien plugin.
+
+## 2026-12-29 | Lot 6.4d.4. Lentille des gouttes pendantes et en vol
+
+Fait : une goutte pendante ou en vol montre le fond à l'envers. Le décalage de la loupe est multiplié par `lens` (5), selon la pendance de la goutte. Même formule en TSL et en HLSL (`dropMaterial.ts`, `DropSweatMaterialCode.h`), curseur dans le Studio, paramètre `DropSweat_Lens` dans Unreal. Une lecture hors de l'écran est repliée en miroir. Prise de film `lentille` : une pointe de feuille devant un ciel, un sol et un repère rouge.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Force 1, 3, 5 et 8, WebGPU et Unreal 5.9 | regardé | 5 retenu : tout le paysage s'inverse. 3 trop timide, 8 très réduit |
+| Gouttes posées, films `peau` et `vitre`, 60 images, force 1 contre 5 | réussi | 0 pixel changé en WebGPU et WebGL 2, 5 au plus dans Unreal (bruit) |
+| Films `pierre` et `feuille`, mêmes conditions | regardé | seules les gouttes pendantes et en vol changent, sans scintillement visible |
+| Coût GPU Unreal, personnage, 2560 × 1440, ancien et nouveau matériau en alternance, 4 paires | mesuré | médianes 2,510 à 2,523 ms contre 2,521 à 2,551 ms ; une mesure perturbée à 3,013 ms, écartée |
+| `pnpm test`, `typecheck`, `lint` | réussi | 216/216 |
+| `run-web.mjs`, `pnpm test:diagnostic`, `run-studio.mjs` | réussi | 0 erreur, WebGPU et WebGL 2 ; Studio 62/62 |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47 ; seul `M_DropSweat_Drop.uasset` gardé, les autres assets ne changent que d'octets |
+
+Échecs en route :
+
+- Le disque de base des gouttes Web, plat, passait aussi par la lentille : tache de ciel sous la feuille. Il en est exclu. Unreal n'a pas ce disque.
+- Premier banc Unreal : 0,8 puis 1,1 ms pour les gouttes, au lieu de 0,2. Le poste était chargé ; la mesure en alternance l'a montré.
+
+Limites : la goutte ne montre que ce que l'écran montre, objets proches de la caméra compris. Devant un fond noir, une partie de la goutte devient noire. Les facettes du maillage Web `game` se voient en gros plan (7.3c). Constaté : pour un même numéro d'image, le film Unreal a une image d'avance sur le film Web. Non mesuré : aspect dans Raider, coût GPU sur le Web.

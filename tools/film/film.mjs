@@ -3,6 +3,7 @@
 //     [--skip-build] [--ue <DropSweatHost.exe empaqueté en Development>] [--out <dossier>] [--frames 12 pour un essai court]
 //     [--slow-frames 300 pour un ralenti court]
 //     [--pinch 0 : durée du col des gouttes qui se détachent, celle du lecteur par défaut (lot 6.4d.3)]
+//     [--lens 1 : lentille des gouttes pendantes et en vol, celle du matériau par défaut (lot 6.4d.4)]
 // Vitesse normale : 30 images par seconde de boucle (10 s = 300 images). « lent » (× 0,1) : 300 images par seconde de boucle
 // (10 s = 3 000 images, mêmes courbes que normal), relues à 30.
 // Images dans <out>/<séquence>-<vitesse>/<moteur>/f0000.*, montage par tools/film/montage.py (Python, OpenCV).
@@ -59,6 +60,12 @@ const SEQUENCES = {
     normal: { t: 0.5, n: 60 },
     lent: { t: 1, n: 180 },
   },
+  // goutte pendante devant un paysage : la lentille l'inverse (lot 6.4d.4)
+  lentille: {
+    files: PLANT, mat: 'leaf', scene: 'plant', cam: '-0.1514,0.1375,0.094,-0.132,0.139,0.057', fond: true,
+    normal: { t: 11.85, n: 60 },
+    lent: { t: 12.35, n: 180 },
+  },
   givre: {
     files: PLANT, mat: 'leaf', scene: 'plant', cam: '0.08,0.22,0.2,0,0.18,0',
     normal: { t: 3, n: 300, frost: '0:0,1:0,5:0.85,6:0.85,9:0' },
@@ -100,7 +107,7 @@ for (const [label, values, allowed] of [
 }
 const jobs = only.flatMap((name) => speeds
   .filter((speed) => SEQUENCES[name][speed])
-  .map((speed) => ({ id: `${name}-${speed}`, seq: name, speed, ...SEQUENCES[name], ...SEQUENCES[name][speed], pinch: opt('pinch', null), hz: speed === 'lent' ? 300 : 30 })));
+  .map((speed) => ({ id: `${name}-${speed}`, seq: name, speed, ...SEQUENCES[name], ...SEQUENCES[name][speed], pinch: opt('pinch', null), lens: opt('lens', null), hz: speed === 'lent' ? 300 : 30 })));
 if (args.includes('--slow-frames')) {
   const lim = Number(opt('slow-frames'));
   if (!Number.isInteger(lim) || lim < 2) throw new Error('--slow-frames demande un entier >= 2.');
@@ -183,6 +190,8 @@ if (web.length) {
         ...(job.cond !== undefined ? { cond: String(job.cond) } : {}),
         ...(job.fogage !== undefined ? { fogage: String(job.fogage) } : {}),
         ...(job.pinch !== null ? { pinch: job.pinch } : {}),
+        ...(job.lens !== null ? { lens: job.lens } : {}),
+        ...(job.fond ? { fond: '1' } : {}),
         ...(job.autolod ? { autolod: '1' } : {}),
         ...(job.wetlod2 ? { wetlod2: '1' } : {}),
         ...(engine === 'webgl2' ? { webgl: '1' } : {}),
@@ -221,6 +230,7 @@ if (ueJobs.length) {
       ...(job.frost ? [`-DropSweatFilmFrost=${job.frost}`] : []), ...(job.dryness ? [`-DropSweatFilmDryness=${job.dryness}`] : []),
       ...(job.camPath ? [`-DropSweatCamPath=${job.camPath}`] : []),
       ...(job.pinch !== null ? [`-DropSweatPinch=${job.pinch}`] : []),
+      ...(job.lens !== null ? [`-DropSweatLens=${job.lens}`] : []), ...(job.fond ? ['-DropSweatLandscape'] : []),
       ...(job.autolod ? ['-DropSweatAutoLod'] : []), ...(job.wetlod2 ? ['-DropSweatWetMapAtLod2'] : []),
       ...(job.micro !== undefined ? [`-DropSweatMicro=${job.micro}`] : []),
       ...(job.cond !== undefined ? [`-DropSweatCondensation=${job.cond}`] : []),

@@ -38,6 +38,8 @@ export interface DropMaterialOptions {
   rimSide?: number;
   /** facteur du bord sombre vu de face (N·V = 1 ; 1 = pas d'atténuation de face ; lot 6.4a) */
   rimView?: number;
+  /** lentille des gouttes pendantes et en vol : facteur de la loupe ; 1 = aucune, au-delà l'image du fond s'inverse (lot 6.4d.4) */
+  lens?: number;
   /** longueur capillaire, m (2,7 mm pour l'eau) : au-delà, les gouttes s'aplatissent et s'affaissent (PLAN §13.1) */
   capillaryLength?: number;
   /** force de l'affaissement sur pente (1 = eau, 0 = aucun) */
@@ -55,12 +57,13 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
   const uTint = uniform(new Color(opts.tint ?? 0xffffff));
   const uTintStrength = uniform(opts.tintStrength ?? 0);
   const uRefract = uniform(1.0);
+  const uLens = uniform(opts.lens ?? 5);
   const uRimDark = uniform(0.7);
   const vRim = varyingProperty('float', 'vDropRim');
   const vScale = varyingProperty('float', 'vDropScale');
   const vCaustic = varyingProperty('float', 'vDropCaustic');
-  /** (côté lumière −1..+1, N_support·V 0..1) pour la modulation du bord (lot 6.4a) */
-  const vLight = varyingProperty('vec2', 'vDropLight');
+  /** (côté lumière −1..+1, N_support·V 0..1) pour la modulation du bord (lot 6.4a) ; part de lentille 0..1, s du dôme, 0 en vol (6.4d.4) */
+  const vLight = varyingProperty('vec4', 'vDropLight');
   /** direction vers la lumière principale, dans l'espace local du champ de gouttes (à mettre à jour par l'hôte) */
   const uLightDir = uniform(new Vector3(0.4, 0.8, 0.5));
   const uCaustic = uniform(opts.caustic ?? 0.8);
@@ -216,7 +219,7 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     vCaustic.assign(select(isFalling, float(0), away.mul(away).mul(clamp(Ln, 0, 1)).mul(ltMask)));
     const nView = normalize(modelViewMatrix.mul(vec4(N, 0)).xyz);
     const vView = normalize(centerView.xyz.negate());
-    vLight.assign(vec2(select(isFalling, float(0), sideProj.mul(ltMask)), select(isFalling, float(0), saturate(dot(nView, vView)))));
+    vLight.assign(vec4(select(isFalling, float(0), sideProj.mul(ltMask)), select(isFalling, float(0), saturate(dot(nView, vView))), select(isFalling, float(1), smoothstep(0.2, 0.8, pend)), select(isFalling, float(0), s)));
     normalLocal.assign(normalize(T.mul(nX).add(B.mul(nY)).add(N.mul(nZ))));
     return pr.xyz.add(T.mul(X)).add(B.mul(Y)).add(N.mul(Z));
   })();
@@ -234,8 +237,12 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     // proportionnellement à l'inclinaison de la normale et à la taille de la goutte à l'écran
     const nv = normalView;
     const P00 = cameraProjectionMatrix.element(0).x, P11 = cameraProjectionMatrix.element(1).y;
-    const offset = vec2(nv.x.mul(P00), nv.y.mul(P11).negate()).mul(vScale).mul(0.5).mul(uRefract);
-    const bg = backgroundAt(screenUV.sub(offset)).rgb;
+    // lentille (lot 6.4d.4, docs/SHAPE.md) : pendante ou en vol, la goutte lit au-delà de son centre, le fond s'inverse
+    // (s > 1 sur une goutte posée : disque de base, plat, sans lentille)
+    const lensed = vLight.z.mul(select(vLight.w.lessThanEqual(1.0001), float(1), float(0)));
+    const offset = vec2(nv.x.mul(P00), nv.y.mul(P11).negate()).mul(vScale).mul(0.5).mul(uRefract).mul(mix(float(1), uLens, lensed));
+    // hors de l'écran : image en miroir, sans la traînée du pixel de bord
+    const bg = backgroundAt(vec2(1).sub(abs(vec2(1).sub(abs(screenUV.sub(offset)))))).rgb;
     // 6.4a — Référence commune (portée à l'identique en HLSL dans DropSweatContentBuilder.cpp / DropSweatMaterialCode.h) :
     //   sideEff   = uRimSide × uDirect
     //   bordS     = uRimDark × mix(1, mix(0.35, 1, 0.5 + 0.5 × côté), sideEff)
@@ -262,5 +269,5 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
   }
   mat.roughnessNode = mix(mix(float(0.03), float(0.18), min(vFrozen, 1)), float(0.3), saturate(vFrozen.sub(1)));
   void vec2; void max; void positionLocal;
-  return Object.assign(mat, { dropUniforms: { contactAngle: uContact, tint: uTint, tintStrength: uTintStrength, refract: uRefract, rimDark: uRimDark, lightDir: uLightDir, caustic: uCaustic, directLight: uDirect, causticGain: uCausticGain, rimSide: uRimSide, rimView: uRimView, gravity: uGravity, capillaryLength: uCapillary, sag: uSag } });
+  return Object.assign(mat, { dropUniforms: { contactAngle: uContact, tint: uTint, tintStrength: uTintStrength, refract: uRefract, lens: uLens, rimDark: uRimDark, lightDir: uLightDir, caustic: uCaustic, directLight: uDirect, causticGain: uCausticGain, rimSide: uRimSide, rimView: uRimView, gravity: uGravity, capillaryLength: uCapillary, sag: uSag } });
 }

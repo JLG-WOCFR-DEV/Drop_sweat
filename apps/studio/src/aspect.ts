@@ -2,7 +2,7 @@
 import type { applyWetness, DropField } from '@drop-sweat/three';
 
 export type Aspect = {
-  refract: number; rimDark: number; darken: number; porosity: number; absorb: number; absorbMin: number; filmCoat: number; filmHeight: number;
+  refract: number; lens: number; rimDark: number; darken: number; porosity: number; absorb: number; absorbMin: number; filmCoat: number; filmHeight: number;
   microDensity: number; regrowTime: number; condensation: number; fogScale: number; fogVeil: number; caustic: number; directLight: number;
   causticGain: number; rimSide: number; rimView: number; capillaryLength: number; sag: number;
 };
@@ -13,7 +13,7 @@ export function applyAspect(field: DropField | null, wet: ReturnType<typeof appl
   if (field) {
     const du = field.material.dropUniforms;
     du.contactAngle.value = (solver.contactAngle * Math.PI) / 180;
-    for (const k of ['refract', 'rimDark', 'caustic', 'directLight', 'causticGain', 'rimSide', 'rimView', 'capillaryLength', 'sag'] as const) du[k].value = aspect[k];
+    for (const k of ['refract', 'lens', 'rimDark', 'caustic', 'directLight', 'causticGain', 'rimSide', 'rimView', 'capillaryLength', 'sag'] as const) du[k].value = aspect[k];
   }
   if (wet) {
     const wu = wet.uniforms;
