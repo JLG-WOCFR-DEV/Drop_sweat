@@ -228,8 +228,8 @@ renderer.setAnimationLoop(() => {
   support : givre en plumes ajouré, scintillement, buée gelée en grains, traînées mouillées en verglas. Sans live ni
   lecteur, `wet.uniforms.frost` pilote le matériau seul. En live, le solveur s'arrête à `frost` = 1.
 - Boue (lot 7.6b) : couche à part, à poser avant le lecteur pour que la pluie mouille la boue. Le jeu pilote `mud` (part
-  salie, 0 à 1 : les taches s'ajoutent une à une) et `dryness` (0 à 1 : elle s'éclaircit puis se fissure). `reach` la
-  limite à une hauteur au-dessus de `ground`. Sans boue sur un objet, ne pas appeler `applyMud`.
+  salie, 0 à 1 : les taches s'ajoutent une à une) et `dryness` (0 à 1 : elle s'éclaircit, et les
+  couches épaisses se fissurent). `reach` la limite à une hauteur au-dessus de `ground` : dense en bas, vite rare. Sans boue sur un objet, ne pas appeler `applyMud`.
 
   ```ts
   const map = await new THREE.TextureLoader().loadAsync(mudUrl); // fichier '@drop-sweat/three/mud.png'

@@ -25,8 +25,8 @@ struct FDropSweatMud
 	}
 	float Unit(uint H) { return float(H & 0xffffu) / 65536.0; }
 	float At(uint2 Id, uint X, uint Y, uint Salt) { return Unit(Mix((Id.x + X) * 0x9e3779b1u + (Id.y + Y) * 0x5f356495u + Salt)); }
-	// Out : (réglage − ordre, épaisseur en m, distance à la fissure)
-	void Plane(Texture2D Map, SamplerState Samp, uint I, float Weight, float Clean, float Thickness, float2 P, float2 GX, float2 GY, inout float3 Out)
+	// Out : (réglage − ordre, épaisseur en m, distance à la fissure, ordre de la tache) ; Far : 0 de près, 1 quand la carte est réduite
+	void Plane(Texture2D Map, SamplerState Samp, uint I, float Weight, float Clean, float Thickness, float Far, float2 P, float2 GX, float2 GY, inout float4 Out)
 	{
 		float2 Q = P * 1.7, C = floor(Q), F = Q - C, S = F * F * (3.0 - 2.0 * F);
 		uint2 Id = asuint(int2(C));
@@ -44,8 +44,8 @@ struct FDropSweatMud
 				float3 T = Map.SampleGrad(Samp, float2(At2.x, -At2.y), float2(GX.x, -GX.y), float2(GY.x, -GY.y)).rgb;
 				// milieu de la case de 1/255 où l'ordre est rangé : sinon les premières taches sont à demi posées dès un réglage nul
 				float Over = 1.0 - pow(Clean, E) - T.r - 0.5 / 255.0;
-				float Thick = T.g * Thickness * saturate(Over * 255.0 + 0.5);
-				if (Thick > Out.y) { Out.y = Thick; Out.z = T.b; }
+				float Thick = T.g * T.g * Thickness * max(saturate(Over * 255.0 + 0.5), Far);
+				if (Thick > Out.y) { Out.y = Thick; Out.z = T.b; Out.w = T.r; }
 				Out.x = max(Out.x, Over);
 			}
 		}
@@ -62,7 +62,7 @@ float3 Rest = LocalPosM.xzy;
 float3 P = (MudUV > 0.5 ? float3(UV * MetersPerUV, 0.0) : Rest) / MudScale;
 float3 DX = ddx(P), DY = ddy(P);
 float M = Mud * saturate(Mask);
-if (MudReach > 0.0) M *= saturate(1.0 - (Rest.y - MudGround) / MudReach);
+if (MudReach > 0.0) { float F = saturate(1.0 - (Rest.y - MudGround) / MudReach); M *= F * F; }
 float Clean = max(1.0 - M, 1e-6);
 float3 W = float3(0.0, 0.0, 1.0);
 if (MudUV <= 0.5)
@@ -70,23 +70,25 @@ if (MudUV <= 0.5)
 	float3 N2 = LocalN.xzy * LocalN.xzy, N4 = N2 * N2;
 	W = N4 * N4 / max(dot(N4, N4), 1e-6);
 }
-float3 Ly = float3(-1.0, 0.0, 1.0);
-float Thickness = MudThickness * 2.4e-3;
-[branch] if (W.x > 0.02 && M > 0.0) Md.Plane(MudMap, MudMapSampler, 0u, W.x, Clean, Thickness, P.zy, DX.zy, DY.zy, Ly);
-[branch] if (W.y > 0.02 && M > 0.0) Md.Plane(MudMap, MudMapSampler, 1u, W.y, Clean, Thickness, P.xz, DX.xz, DY.xz, Ly);
-[branch] if (W.z > 0.02 && M > 0.0) Md.Plane(MudMap, MudMapSampler, 2u, W.z, Clean, Thickness, P.xy, DX.xy, DY.xy, Ly);
+float4 Ly = float4(-1.0, 0.0, 1.0, 0.5);
+float Lod = log2(sqrt(max(max(dot(DX, DX), dot(DY, DY)), 1e-16)) * 1024.0), Far = smoothstep(0.5, 3.0, Lod);
+// là où beaucoup de paquets tombent, la couche s'accumule : semelle encroûtée, éclats minces plus haut
+float Thickness = MudThickness * 3e-3 * (0.6 + 1.6 * M);
+[branch] if (W.x > 0.02 && M > 0.0) Md.Plane(MudMap, MudMapSampler, 0u, W.x, Clean, Thickness, Far, P.zy, DX.zy, DY.zy, Ly);
+[branch] if (W.y > 0.02 && M > 0.0) Md.Plane(MudMap, MudMapSampler, 1u, W.y, Clean, Thickness, Far, P.xz, DX.xz, DY.xz, Ly);
+[branch] if (W.z > 0.02 && M > 0.0) Md.Plane(MudMap, MudMapSampler, 2u, W.z, Clean, Thickness, Far, P.xy, DX.xy, DY.xy, Ly);
 
-// Bord : net de près, plus large quand la carte est réduite. L'ordre est réparti également entre 0 et 1 : sa moyenne
-// lointaine redonne la bonne part salie.
-float Lod = log2(sqrt(max(max(dot(DX, DX), dot(DY, DY)), 1e-16)) * 1024.0);
 // Un saut entre deux taches, ou autour d'une tache pas encore déposée, n'est pas un bord : la pente se mesure sur l'écart borné.
-float Soft = max(smoothstep(0.8, 6.0, Lod), 1.0 / 255.0), Bound = max(Soft, 0.06);
-float Cover = saturate(Ly.x / max(fwidth(clamp(Ly.x, -Bound, Bound)), Soft) + 0.5);
+float Cover = saturate(Ly.x / max(fwidth(clamp(Ly.x, -0.06, 0.06)), 1.0 / 255.0) + 0.5);
+// Au loin, la carte réduite ne garde que l'ordre moyen : la part salie vaut le réglage, un peu plus là où l'ordre est bas.
+Cover = lerp(Cover, saturate(M + M * (1.0 - M) * 3.2 * (0.5 - Ly.w)), Far);
+// un film mince laisse voir le support : l'eau sale teinte, une motte cache tout
+float Seen = Cover * (1.0 - exp(-Ly.y / 1.2e-4));
 // la boue fine sèche avant l'épaisse
 float Dry = saturate(MudDryness * 1.6 - saturate(Ly.y / 1.5e-3) * 0.6);
-float Open = saturate((Dry - 0.35) / 0.65) * saturate(Ly.y / 5e-4) * 0.24;
-float Crack = Open > 0.01 ? saturate((Open - Ly.z) / max(fwidth(Ly.z), 0.04) + 0.5) : 0.0;
-float H = Ly.y * (1.0 - Crack * 0.8);
+float Open = saturate((Dry - 0.35) / 0.65) * saturate((Ly.y - 7e-4) / 9e-4) * 0.3;
+float Crack = Open > 0.01 ? saturate((Open - Ly.z) / max(fwidth(Ly.z), 0.08) + 0.5) : 0.0;
+float H = Ly.y * (1.0 - Crack * 0.7);
 
 // relief : pente réelle en mètres par mètre, adoucie vers 45° au plus, éteinte à trois texels par pixel (elle scintillerait) ; une couche épaisse efface la normale de l'hôte
 float3 Pos = Parameters.WorldPosition_CamRelative;
@@ -96,16 +98,16 @@ float2 DH = float2(ddx(H), ddy(H));
 DH *= sqrt(max(dot(SX, SX), dot(SY, SY)) / Size2) / sqrt(1.0 + dot(DH, DH) / Size2) * (1.0 - saturate(sqrt(Size2) * (1024.0 / 3.0) / MudScale));
 // nulle à moins d'un pixel du contour, pleine à deux : un bloc de 2 × 2 à cheval sur la marche donnerait des pixels noirs et blancs
 DH *= saturate(Ly.x / max(fwidth(Ly.x), 1e-6) - 1.0);
-float3 N = normalize(lerp(TransformTangentVectorToWorld(Parameters.TangentToWorld, NormalTS), Parameters.TangentToWorld[2], Cover * saturate(H / 5e-4)));
+float3 N = normalize(lerp(TransformTangentVectorToWorld(Parameters.TangentToWorld, NormalTS), Parameters.TangentToWorld[2], Seen * saturate(H / 5e-4)));
 float3 R1v = cross(SY, N), R2v = cross(N, SX);
 float Det = dot(SX, R1v);
 float3 WN = abs(Det) * N - sign(Det) * (DH.x * R1v + DH.y * R2v);
 WN = dot(WN, WN) > 1e-30 && all(abs(WN) < 1e10) ? normalize(WN) : N;
 OutNormal = normalize(TransformWorldVectorToTangent(Parameters.TangentToWorld, WN));
 
-OutCover = Cover;
-OutRoughness = lerp(0.5, 0.95, Dry);
-return MudColor.rgb * lerp(0.32, 1.0, Dry) * (1.0 - Crack * 0.72);
+OutCover = Seen;
+OutRoughness = lerp(0.28, 0.95, Dry);
+return MudColor.rgb * lerp(0.24 + 0.35 * MudColor.rgb, 1.0, Dry) * (abs(frac(Ly.w * 6.0) * 2.0 - 1.0) * 0.3 + 0.85) * (1.0 - Crack * 0.6);
 )HLSL");
 
 	/**

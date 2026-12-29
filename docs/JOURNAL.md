@@ -4914,3 +4914,37 @@ Relevés à chaque image, temps de la météo accéléré 10 fois (`--mode tenue
 Limites : la boue suit la hauteur, pas les gestes ; elle ne distingue pas la jambe avant de la jambe arrière. Aucune trace n'est laissée sur le sol. Non mesuré : coût GPU dans Raider, durées jouées sans accélération, comparaison au pixel de la tenue propre avec les matériaux d'origine. Après le saut vers la terrasse, le jeu tombe à 8 images par seconde pendant l'essai ; cause non cherchée. Rien n'a été écrit dans le vrai projet.
 
 Tests gardés : aucun, l'essai `--mode tenue` sert de contrôle.
+
+## 2026-12-30 | Lot 7.6e. Boue réaliste, d'après des photos
+
+Demande : plus de photoréalisme, comparé à des photos et vidéos. Références : 24 photos Flickr sous licence Creative Commons (trouvées par Openverse) et les images de la vidéo de départ. Elles ont servi à regarder, rien n'en est repris et aucune n'est dans Git.
+
+Écarts vus sur l'ancienne boue : taches trop grosses et toutes pareilles, aplat opaque, pas de traces d'eau sale, bas de la chaussure pas plus chargé que le haut, boue légère invisible de loin.
+
+Fait, dans `tools/mud` puis à l'identique en TSL et en HLSL :
+
+- Carte de 50 cm à taille réelle (`scale` 0,5 au lieu de 1), 1024 × 1024, 100 000 paquets de 0,6 à 10 mm, groupés en gerbes de même direction. Certains sont de l'eau à peine chargée de terre. Vert = racine de l'épaisseur (255 = 3 mm).
+- Opacité selon l'épaisseur : une couche mince teinte, une couche épaisse cache. L'épaisseur augmente là où il y a beaucoup de boue.
+- Boue sèche beige et mate (rugosité 0,95), fraîche sombre et luisante (0,28). Teinte un peu différente par tache. Fissures seulement au-dessus de 0,7 mm.
+- De loin, la part salie moyenne remplace les taches trop petites pour l'écran : 0,017 à 0,024 à toutes les distances pour une valeur juste de 0,024, contre 0,005 avant à 8 points de carte par pixel.
+- Dans le pont de Raider, les éclaboussures montent à 1 m (`ReachCm`), car l'ourlet est à 53 cm du sol.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Photos et jeu côte à côte (`tools/raider-trial/out/tenue-r3/comparaison.png`) | regardé | mêmes points fins en gerbes, traces translucides, chaussure encroûtée beige |
+| `Mud` 0 sur le Web, mur et chaussure, WebGPU et WebGL2 | réussi | identique au pixel |
+| WebGPU contre WebGL2, chaussure, 12 vues | réussi | écart moyen de 0,38/255 au plus, aucune erreur de console |
+| Films Web et Unreal, mur et chaussure, 15 vues chacun à 3,5, 1,1 et 0,3 m (`planche-mur.png` et `planche-chaussure.png`, même dossier) | regardé | mêmes taches aux mêmes endroits dans les deux moteurs ; stable d'une image à la suivante (0,50/255 au plus) |
+| `Mud` 0 dans Unreal, contre les films d'avant | réussi | chaussure : 0,01 à 0,86/255. Mur : 0,22 avant toute boue, puis un décalage uniforme de luminosité de 0,7 au plus, du même ordre qu'entre deux anciens passages |
+| Essai de Raider, mode `tenue` (`tenue-r3`) | réussi | immobile 0,01 → 0,12 ; marche 0,14 → 0,63 ; course 0,65 → 0,95 ; séchage 0,02 → 1 à salissure stable ; abri stable ; terrasse 0,17 → 0,57 ; fontaine 0,05 → 0 |
+| Essai de Raider, mode `boue` (`boue-r2`), avant le réglage de la rugosité | réussi | pluie 0 → 0,59 ; éclaircie 0,64, séchage 0 → 1 ; orage 0,64 → 0,16 ; abri stable |
+| Coût GPU Web, 2560 × 1440 | mesuré | WebGPU 0,06 → 0,16 ms de face, 0,22 ms en coin ; WebGL2 0,05 → 0,18 et 0,26 ms. Avant ce lot : 0,14 et 0,19 ; 0,17 et 0,24 |
+| Coût GPU Unreal, mur, 2560 × 1440, trois essais alternés | mesuré | 3,25 → 3,39 ms, soit +0,14 ms ; +0,13 ms avant ce lot |
+| `pnpm test`, `typecheck`, `lint` | réussi | 217/217 |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47, aucune erreur de compilation |
+
+Échecs corrigés en route : première version trop orange une fois fraîche et trop pâle une fois sèche ; semelle pas assez chargée ; boue légère qui disparaissait de loin. La rugosité fraîche, d'abord à 0,38, donnait une boue mate.
+
+Limites : sous un ciel couvert, la boue fraîche reste assez mate dans Raider ; le reflet demande une lumière directe. Pas de paquets de terre qui dépassent du contour. La boue suit la hauteur, pas les gestes ni les plis. La carte pèse toujours 3 Mo (poids Web : lot 7.4). Une capture de `boue-r2` (« porteur-propre ») montre le damier d'Unreal pendant la compilation des shaders. Non mesuré : coût GPU dans Raider. Les 8 images par seconde après le saut vers la terrasse restent sans explication.
+
+Tests gardés : aucun.

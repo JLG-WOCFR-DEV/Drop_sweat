@@ -8,8 +8,10 @@ const {
   materialColor, materialRoughness, materialMetalness, materialClearcoat, materialNormal, positionView, positionGeometry, normalGeometry, normalView, faceDirection,
 } = TSL;
 
-/** épaisseur rendue pour le vert de la carte à 255, en mètres (4 mm dans la carte, trop épais sur un objet) */
-const THICKNESS = 2.4e-3;
+/** épaisseur pour le vert de la carte à 255, en mètres ; le vert suit la racine de l'épaisseur */
+const THICKNESS = 3e-3;
+/** épaisseur qui cache les deux tiers du support, en mètres : l'eau sale teinte, une motte cache tout */
+const OPAQUE = 1.2e-4;
 /** côté de la carte, en texels */
 const SIZE = 1024;
 
@@ -18,15 +20,15 @@ export interface MudOptions {
   mud?: number;
   /** séchage, 0 (fraîche) à 1 (sèche et craquelée) */
   dryness?: number;
-  /** côté de la carte sur l'objet, en mètres : 1 = taille réelle des taches */
+  /** côté de la carte sur l'objet, en mètres : 0,5 = taille réelle des taches */
   scale?: number;
-  /** épaisseur de la couche : 1 = 0,8 mm en moyenne, 2,4 mm au plus */
+  /** épaisseur de la couche : 1 = 0,2 mm en moyenne, 3 mm au plus */
   thickness?: number;
-  /** couleur de la boue sèche ; fraîche, elle est trois fois plus sombre */
+  /** couleur de la boue sèche ; fraîche, elle est plus sombre et plus saturée */
   color?: Color | number | string;
   /** hauteur du sol dans le repère du maillage au repos, en mètres (axe Y) */
   ground?: number;
-  /** hauteur au-dessus du sol où la boue s'arrête, en mètres ; 0 = pas de limite */
+  /** hauteur au-dessus du sol où la boue s'arrête, en mètres : dense en bas, vite rare ; 0 = pas de limite */
   reach?: number;
   /** 'box' (défaut) : projection selon trois axes, sans UV ; 'uv' : UV du maillage, avec `metersPerUV` */
   projection?: 'box' | 'uv';
@@ -61,9 +63,9 @@ export function applyMud(mesh: Mesh, map: Texture, opts: MudOptions = {}) {
   const u = {
     mud: uniform(opts.mud ?? 0),
     dryness: uniform(opts.dryness ?? 0),
-    scale: uniform(opts.scale ?? 1),
+    scale: uniform(opts.scale ?? 0.5),
     thickness: uniform(opts.thickness ?? 1),
-    color: uniform(new Color(opts.color ?? 0x5a4b39)),
+    color: uniform(new Color(opts.color ?? 0x80725f)),
     ground: uniform(opts.ground ?? 0),
     reach: uniform(opts.reach ?? 0),
     metersPerUV: uniform(opts.metersPerUV ?? 1),
@@ -85,21 +87,31 @@ export function applyMud(mesh: Mesh, map: Texture, opts: MudOptions = {}) {
   // position et normale de repos, avant déformation du squelette
   const restP = varying(positionGeometry, 'dsMudP'), restN = varying(normalGeometry, 'dsMudN');
 
+  // part salie à cette hauteur
+  const amount = Fn(() => {
+    const f = saturate(float(1).sub(restP.y.sub(u.ground).div(max(u.reach, 1e-6)))).toVar();
+    const m = u.mud.mul(select(u.reach.greaterThan(0), f.mul(f), float(1)));
+    return maskNode ? m.mul(maskNode) : m;
+  })().toVar('dsMudM');
+  // 0 de près, 1 quand la carte est réduite : elle ne garde alors que l'ordre moyen
+  const away = Fn(() => {
+    const P = useUV ? mapUV.mul(u.metersPerUV) : restP, dx = P.dFdx(), dy = P.dFdy();
+    return smoothstep(0.5, 3, max(dot(dx, dx), dot(dy, dy)).max(1e-16).sqrt().mul(SIZE).div(u.scale).log2());
+  })().toVar('dsMudFar');
   /**
-   * (réglage − ordre, épaisseur en m, distance à la fissure, séchage local). Plusieurs lancers indépendants se superposent :
+   * (réglage − ordre, épaisseur en m, distance à la fissure, ordre de la tache). Plusieurs lancers indépendants se superposent :
    * un par axe de projection, et deux décalages de la carte qui changent d'une zone à l'autre et cachent sa répétition.
    * Un lancer de poids w reçoit le réglage 1 − (1 − m)^w. La part salie par leur réunion vaut donc toujours m.
    */
   const layers = Fn(() => {
     const P = (useUV ? vec3(mapUV.mul(u.metersPerUV), 0) : restP).div(u.scale).toVar();
     const dx = P.dFdx().toVar(), dy = P.dFdy().toVar();
-    const height = restP.y.sub(u.ground).toVar();
-    const out = vec3(-1, 0, 1).toVar();
+    const out = TSL.vec4(-1, 0, 1, 0.5).toVar();
     If(u.mud.greaterThan(0), () => {
-      const m = u.mud.toVar();
-      If(u.reach.greaterThan(0), () => { m.mulAssign(saturate(float(1).sub(height.div(u.reach)))); });
-      if (maskNode) m.mulAssign(maskNode);
+      const m = amount;
       const clean = max(float(1).sub(m), 1e-6).toVar();
+      // là où beaucoup de paquets tombent, la couche s'accumule : semelle encroûtée, éclats minces plus haut
+      const thickness = u.thickness.mul(THICKNESS).mul(m.mul(1.6).add(0.6)).toVar();
       const n = restN.abs().toVar(), n2 = n.mul(n), n4 = n2.mul(n2).toVar();
       const w = useUV ? vec3(1, 0, 0) : n4.mul(n4).div(max(dot(n4, n4), 1e-6)).toVar();
       const planes = useUV ? [[w.x, 'xy']] : [[w.x, 'zy'], [w.y, 'xz'], [w.z, 'xy']];
@@ -119,8 +131,8 @@ export function applyMud(mesh: Mesh, map: Texture, opts: MudOptions = {}) {
               const t = tex.sample(p.add(vec2(unit(h), unit(h.shiftRight(uint(16)))))).grad(gx, gy).toVar();
               // milieu de la case de 1/255 où l'ordre est rangé : sinon les premières taches sont à demi posées dès un réglage nul
               const over = float(1).sub(pow(clean, e)).sub(t.r).sub(0.5 / 255).toVar();
-              const thick = t.g.mul(u.thickness.mul(THICKNESS)).mul(saturate(over.mul(255).add(0.5))).toVar();
-              If(thick.greaterThan(out.y), () => { out.y.assign(thick); out.z.assign(t.b); });
+              const thick = t.g.mul(t.g).mul(thickness).mul(max(saturate(over.mul(255).add(0.5)), away)).toVar();
+              If(thick.greaterThan(out.y), () => { out.y.assign(thick); out.z.assign(t.b); out.w.assign(t.r); });
               out.x.assign(max(out.x, over));
             });
           }
@@ -131,36 +143,34 @@ export function applyMud(mesh: Mesh, map: Texture, opts: MudOptions = {}) {
   });
   const ly = layers().toVar('dsMud');
 
-  // Bord : net de près, et de plus en plus large quand la carte est réduite. L'ordre est réparti également entre 0 et 1,
-  // donc sa moyenne lointaine redonne la bonne part salie (calibré sur la carte, écart de 0,06 au plus par niveau).
   const surface = Fn(() => {
-    const P = useUV ? mapUV.mul(u.metersPerUV) : restP;
-    const dx = P.dFdx(), dy = P.dFdy();
-    const lod = max(dot(dx, dx), dot(dy, dy)).max(1e-16).sqrt().mul(SIZE).div(u.scale).log2().toVar();
     // Un saut entre deux taches, ou autour d'une tache pas encore déposée, n'est pas un bord : la pente se mesure sur l'écart borné.
-    const soft = max(smoothstep(0.8, 6, lod), 1 / 255).toVar(), bound = max(soft, 0.06);
-    const cover = saturate(ly.x.div(max(TSL.clamp(ly.x, bound.negate(), bound).fwidth(), soft)).add(0.5)).toVar();
+    const sharp = saturate(ly.x.div(max(TSL.clamp(ly.x, -0.06, 0.06).fwidth(), 1 / 255)).add(0.5));
+    // Au loin, la part salie vaut le réglage, un peu plus là où l'ordre est bas (calibré sur la carte).
+    const cover = mix(sharp, saturate(amount.add(amount.mul(float(1).sub(amount)).mul(3.2).mul(float(0.5).sub(ly.w)))), away).toVar();
+    // un film mince laisse voir le support
+    const seen = cover.mul(float(1).sub(ly.y.div(-OPAQUE).exp())).toVar();
     // la boue fine sèche avant l'épaisse
     const dry = saturate(u.dryness.mul(1.6).sub(saturate(ly.y.div(1.5e-3)).mul(0.6))).toVar();
-    const open = saturate(dry.sub(0.35).div(0.65)).mul(saturate(ly.y.div(5e-4))).mul(0.24);
-    const crack = saturate(open.sub(ly.z).div(max(ly.z.fwidth(), 0.04)).add(0.5)).mul(select(open.greaterThan(0.01), 1, 0));
+    const open = saturate(dry.sub(0.35).div(0.65)).mul(saturate(ly.y.sub(7e-4).div(9e-4))).mul(0.3);
+    const crack = saturate(open.sub(ly.z).div(max(ly.z.fwidth(), 0.08)).add(0.5)).mul(select(open.greaterThan(0.01), 1, 0));
     const on = select(u.mud.greaterThan(0), float(1), float(0));
-    return TSL.vec4(cover.mul(on), dry, crack.mul(on), ly.y.mul(on));
+    return TSL.vec4(seen.mul(on), dry, crack.mul(on), ly.y.mul(on));
   });
   const sf = surface().toVar('dsMudS');
   const cover = sf.x, dry = sf.y, crack = sf.z;
 
   const baseRGBA = TSL.vec4((mat.colorNode as any) ?? materialColor);
-  const mudColor = u.color.mul(mix(float(0.32), float(1), dry)).mul(float(1).sub(crack.mul(0.72)));
+  const mudColor = u.color.mul(mix(u.color.mul(0.35).add(0.24), vec3(1), dry)).mul(ly.w.mul(6).fract().mul(2).sub(1).abs().mul(0.3).add(0.85)).mul(float(1).sub(crack.mul(0.6)));
   mat.colorNode = TSL.vec4(mix(baseRGBA.rgb, mudColor, cover), baseRGBA.a);
-  mat.roughnessNode = mix((mat.roughnessNode as any) ?? materialRoughness, mix(float(0.5), float(0.95), dry), cover);
+  mat.roughnessNode = mix((mat.roughnessNode as any) ?? materialRoughness, mix(float(0.28), float(0.95), dry), cover);
   mat.metalnessNode = mix((mat.metalnessNode as any) ?? materialMetalness, float(0), cover);
   mat.clearcoatNode = mix((mat.clearcoatNode as any) ?? materialClearcoat, float(0), cover);
 
   // relief : pente réelle, en mètres par mètre (Mikkelsen), comme wetness.ts ; une couche épaisse efface la normale de l'hôte
   const hostNormal = (mat.normalNode as any) ?? materialNormal;
   mat.normalNode = Fn(() => {
-    const h = sf.w.mul(float(1).sub(crack.mul(0.8))).toVar();
+    const h = sf.w.mul(float(1).sub(crack.mul(0.7))).toVar();
     const sx = positionView.dFdx().toVar(), sy = positionView.dFdy().toVar();
     const lx = positionGeometry.dFdx(), lyy = positionGeometry.dFdy();
     const scale = max(dot(sx, sx), dot(sy, sy)).div(max(dot(lx, lx), dot(lyy, lyy)).max(1e-16)).sqrt();

@@ -1,5 +1,6 @@
 // Carte de boue répétable (lot 7.6a) : des paquets lancés un par un sur un panneau vertical, une seule fois, hors ligne.
-// R = ordre du premier impact, G = épaisseur, B = fissures. Le matériau salit un point quand son réglage dépasse R.
+// R = ordre du premier impact, G = racine de l'épaisseur, B = fissures. Le matériau salit un point quand son réglage dépasse R.
+// Réglé sur des photos (lot 7.6e) : gerbes de points de 1 à 30 mm, entourées d'un voile d'eau sale presque transparent.
 // Ni sin, ni exp, ni pow : seulement + − × ÷ et √, donc la même carte à l'octet sur toutes les machines.
 import { Rng, hash32 } from '../../packages/core/src/index.ts';
 
@@ -25,12 +26,12 @@ export interface MudMap {
   covered: number;
 }
 
-/** épaisseur codée par G = 255, en mètres (THICKNESS de `mud.ts` et de `DropSweatMaterialCode.h`) */
-export const MUD_THICKNESS = 4e-3;
+/** épaisseur codée par G = 255, en mètres (THICKNESS de `mud.ts` et de `DropSweatMaterialCode.h`) ; G suit sa racine, car le voile est 100 fois plus fin que les mottes */
+export const MUD_THICKNESS = 3e-3;
 /** côté des grandes plaques de boue sèche, et des petites qui les redivisent, en mètres */
-const PLATE = 0.034, SUBPLATE = 0.014;
+const PLATE = 0.013, SUBPLATE = 0.0055;
 /** distance à la fissure codée par B = 255, en mètres */
-const CRACK_RANGE = 5e-3;
+const CRACK_RANGE = 2.5e-3;
 /** part de l'épaisseur ajoutée par un paquet qui tombe sur de la boue déjà posée */
 const LATER = 0.22;
 /** retard du bord d'une tache sur son centre, en part de l'ordre qui reste */
@@ -49,10 +50,12 @@ function noise(x: number, y: number, period: number, seed: number): number {
 }
 
 export function makeMud(o: MudOptions = {}): MudMap {
-  const size = o.size ?? 1024, meters = o.meters ?? 1, packets = o.packets ?? 40000, seed = o.seed ?? 1;
+  const size = o.size ?? 1024, meters = o.meters ?? 0.5, packets = o.packets ?? 100000, seed = o.seed ?? 1;
   const n = size * size, texel = meters / size;
   const rng = new Rng(seed);
-  const order = new Float32Array(n).fill(1), thickness = new Float32Array(n), hit = new Uint8Array(n);
+  const order = new Float32Array(n).fill(1), thickness = new Float32Array(n);
+  /** 0 : propre, 1 : voile, 2 : boue */
+  const hit = new Uint8Array(n);
   let touched = 0;
 
   /**
@@ -72,21 +75,46 @@ export function makeMud(o: MudOptions = {}): MudMap {
       const k = wrap(j, size) * size + wrap(i, size);
       const inside = now + (1 - now) * GROW * late;
       const v = inside + (1 - inside) * Math.max(0, (t + 1) / 2);
-      if (v < order[k]) order[k] = v;
+      // un paquet qui tombe sur un voile le remplace : la carte ne garde qu'un ordre par point, celui de la boue se voit le plus
+      if (v < order[k] || (hit[k] === 1 && t < 0)) order[k] = v;
       if (t >= 0) continue;
       // le premier paquet donne la forme ; les suivants s'étalent sur de la boue encore molle et épaississent moins
-      thickness[k] += hit[k] ? LATER * height : height;
-      if (!hit[k]) { hit[k] = 1; touched++; }
+      thickness[k] = hit[k] === 2 ? thickness[k] + LATER * height : height;
+      if (!hit[k]) touched++;
+      hit[k] = 2;
+    }
+  };
+  /** Eau sale autour d'un impact : ne couvre que ce qui est encore propre, et s'efface vers son bord. */
+  const film = (cx: number, cy: number, r: number, h: number, now: number, id: number) => {
+    const a = Math.ceil(r * 1.4 / texel), i0 = Math.floor(cx / texel), j0 = Math.floor(cy / texel);
+    for (let j = j0 - a; j <= j0 + a; j++) for (let i = i0 - a; i <= i0 + a; i++) {
+      const k = wrap(j, size) * size + wrap(i, size);
+      if (hit[k] === 2) continue;
+      const x = (i + 0.5) * texel - cx, y = (j + 0.5) * texel - cy;
+      if (x * x + y * y > 2.2 * r * r) continue;
+      const wobble = 0.3 * noise(x / r * 2.2 + 40, y / r * 2.2 + 40, 4096, id) + 0.16 * noise(x / r * 6 + 40, y / r * 6 + 40, 4096, id + 1);
+      const q = 1 - Math.sqrt(x * x + y * y) / r + wobble;
+      if (q <= 0) continue;
+      const t = h * smooth(q * 1.4) * Math.max(0.1, 1 + 0.9 * noise(x * 420 + 700, y * 420 + 700, 4096, id + 2) + 0.5 * noise(x * 1100 + 700, y * 1100 + 700, 4096, id + 3));
+      if (!hit[k]) { hit[k] = 1; touched++; order[k] = now; thickness[k] = t; } else thickness[k] = Math.max(thickness[k], t);
     }
   };
   let edge = 0, height = 0, late = 0;
 
+  // une gerbe : des paquets partis ensemble, qui arrivent groupés et dans le même sens
+  let left = 0, gx = 0, gy = 0, wide = 0, far0 = 0, speed0 = 0, up0 = 0, side0 = 0;
   for (let p = 0; p < packets; p++) {
     const now = touched / n;
-    // diamètre du paquet : 2 à 24 mm, densité ∝ D⁻³ (chaque échelle salit la même surface)
-    const D = 2e-3 / Math.sqrt(1 - rng.float() * (1 - (2 / 24) ** 2));
+    if (left-- <= 0) {
+      left = 3 + Math.floor(70 * rng.float() * rng.float());
+      gx = rng.float() * meters; gy = rng.float() * meters; wide = rng.range(0.008, 0.05);
+      far0 = rng.range(0.3, 1.2); speed0 = rng.range(2.5, 8); up0 = rng.range(0, 1.4); side0 = rng.range(-0.9, 0.9);
+      if (now < 0.9 && rng.float() < 0.5) film(gx, gy, wide * rng.range(0.4, 1.1), rng.range(15e-6, 70e-6), now, rng.nextU32());
+    }
+    // diamètre du paquet : 0,6 à 10 mm, densité ∝ D⁻³ (chaque échelle salit la même surface)
+    const D = 0.6e-3 / Math.sqrt(1 - rng.float() * (1 - (0.6 / 10) ** 2));
     // tir balistique vers le panneau : distance, vitesse, pente vers le haut et de côté
-    const far = rng.range(0.4, 1.8), speed = rng.range(3, 9), up = rng.range(0, 1.1), side = rng.range(-0.7, 0.7);
+    const far = far0, speed = speed0 * rng.range(0.8, 1.2), up = up0 + rng.range(-0.2, 0.2), side = side0 + rng.range(-0.25, 0.25);
     const vn = speed / Math.sqrt(1 + up * up + side * side);
     const vx = vn * side, vy = vn * up - G * far / vn;
     const v = Math.sqrt(vn * vn + vx * vx + vy * vy), vt = Math.sqrt(vx * vx + vy * vy);
@@ -94,8 +122,13 @@ export function makeMud(o: MudOptions = {}): MudMap {
     // largeur : la boue s'étale plus quand elle arrive vite ; longueur : largeur ÷ sin(incidence)
     const spread = Math.min(3.2, 1.2 + 0.55 * Math.sqrt(v));
     const rb = 0.5 * D * spread, ra = rb * Math.min(2.6, v / vn);
-    const mean = 0.667 * D * D * D / (4 * ra * rb); // volume du paquet ÷ aire de l'ellipse
-    const cx = rng.float() * meters, cy = rng.float() * meters, id = rng.nextU32();
+    // part de terre du paquet : souvent de l'eau sale qui laisse une trace mince, parfois une motte
+    const wet = rng.float(), earth = 0.05 + 0.95 * wet * wet * wet;
+    const mean = 0.667 * D * D * D / (4 * ra * rb) * earth; // volume de terre ÷ aire de l'ellipse
+    // éloignement du centre de la gerbe : dense au milieu, quelques points loin
+    const gone = wide * (rng.float() + rng.float() + rng.float() - 1.5) * 2, gone2 = wide * (rng.float() + rng.float() + rng.float() - 1.5) * 2;
+    const cx = gx + gone, cy = gy + gone2, id = rng.nextU32();
+    if (D > 1.6e-3 && now < 0.9) film(cx, cy, rb * rng.range(1.3, 2.3), rng.range(20e-6, 90e-6), now, id + 9);
     // doigts sur le pourtour : plus nets pour un gros paquet rapide
     const fingers = Math.min(0.34, 0.08 + 0.02 * v + 9 * D), lobes = 1.5 + rng.float() * 2.5;
     const reach = ra * (1 + fingers);
@@ -104,11 +137,14 @@ export function makeMud(o: MudOptions = {}): MudMap {
       const s = Math.sqrt(a * a + b * b), q = 1 / Math.max(s, 1e-6);
       // plus long et plus pointu dans le sens du mouvement
       const rim = 1 + fingers * (0.65 * noise(a * q * lobes + 40, b * q * lobes + 40, 4096, id) + 0.35 * noise(a * q * lobes * 2.7, b * q * lobes * 2.7, 4096, id + 1)) - 0.12 * (a * q < 0 ? 0 : 1) * (b * q) * (b * q);
-      const r = s / rim;
+      // bord mordu, à l'échelle du millimètre
+      const r = s / (rim * (1 + Math.min(0.22, 0.9e-3 / rb) * noise(x * 800 + 900, y * 800 + 900, 4096, id + 4)));
       edge = (r - 1) * rim * s * q * (s > 1e-6 ? Math.sqrt(x * x + y * y) / s : rb);
       late = r * r;
       // creux au centre, bourrelet près du bord, bord arrondi
-      height = mean * (0.75 + 0.75 * smooth((r - 0.35) / 0.4)) * Math.sqrt(Math.max(0, 1 - r * r * r * r));
+      // une trace mince est inégale : la terre s'y dépose par plaques
+      const patch = Math.max(0.12, 1 + (1 - earth) * (0.8 * noise(x * 500 + 900, y * 500 + 900, 4096, id + 5) + 0.6 * noise(x * 1500 + 900, y * 1500 + 900, 4096, id + 6)));
+      height = mean * patch * (0.75 + 0.75 * smooth((r - 0.35) / 0.4)) * Math.sqrt(Math.max(0, 1 - r * r * r * r)) * (earth + (1 - earth) * smooth((1 - r) * 2.5));
     });
 
     // éclats : projetés vers l'avant, plus loin quand l'impact est rasant et rapide
@@ -145,13 +181,13 @@ export function makeMud(o: MudOptions = {}): MudMap {
   }
 
   // grain : sable et mottes pris dans la boue
-  const grain = [[160, 0.06e-3], [90, 0.10e-3], [40, 0.12e-3]] as const;
+  const grain = [[512, 0.22], [230, 0.22], [80, 0.20], [30, 0.16]] as const;
   for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
     let h = 0;
     for (const [c, a] of grain) h += a * noise((i + 0.5) * c / size, (j + 0.5) * c / size, c, seed + c);
-    const k = j * size + i;
-    // jamais moins qu'un voile : au réglage 1, le support ne transparaît plus
-    thickness[k] = Math.max(0.15e-3, thickness[k] + h);
+    const k = j * size + i, t = thickness[k];
+    // en proportion : le grain creuse et bosse la boue, et marbre le voile sans l'épaissir
+    thickness[k] = t * (1 + h) + (hit[k] === 2 ? Math.max(0, h) * Math.min(t, 0.25e-3) : 0);
   }
   soften(thickness, size);
   equalize(order);
@@ -229,7 +265,7 @@ export function mudPixels(m: MudMap): Uint8Array {
   for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
     const s = (size - 1 - j) * size + i, d = (j * size + i) * 3;
     px[d] = Math.min(254, Math.floor(m.order[s] * 255));
-    px[d + 1] = Math.min(255, Math.round(m.thickness[s] / MUD_THICKNESS * 255));
+    px[d + 1] = Math.min(255, Math.round(Math.sqrt(m.thickness[s] / MUD_THICKNESS) * 255));
     px[d + 2] = Math.round(m.crack[s] * 255);
   }
   return px;

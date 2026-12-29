@@ -216,7 +216,7 @@ URaiderMudWeather* URaiderMudWeather::AddMudToVisit(ADemoVisit* Visit){
  if(!Visit||!Visit->Visual||!Visit->Outfit||!Visit->Cloth)return nullptr;
  if(URaiderMudWeather* Old=Visit->Visual->FindComponentByClass<URaiderMudWeather>())return Old;
  URaiderMudWeather* W=NewObject<URaiderMudWeather>(Visit->Visual,NAME_None,RF_Transient);
- W->Driver=Visit;W->Targets={Visit->Outfit.Get(),Visit->Cloth.Get()};W->ReachCm=70.f; // l'ourlet est à 53 cm du sol
+ W->Driver=Visit;W->Targets={Visit->Outfit.Get(),Visit->Cloth.Get()};W->ReachCm=100.f;W->MaxMud=1.f; // l'ourlet est à 53 cm du sol
  W->RegisterComponent();
  Visit->Visual->AddInstanceComponent(W);
  return W;

@@ -482,11 +482,11 @@ nécessaire : le jeu écrit les paramètres dans l'instance de matériau.
 | Paramètre | Défaut | Effet |
 | --- | --- | --- |
 | `DropSweat_Mud` | 0 | part salie, 0 à 1. À 0, le support est rendu tel quel |
-| `DropSweat_MudDryness` | 0 | séchage : la boue s'éclaircit, puis se fissure |
-| `DropSweat_MudReach`, `DropSweat_MudGround` | 0, 0 | hauteur où la boue s'arrête au-dessus du sol, et hauteur du sol, en mètres, dans le repère du maillage au repos. `Reach` 0 : pas de limite |
-| `DropSweat_MudScale` | 1 | côté de la carte sur l'objet, en mètres |
-| `DropSweat_MudThickness` | 1 | relief : 0,8 mm en moyenne, 2,4 mm au plus |
-| `DropSweat_MudColor` | brun | couleur de la boue sèche ; fraîche, elle est trois fois plus sombre |
+| `DropSweat_MudDryness` | 0 | séchage : la boue s'éclaircit ; les couches épaisses se fissurent |
+| `DropSweat_MudReach`, `DropSweat_MudGround` | 0, 0 | hauteur où la boue s'arrête au-dessus du sol (dense en bas, vite rare), et hauteur du sol, en mètres, dans le repère du maillage au repos. `Reach` 0 : pas de limite |
+| `DropSweat_MudScale` | 0,5 | côté de la carte sur l'objet, en mètres ; 0,5 = taille réelle des taches |
+| `DropSweat_MudThickness` | 1 | épaisseur : mince, la boue teinte le support ; épaisse, elle le cache et prend du relief |
+| `DropSweat_MudColor` | brun | couleur de la boue sèche ; fraîche, elle est plus sombre et plus saturée |
 | `DropSweat_MudUV` | 0 | 1 : projection par l'entrée `UV` et `DropSweat_MetersPerUV`, au lieu des trois axes |
 
 `Mask` et `Normal` entrent dans le calcul de la normale : ne pas y brancher `PixelNormalWS` ni `Fresnel` (Unreal refuse de

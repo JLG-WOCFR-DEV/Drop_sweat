@@ -35,7 +35,7 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   doivent d'abord recevoir la boue (voir « Boue de la tenue » plus bas).
   - Marcher sur un sol trempé salit en `StepSeconds` (90 s à 150 cm/s), courir plus vite, la boue de la terrasse en
     `MudWalkSeconds` (15 s). Dans l'eau, `WaterSeconds` (5 s) lave. À l'abri, rien ne salit et la boue sèche.
-  - Les éclaboussures montent à 70 cm (`ReachCm`) : l'ourlet est à 53 cm du sol.
+  - Les éclaboussures montent à 1 m (`ReachCm`), denses aux pieds et vite rares : l'ourlet est à 53 cm du sol.
 - `ARaiderDropSweatSupport::SpawnSupport(…)` pose un porteur : maillage statique sans collision ni ombre, gouttes, raccord.
   Matériau nul : porteur invisible (gouttes seules) ; sinon porteur visible (film d'eau translucide de l'essai).
 - `DescribeDrops` et `SetDropsVisible` servent aux relevés et aux captures « avec / sans ».

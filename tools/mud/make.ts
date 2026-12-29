@@ -1,4 +1,4 @@
-// Écrit la carte de boue packages/three/assets/mud.png (1024 × 1024, RVB 8 bits, un mètre de côté), lue par applyMud et
+// Écrit la carte de boue packages/three/assets/mud.png (1024 × 1024, RVB 8 bits, 50 cm de côté), lue par applyMud et
 // importée dans le plugin Unreal (T_DropSweat_Mud) par unreal/build.ps1 -Content.
 // Usage : pnpm mud [--seed n] [--size n] [--out fichier.png]
 import { writeFileSync, mkdirSync } from 'node:fs';

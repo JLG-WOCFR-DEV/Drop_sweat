@@ -663,13 +663,13 @@ UMaterialFunction* DropSweatContent::BuildMudFunction(const FString& Path, UText
 	auto P = [&](const TCHAR* Name, float V) { auto* S = Scalar(F, Name, V, -1600, Y); Y += 90; return S; };
 	auto* Mud = P(TEXT("DropSweat_Mud"), 0.f);
 	auto* Dryness = P(TEXT("DropSweat_MudDryness"), 0.f);
-	auto* Scale = P(TEXT("DropSweat_MudScale"), 1.f);
+	auto* Scale = P(TEXT("DropSweat_MudScale"), 0.5f);
 	auto* Thickness = P(TEXT("DropSweat_MudThickness"), 1.f);
 	auto* Ground = P(TEXT("DropSweat_MudGround"), 0.f);
 	auto* Reach = P(TEXT("DropSweat_MudReach"), 0.f);
 	auto* UseUV = P(TEXT("DropSweat_MudUV"), 0.f);
 	auto* Mpu = P(TEXT("DropSweat_MetersPerUV"), 1.f);
-	auto* Color = Vector(F, TEXT("DropSweat_MudColor"), FLinearColor(FColor(0x5a, 0x4b, 0x39)), -1600, Y);
+	auto* Color = Vector(F, TEXT("DropSweat_MudColor"), FLinearColor(FColor(0x80, 0x72, 0x5f)), -1600, Y);
 
 	// position (mètres) et normale de la pose de repos : elles n'existent qu'au sommet, interpolées vers le pixel
 	auto* LocalPos = Node<UMaterialExpressionLocalPosition>(F, -1900, Y + 200);
