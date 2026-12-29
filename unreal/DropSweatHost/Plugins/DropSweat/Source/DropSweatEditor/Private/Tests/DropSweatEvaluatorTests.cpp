@@ -212,6 +212,23 @@ bool FDropSweatEvaluatorThinCreaseAndSeamTest::RunTest(const FString& Parameters
 		const int32 C1 = Frame.Time[0] >= 120.0 ? 0 : 1;
 		TestTrue(FString::Printf(TEXT("copie 1 garde +X au raccord (%.3f)"), Frame.DirPend[C1].X), Frame.DirPend[C1].X > 0.99f);
 	}
+
+	// 3. Lot 6.4d.3 : une goutte qui lâche une part garde son rayon jusqu'au départ de l'arc, un tick plus tard.
+	FDropSweatFile DripFile;
+	DripFile.Meta = SeamFile.Meta;
+	DripFile.Positions = SeamFile.Positions;
+	DripFile.Indices = SeamFile.Indices;
+	Tr.T1 = 100; Tr.KeyCount = 4;
+	DripFile.Tracks.Add(Tr);
+	DripFile.Keys = { MakeKey(0, 0.3, 0.3, 3), MakeKey(50, 0.3, 0.3, 3), MakeKey(51, 0.3, 0.3, 3), MakeKey(99, 0.3, 0.3, 3) };
+	const uint16 Radii[4] = { 1900, 2000, 1160, 1200 };
+	for (int32 I = 0; I < 4; ++I) DripFile.Keys[I].Radius = Radii[I];
+	FDropSweatEvaluator Drip(DripFile);
+	const FDropSweatProxySurface DripSurf(DripFile);
+	auto RadiusAt = [&](double Tick) { Drip.Evaluate(Tick / 120.0, 1.0, DripSurf, Frame); return Frame.Num == 1 ? Frame.PosRadius[0].W * 1e3f : 0.f; };
+	TestEqual(TEXT("rayon interpolé loin de la chute"), RadiusAt(25), 1.95f, 1e-4f);
+	TestEqual(TEXT("rayon entier juste avant le départ"), RadiusAt(50.9), 2.f, 1e-4f);
+	TestEqual(TEXT("reliquat au départ"), RadiusAt(51), 1.16f, 1e-4f);
 	return true;
 }
 

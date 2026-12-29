@@ -180,4 +180,26 @@ describe('format .dsweat', () => {
     const c1 = out.time[0] >= 120 ? 0 : 1;
     expect(out.dirPend[c1 * 4]).toBeGreaterThan(0.99);
   });
+
+  it('6.4d.3 : une goutte qui lâche une part garde son rayon jusqu\'au départ de l\'arc', () => {
+    // clés du bake : goutte entière au tick 50, reliquat au tick 51, premier instant de l'arc
+    const tracks = createTrackTable(1);
+    tracks.t1[0] = 100; tracks.keyCount[0] = 4; tracks.id[0] = 1;
+    const keys = createKeyTable(4);
+    keys.tick.set([0, 50, 51, 99]);
+    keys.radius.set([1900, 2000, 1160, 1200]);
+    for (let k = 0; k < 4; k++) { keys.u[k] = keys.v[k] = quantBary(0.3); keys.state[k] = 3; keys.stretch[k] = quantStretch(1); }
+    keys.pend.set([200, 210, 70, 75]);
+    const file: DsweatFile = {
+      version: 1, metaJson: JSON.stringify({ format: 1, tickRate: 120, loopDuration: 1, loopTicks: 120, keyRate: 30 }),
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: new Uint32Array([0, 1, 2]), cornerUV: null,
+      tracks, keys, arcs: createArcTable(0), wetMap: null, mask: null, extra: [],
+    };
+    const ev = new TrackEvaluator(file), sampler = ProxySampler.fromFile(file), out = createInstanceBuffers(4);
+    const at = (tick: number) => { ev.evaluate(tick / 120, 1, sampler, out); return [out.posRadius[3] * 1e3, out.dirPend[3] * 255]; };
+    expect(at(25)[0]).toBeCloseTo(1.95, 4); // ailleurs : interpolé
+    expect(at(50.9)[0]).toBeCloseTo(2, 4);
+    expect(at(50.9)[1]).toBeCloseTo(210, 2);
+    expect(at(51)[0]).toBeCloseTo(1.16, 4);
+  });
 });

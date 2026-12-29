@@ -138,6 +138,8 @@ export interface ImpactEvent {
 export const RANK_FADE = 0.05;
 export const CUT_FADE_SECONDS = 0.3;
 const RUNNING = 2;
+/** en dessous de cette part de son rayon en un seul tick, une goutte vient de lâcher une part de son eau */
+export const DRIP_RATIO = 0.9;
 /**
  * Un segment va d'une clé à la suivante. Partie commune, `SEG` flottants simples, donc deux lignes de cache par goutte :
  * 0 point, 3 direction d'écoulement, 6 normale (valables seulement pour une goutte posée) ; 9 à 16 rang, rayon, étirement et
@@ -323,9 +325,11 @@ export class TrackEvaluator {
     if (u1 + v1 > 1) { const s = 1 / (u1 + v1); u1 *= s; v1 *= s; }
     if (u2 + v2 > 1) { const s = 1 / (u2 + v2); u2 *= s; v2 *= s; }
     S[o + 9] = K.rank[k]; S[o + 10] = K.rank[k2] - K.rank[k];
-    S[o + 11] = K.radius[k]; S[o + 12] = K.radius[k2] - K.radius[k];
+    // une part se détache (6.4d.3) : le reliquat arrive d'un tick à l'autre, au premier instant de l'arc ; jusque-là la goutte est entière
+    const drip = K.tick[k2] - K.tick[k] === 1 && K.radius[k2] < DRIP_RATIO * K.radius[k];
+    S[o + 11] = K.radius[k]; S[o + 12] = drip ? 0 : K.radius[k2] - K.radius[k];
     S[o + 13] = K.stretch[k]; S[o + 14] = K.stretch[k2] - K.stretch[k];
-    S[o + 15] = K.pend[k]; S[o + 16] = K.pend[k2] - K.pend[k];
+    S[o + 15] = K.pend[k]; S[o + 16] = drip ? 0 : K.pend[k2] - K.pend[k];
     S[o + 17] = K.tick[k]; S[o + 18] = k2 === k ? Infinity : K.tick[k2];
     S[o + 19] = shapeSeed(T.id[j]); S[o + 20] = K.state[k] === RUNNING ? 1 : 0;
     S[o + 21] = K.tri[k] === K.tri[k2] && u1 === u2 && v1 === v2 ? 0 : 1;

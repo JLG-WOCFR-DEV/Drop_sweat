@@ -4590,3 +4590,16 @@ Constaté :
 Non mesuré : part de ce réglage dans le temps GPU des gouttes (une seule paire, ancienne boucle non remesurée dans la même séance ; +0,54 à +0,79 ms sur les passages propres du 26 décembre). Film Unreal de la prise `pointe` non fait.
 
 Reste ouvert : 6.4d.3 (col), 6.4d.4 (lentille).
+
+## 2026-12-29 | Lot 6.4d.3, correction. Goutte qui disparaissait pendant 8 ms à la chute
+
+Fait : entre la clé « goutte entière » et la clé « reliquat », il y a un seul tick. Les deux évaluateurs y interpolaient le rayon, alors que l'arc n'est dessiné qu'à la fin de ce tick. Ils gardent maintenant le rayon et la pendance entiers jusqu'au départ de l'arc (`evaluator.ts`, `DropSweatEvaluator.cpp`). Règle : deux clés séparées d'un tick, avec une perte de rayon de plus de 10 %. Ni le format ni les fichiers ne changent.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Test ajouté dans les deux moteurs | réussi | avant : 1,244 mm au lieu de 2 dans les deux ; après : 2 |
+| `pnpm test`, `typecheck`, `lint` | réussi | 214/214, références `golden` et trames de parité inchangées |
+| `unreal/build.ps1 -Build -Test` | réussi | 46/46 |
+| Film `pointe` au ralenti (WebGPU), images 84 à 90 | regardé | la goutte reste entière jusqu'à la bille |
+
+Constaté : la règle tient aussi des segments sans arc au même tick (11 sur 38 dans la plante, 128 sur 1 236 sur le personnage), en partie des perles laissées par une traînée. L'effet se limite à un tick.

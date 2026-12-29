@@ -496,9 +496,11 @@ int32 FDropSweatEvaluator::EvalTrack(int32 J, double Tt, double Intensity, const
 			double Nl = Len3(Nx, Ny, Nz);
 			if (Nl == 0) Nl = 1;
 			Nx /= Nl; Ny /= Nl; Nz /= Nl;
-			double Radius = (A.Radius + (double(B.Radius) - A.Radius) * F) * 1e-6;
+			// une part se détache (6.4d.3) : le reliquat arrive d'un tick à l'autre, au premier instant de l'arc ; jusque-là la goutte est entière
+			const double Fr = int32(B.Tick) - int32(A.Tick) == 1 && B.Radius < DripRatio * A.Radius ? 0 : F;
+			double Radius = (A.Radius + (double(B.Radius) - A.Radius) * Fr) * 1e-6;
 			const double Stretch = 1 + (A.Stretch + (double(B.Stretch) - A.Stretch) * F) / 64;
-			const double Pend = (A.Pend + (double(B.Pend) - A.Pend) * F) / 255;
+			const double Pend = (A.Pend + (double(B.Pend) - A.Pend) * Fr) / 255;
 			const uint8 State = A.State;
 			// direction : du point de la clé vers celui de la suivante, dans le plan tangent ; sinon la précédente
 			// emplacement stable au raccord (lot 7.1b piste 6c)

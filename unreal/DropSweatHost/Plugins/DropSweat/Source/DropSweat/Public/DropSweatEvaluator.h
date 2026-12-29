@@ -192,6 +192,8 @@ class DROPSWEAT_API FDropSweatEvaluator
 public:
 	static constexpr double RankFade = 0.05;
 	static constexpr double CutFadeSeconds = 0.3;
+	/** en dessous de cette part de son rayon en un seul tick, une goutte vient de lâcher une part de son eau */
+	static constexpr double DripRatio = 0.9;
 
 	/** Le fichier doit survivre à l'évaluateur. */
 	explicit FDropSweatEvaluator(const FDropSweatFile& File);
