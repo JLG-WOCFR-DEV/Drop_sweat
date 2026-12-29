@@ -31,10 +31,11 @@ export const PRESETS: Record<string, Partial<DropParams>> = {
   },
   // feuille cireuse sous la pluie (jalon 5.2) : gouttes perlées (angle de contact élevé), qui roulent tôt, laissent peu
   // de film et suivent peu les traînées ; elles se rassemblent dans la nervure et pendent à la pointe
+  // (lot 6.4d.2 : edgeEscapeSpeed 1, sinon une goutte qui arrive à 0,3 m/s est jetée par-dessus la pointe sans pendre)
   leafRain: {
     mode: 'rain', rainRate: 14, rainDir: [0.05, -1, -0.12], rainRadiusMin: 0.5, rainRadiusMax: 1.4, contactAngle: 115,
     pinRadius: 0.8, wetPinScale: 0.6, mobility: 0.25, filmThickness: 2e-6, trailWidth: 0.4, wetLossReduce: 0.5, dryTime: 3,
-    wanderAmp: 0.15, wetAttract: 0.3, beadFraction: 0.25, beadMinSpeed: 0.05, hangRadius: 2.3, evaporation: 5e-6,
+    wanderAmp: 0.15, wetAttract: 0.3, beadFraction: 0.25, beadMinSpeed: 0.05, hangRadius: 1.9, edgeEscapeSpeed: 1, evaporation: 5e-6,
   },
   // rosée sur une plante (jalon 5.2) : sites denses (à masquer par l'exposition au ciel), croissance lente, sans
   // évaporation ; gouttes perlées qui se rejoignent lentement et finissent par couler vers la pointe des feuilles

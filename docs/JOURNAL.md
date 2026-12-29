@@ -4551,3 +4551,42 @@ Constaté :
 | Comparaison vidéo réelle de vitre | non mesuré (pas de vidéo locale fournie) | comportement comparé à la physique publiée (méandres S 3 à 6 cm, confluences, perles) |
 
 Reste ouvert : jalon **7.1** terminé (7.1a, 7.1b, 7.1c). Suites possibles : **7.3** (image : formes, buée, relief des traînées, facettes Web), **7.4** (poids Web), **7.6** (boue) ou remesure `plant × 50` machine au calme.
+
+## 2026-12-29 | Lot 6.4d.2. Gouttes pendantes sous les feuilles
+
+Fait : étapes 1 et 2 de la fiche 6.4d. Nouvel outil `tools/plant/detach-stats.ts`, qui classe chaque chute (jetée par-dessus un bord, ou pendante avec reliquat) et mesure l'attente avant la chute. Le preset `leafRain` passe `edgeEscapeSpeed` de 0,25 à 1 et `hangRadius` de 2,3 à 1,9. Le solveur et le format ne changent pas. Boucle de la plante refaite, ancienne archivée dans `tools/archive/8f2d6ae/`. Nouvelle prise de film `pointe` (macro sous un bord de feuille, chute à τ 1,29 s).
+
+Contrôle de l'outil : il retrouve la mesure du 16 décembre (plante d'alors : 78 jetées, 0 pendante ; personnage : 1 050 pendantes sur 1 081, contre 1 078 avec les scripts jetables de l'époque).
+
+Essais sur la plante, boucle de 20 s, solveur d'après 7.1b :
+
+| Réglage | Chutes | Jetées | Pendantes avec reliquat | Rayon médian | Attente médiane |
+| --- | --- | --- | --- | --- | --- |
+| avant (0,25 et 2,3) | 52 | 49 | 3 | 2,37 mm | 1,3 s |
+| `hangRadius` 1,9 seul | 58 | 52 | 6 | 1,98 mm | 14,5 s |
+| `edgeEscapeSpeed` 1 seul | 4 | 0 | 4 | 2,44 mm | 0 s |
+| **1 et 1,9 (retenu)** | 35 | 7 | **28** | 2,00 mm | 3,1 s |
+| 1 et 1,75 | 44 | 2 | 42 | 1,85 mm | 1,6 s |
+| 1 et 1,6 | 68 | 3 | 65 | 1,76 mm | 0,2 s |
+
+Constaté :
+- Le point ouvert de la fiche (chute dès l'arrivée, sans attente) a disparu avec 7.1b : les gouttes pendent maintenant plusieurs secondes.
+- Trois versions de l'outil étaient fausses avant la bonne : une goutte jetée près d'une goutte posée passait pour un reliquat ; le rayon d'un arc est celui de la sphère de même volume, pas le rayon de contact.
+- Le test `plant.test.ts` demandait plus de 20 chutes en 30 s. Il y en a 11, plus grosses : seuil abaissé à 5, et nouvelle condition, moins de la moitié des gouttes jetées (30 sur 30 avant).
+- Défaut ancien, vu sur la prise `pointe` : pendant un tick, la goutte rétrécit vers son reliquat avant que la partie qui tombe soit dessinée. Noté dans la fiche pour 6.4d.3, non corrigé ici.
+- Quatre pistes gardent un petit tremblement au bord (trois avant).
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `pnpm typecheck`, `pnpm lint`, `pnpm test` | réussi | 213/213 tests ; empreintes `golden` inchangées |
+| `pnpm validate:physics` | réussi | 41/41, parité TS / WASM exacte |
+| `unreal/build.ps1 -Build -Content -Test` | réussi | 46/46 |
+| `run-web.mjs` | réussi | WebGPU et WebGL2, 0 erreur ; 375 à 418 gouttes sur la plante |
+| `pnpm test:diagnostic`, `test-studio-61a.mjs` | réussi | essais WebGPU et WebGL2 ; tous les contrôles 6.1a |
+| Films `feuille` (avant, après) et `pointe` (WebGPU), capture Unreal `plant` gros plan | regardés | gouttes pendantes aux bords, au pétiole et à la pointe dans les deux moteurs |
+| Coût du lecteur, une plante | mesuré | 304 → 406 gouttes en moyenne, 6,6 → 8,1 en mouvement par image, évaluation 0,020 → 0,022 ms, fichier 4 887 → 5 012 Ko |
+| Unreal, 50 plantes, 1 paire de 1 000 images, aucun passage perturbé | échoué, de peu | fil de jeu `full - bare` p95 +1,11 ms (seuil 1,0 ; +1,90 en 7.2b) ; `written` 394 → 450, `runs` 183 → 250 ; GPU des gouttes +1,00 ms (budget 0,5) |
+
+Non mesuré : part de ce réglage dans le temps GPU des gouttes (une seule paire, ancienne boucle non remesurée dans la même séance ; +0,54 à +0,79 ms sur les passages propres du 26 décembre). Film Unreal de la prise `pointe` non fait.
+
+Reste ouvert : 6.4d.3 (col), 6.4d.4 (lentille).

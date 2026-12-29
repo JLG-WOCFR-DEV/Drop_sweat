@@ -52,6 +52,12 @@ const SEQUENCES = {
     normal: { t: 3, n: 300 },
     lent: { t: 3, n: 3000 },
   },
+  // macro sous un bord de feuille : une goutte de 2 mm y pend puis tombe à τ 1,29 s (lot 6.4d.2)
+  pointe: {
+    files: PLANT, mat: 'leaf', scene: 'plant', cam: '0.1,0.225,0.155,0.057,0.214,0.107',
+    normal: { t: 0.5, n: 60 },
+    lent: { t: 1, n: 180 },
+  },
   givre: {
     files: PLANT, mat: 'leaf', scene: 'plant', cam: '0.08,0.22,0.2,0,0.18,0',
     normal: { t: 3, n: 300, frost: '0:0,1:0,5:0.85,6:0.85,9:0' },

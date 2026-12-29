@@ -34,6 +34,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
 | Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 4 lectures de la carte par pixel) |
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
+| Détachements d'une boucle | `node --experimental-strip-types --no-warnings tools/plant/detach-stats.ts <f.dsweat>` : gouttes jetées, pendantes avec reliquat, attente avant la chute ; `--essai '{"hangRadius":1.9}'` bake la plante en mémoire |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
 | Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d, 45 après 7.2b, 46 après 7.1b) |
@@ -187,7 +188,8 @@ Cocher ici, détailler dans le journal.
 | 7.1a Rayons parallèles à un axe | fait le 29 décembre : direction nulle traitée à part dans `raycast` (`bvh.ts` et `proxy.rs`, WASM reconstruit). Empreintes `golden` et boucles `ledge`/`glass`/`can` identiques à l'octet, parité TS / WASM exacte, 200 tests |
 | 7.1b Défauts du solveur et nouvelle référence unique | fait le 29 décembre : 6 pistes prouvées et corrigées en TS, Rust/WASM (`136,8 Ko`) et Unreal C++ (bord libre, reliquat, arêtes vives de feuilles sans ping-pong, normales de coin 60°, `parent`/`buildSites`/`merge`, boucle approchée et raccord). Anciennes boucles archivées dans `tools/archive/7f2af59/`. `plant-leafrain` : clés `-86,3 %` (`63 147 → 8 663`), ping-pong `46 → 0` ; `plant × 50` UE : `written 1 594 → 394` (-75 %), `runs 500 → 183` (-63 %), `update_ms 0,244 → 0,14 ms` (-44 %, GPU machine chargée 5/9). 211 tests TS, 41/41 physique, 46/46 UE, WebGPU et WebGL 2 sans erreur |
 | 7.1c Vitre : méandres lents et preset `glassRain` | fait le 29 décembre : `wanderSlowAmp` (défaut `0`) et `wanderSlowFreq` (`18 /m`) en TS, Rust/WASM (`136,9 Ko`) et Studio, preset `glassRain` dans `presets.ts` et `make-scenes.ts`. Toutes les références `golden` restent identiques à l'octet. Sur `glass-rain.dsweat`, écart à la corde `11,65 → 21,07 mm` (p90 `22,61 → 43,68 mm`), sinuosité `1,054 → 1,153`. 213 tests TS, 41/41 physique, parité TS / WASM exacte |
-| **7.3 à 7.6** | **suites possibles :** 7.3 (image : formes, buée, relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 6.4d.2 Gouttes pendantes sous les feuilles | fait le 29 décembre : `leafRain` avec `edgeEscapeSpeed` 1 et `hangRadius` 1,9. Chutes pendantes de 3 sur 52 à 28 sur 35, attente médiane 3,1 s. Outil `tools/plant/detach-stats.ts`, prise de film `pointe` |
+| **7.3 à 7.6** | **suites possibles :** 7.3 (image : col 6.4d.3, lentille 6.4d.4, buée, relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 

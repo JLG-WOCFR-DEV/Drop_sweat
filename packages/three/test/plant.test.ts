@@ -24,7 +24,9 @@ describe('plante', () => {
     let hanging = 0;
     for (let i = 0; i < Math.round(30 / DT); i++) sim.step();
     for (let i = 0; i < sim.cap; i++) if (sim.state[i] === HANGING) hanging++;
-    expect(sim.stats.detached).toBeGreaterThan(20);
+    expect(sim.stats.detached).toBeGreaterThan(5);
+    // lot 6.4d.2 : elles tombent après avoir pendu, rarement jetées par-dessus le bord
+    expect(sim.stats.edgeEscapes).toBeLessThan(sim.stats.detached / 2);
     expect(hanging).toBeGreaterThan(0);
   });
 });
