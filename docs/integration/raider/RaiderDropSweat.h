@@ -5,7 +5,7 @@
 #include "Components/ActorComponent.h"
 #include "GameFramework/Actor.h"
 #include "RaiderDropSweat.generated.h"
-class AV17Weather;class UDropSweatComponent;class UDropSweatAsset;class UDropSweatBinding;
+class AV17Weather;class ADemoVisit;class UDropSweatComponent;class UDropSweatAsset;class UDropSweatBinding;
 class UStaticMesh;class UStaticMeshComponent;class UMeshComponent;class UMaterialInterface;
 
 // Pilote les UDropSweatComponent de son acteur depuis le directeur météo AV17Weather :
@@ -58,7 +58,7 @@ private:
  bool bStarted=false;
 };
 
-// Boue d'un support posé au sol (lot 7.6c) : pilote DropSweat_Mud et DropSweat_MudDryness des matériaux de son maillage qui
+// Boue d'un support posé au sol (lot 7.6c) ou du personnage (lot 7.6d) : pilote DropSweat_Mud et DropSweat_MudDryness des matériaux de son maillage qui
 // contiennent MF_DropSweat_Mud. La pluie qui tombe sur un sol mouillé éclabousse et salit peu à peu ; au-dessus de
 // WashRain elle lave plus qu'elle ne salit ; sans pluie, ou sous abri, la boue garde sa surface, sèche et se fissure.
 // Les durées suivent kerg.Weather.TimeScale, comme la mémoire du sol de AV17Weather.
@@ -69,8 +69,8 @@ public:
  URaiderMudWeather();
  virtual void TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction) override;
 
- // maillage à salir ; nul : le premier de l'acteur
- UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") TObjectPtr<UMeshComponent> Target;
+ // maillages à salir, dans le même repère de repos ; aucun : le premier de l'acteur
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") TArray<TObjectPtr<UMeshComponent>> Targets;
  // part salie que la boue n'atteint jamais tout à fait
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float MaxMud=.8f;
  // secondes pour salir aux deux tiers de MaxMud (pluie 1, sol trempé), pour laver aux deux tiers (pluie 1), pour sécher
@@ -85,6 +85,11 @@ public:
  // hauteur des éclaboussures au-dessus du sol, et hauteur du sol au-dessus du bas du maillage au repos (cm)
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float ReachCm=50.f;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float GroundOffsetCm=0.f;
+ // personnage seulement : secondes de marche (150 cm/s) pour salir aux deux tiers, sur un sol trempé, puis dans la boue de la
+ // terrasse ; courir salit plus vite. Secondes pour laver aux deux tiers dans l'eau
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float StepSeconds=90.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float MudWalkSeconds=15.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float WaterSeconds=5.f;
  // comme URaiderDropSweatWeather
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") FVector ShelterProbeOffset=FVector::ZeroVector;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float ShelterPollSeconds=.5f;
@@ -99,9 +104,16 @@ public:
  // Pose ce composant sur l'acteur d'un maillage déjà dans le monde
  UFUNCTION(BlueprintCallable,Category="DropSweat")
  static URaiderMudWeather* AddMudTo(UMeshComponent* Mesh);
+ // Pose ce composant sur le personnage : tenue et jupe, pas, boue de la terrasse, eau et abri lus dans ADemoVisit. Un seul par personnage
+ UFUNCTION(BlueprintCallable,Category="DropSweat")
+ static URaiderMudWeather* AddMudToVisit(ADemoVisit* Visit);
 private:
- void Write(UMeshComponent* Mesh);
+ void Write();
+ // vrai si le personnage est dans l'eau ou dans la boue ; ajoute ses pas à Splash et l'eau à Wash
+ bool AddSteps(bool bPoll,float& Splash,float& Wash);
  TWeakObjectPtr<AV17Weather> Weather;
+ TWeakObjectPtr<ADemoVisit> Driver;
+ bool bInWater=false;
  float PollClock=0,WrittenMud=-1,WrittenDryness=-1;
 };
 

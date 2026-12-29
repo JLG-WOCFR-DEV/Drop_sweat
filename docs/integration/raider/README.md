@@ -30,6 +30,12 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   - `ReachCm` (50) est la hauteur des éclaboussures au-dessus du bas du maillage, plus `GroundOffsetCm`.
   - `Mud` et `Dryness` peuvent être écrits par le jeu, pour un objet déjà sale ou nettoyé.
   - `kerg.Weather.TimeScale` accélère la boue comme le sol. L'abri suit la même règle que les gouttes (`ShelterProbeOffset`).
+- `URaiderMudWeather::AddMudToVisit(ADemoVisit*)` (lot 7.6d) salit le personnage : chaussures, collants et bas de la robe.
+  Dans `ADemoVisit`, après `Ready=true;` : `URaiderMudWeather::AddMudToVisit(this);`. Les matériaux de la tenue
+  doivent d'abord recevoir la boue (voir « Boue de la tenue » plus bas).
+  - Marcher sur un sol trempé salit en `StepSeconds` (90 s à 150 cm/s), courir plus vite, la boue de la terrasse en
+    `MudWalkSeconds` (15 s). Dans l'eau, `WaterSeconds` (5 s) lave. À l'abri, rien ne salit et la boue sèche.
+  - Les éclaboussures montent à 70 cm (`ReachCm`) : l'ourlet est à 53 cm du sol.
 - `ARaiderDropSweatSupport::SpawnSupport(…)` pose un porteur : maillage statique sans collision ni ombre, gouttes, raccord.
   Matériau nul : porteur invisible (gouttes seules) ; sinon porteur visible (film d'eau translucide de l'essai).
 - `DescribeDrops` et `SetDropsVisible` servent aux relevés et aux captures « avec / sans ».
@@ -47,6 +53,10 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   sorties, avant `MF_DropSweat_Wetness` s'il est là. Ne pas l'ajouter au matériau de façade commun : les mêmes morceaux portent
   les murs intérieurs, qui se saliraient aussi. Prendre un maillage à part au pied du mur, ou brancher `Mask`. Découpe de l'essai :
   `pnpm bake-cli:cut K57_chunk_0640.glb pied-mur.glb --prim=3 --box-ue=-1250,464,0,1250,466,90`, puis `BOUE_GLB` = ce fichier.
+- **Boue de la tenue (7.6d).** `tools/raider-trial/materiau_tenue.py` insère `MF_DropSweat_Mud` à la fin des cinq matériaux
+  `/Game/RaiderHumidite_v13/W13_M_Spring_*` (`Lace`, `Mint`, `Ribbon`, `SoftBlackLeather`, `Tights`). Éditeur fermé, projet
+  sauvegardé, même commande que `materiau_sol.py` ci-dessous, sans `SOL_INSTALLER`. Il s'arrête sans rien changer si un
+  fichier manque ou s'il a déjà été lancé. Pour revenir en arrière : remettre les cinq fichiers sauvegardés.
 - **Façade mouillée (6.4g).** Raider assombrit déjà pierre et enduit avec l'humidité du sol, mais peu. Pour que cela se
   voie à 3,5 m : ouvrir `/Game/RaiderV17/Meteo/ExteriorWetness/M_Exterieur_BandesPierre_R1_Wet`, nœud « Base color wet
   scale », entrée `B` : remplacer 0,80 par 0,70, puis enregistrer. Les 5 instances et les 171 emplacements suivent. Reporter

@@ -675,6 +675,47 @@ def boue():
     (OUT / 'boue.json').write_text(json.dumps(suite), encoding='utf-8')
 
 
+# Lot 7.6d : boue sur les bottes et le bas de la robe (materiau_tenue.py d'abord). Mémoire du sol et boue accélérées 10 fois.
+VUES_TENUE = {
+    'pieds': dict(x=60, y=1420, z=45, value=-120, pitch=-10),
+    'entier': dict(x=130, y=1580, z=100, value=-117, pitch=-3),
+}
+
+
+def tenue():
+    """Immobile puis en marche sous la pluie, éclaircie, dedans, fontaine : part salie et séchage à chaque image."""
+    console('kerg.Weather.TimeScale 0.1')
+    yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '16'))); yield from cmd('weather', preset='clair', transition=0)
+    b = unreal.RaiderMudWeather.add_mud_to_visit(S['d']); suite = []
+    lire = lambda: (round(b.get_editor_property('mud'), 4), round(b.get_editor_property('dryness'), 4))
+    def suivre(phase, duree, touches=None):
+        if touches: yield from cmd('keys', keys=touches, duration=duree)
+        t0 = S['t']; s = []
+        while S['t'] < t0 + duree: yield; s.append([phase, round(S['t'], 3), *lire()])
+        suite.extend(s)
+        note('tenue_' + phase, {'debut': s[0][2:], 'fin': s[-1][2:], 'images': len(s), 'vitesse_max': round(max(abs(y[2] - x[2]) / (y[1] - x[1]) for x, y in zip(s, s[1:])), 3),
+                                'abrite': b.get_editor_property('sheltered'), 'materiaux': b.get_editor_property('materials'), 'position': state().get('position')})
+    def poser_en(x, y, z, cap): yield from cmd('teleport', x=x, y=y, z=z, value=cap); yield from wait(1)
+    def vues(nom, eclairer=True):
+        # au même endroit et de jour, pour comparer ; la boue est figée pendant les captures
+        b.set_component_tick_enabled(False); yield from poser_en(0, 1320, 93, 90)
+        if eclairer: yield from cmd('weather', preset='clair', transition=0)
+        yield from wait(2)
+        for v, p in VUES_TENUE.items(): yield from cmd('flyto', **p); yield from wait(2.5); yield from capture(f'{nom}-{v}')
+        yield from poser_en(0, 1320, 93, 90); b.set_component_tick_enabled(True)
+    yield from wait(8); yield from vues('propre')
+    yield from cmd('weather', preset='pluie', transition=0); yield from cmd('weather', set='GroundWetness', value=1.0)
+    yield from suivre('immobile', 4); yield from suivre('marche', 5, ['Z']); yield from vues('marche')
+    yield from cmd('weather', preset='pluie', transition=0); yield from suivre('course', 5, ['Z', 'LeftShift']); yield from vues('course')
+    yield from cmd('weather', clear_forces=True); yield from suivre('sechage', 26); yield from vues('seche')
+    # dedans : le sol reste trempé dehors, la pluie tombe, marcher dans le château ne salit pas
+    yield from cmd('weather', preset='pluie', transition=0); yield from cmd('weather', set='GroundWetness', value=1.0)
+    yield from poser_en(0, 560, 150, -90); yield from suivre('dedans', 3, ['Z'])
+    b.set_editor_property('mud', .1); yield from poser_en(10400, 3000, 800, 90); yield from suivre('terrasse', 4, ['Z'])
+    yield from cmd('weather', preset='clair', transition=0); yield from poser_en(0, 6000, 100, 90); yield from suivre('fontaine', 3)
+    (OUT / 'tenue.json').write_text(json.dumps(suite), encoding='utf-8')
+
+
 # Lot 6.4i : gouttes noires pendant un éclair. Un éclair qui voile l'image est figé, puis chaque suspect est coupé seul.
 def clarte(png, lignes=60):
     """Niveau moyen des premières lignes d'une capture (ciel) ; décodage PNG partiel, sans bibliothèque."""
@@ -730,7 +771,7 @@ def voile():
     unreal.GameplayStatics.set_game_paused(w, False); unreal.GameplayStatics.set_global_time_dilation(w, 1.0)
 
 
-MODES = {'boue': boue, 'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+MODES = {'tenue': tenue, 'boue': boue, 'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

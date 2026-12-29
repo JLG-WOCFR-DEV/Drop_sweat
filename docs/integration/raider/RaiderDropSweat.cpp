@@ -1,6 +1,14 @@
 // Drop_sweat, lot 6.3c : voir RaiderDropSweat.h.
 #include "RaiderDropSweat.h"
 #include "V17Weather.h"
+#include "DemoVisit.h"
+#include "V7Environment.h"
+#include "ChaosClothAsset/ClothComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkinnedAsset.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "DropSweatComponent.h"
 #include "DropSweatAsset.h"
 #include "Components/StaticMeshComponent.h"
@@ -137,29 +145,54 @@ URaiderMudWeather::URaiderMudWeather(){
 
 void URaiderMudWeather::TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction){
  Super::TickComponent(Dt,TickType,ThisTickFunction);
- if(!Target)Target=GetOwner()->FindComponentByClass<UMeshComponent>();
+ if(!Targets.Num())if(UMeshComponent* Mesh=GetOwner()->FindComponentByClass<UMeshComponent>())Targets.Add(Mesh);
  if(!Weather.IsValid())Weather=FindWeather(GetWorld());
- if(!Target||!Weather.IsValid())return;
+ if(!Targets.Num()||!Targets[0]||!Weather.IsValid())return;
  const bool bPoll=(PollClock-=Dt)<=0;
- if(bPoll){PollClock=ShelterPollSeconds;bSheltered=Weather->IsSheltered(ProbeAbove(Target,GetOwner())+ShelterProbeOffset);}
+ if(bPoll){PollClock=ShelterPollSeconds;bSheltered=Driver.IsValid()?Weather->State().bPlayerSheltered:Weather->IsSheltered(ProbeAbove(Targets[0],GetOwner())+ShelterProbeOffset);}
  static const IConsoleVariable* TimeScale=IConsoleManager::Get().FindConsoleVariable(TEXT("kerg.Weather.TimeScale"));
  const float Step=Dt/FMath::Max(TimeScale?TimeScale->GetFloat():1.f,.001f);
  const float Rain=bSheltered?0.f:Weather->State().Rain;
  // salir et laver en même temps : la boue tend vers l'équilibre des deux, sans saut et sans dépendre du pas de temps
- const float Splash=Rain*Weather->State().GroundWetness/FMath::Max(SplashSeconds,.01f);
- const float Wash=FMath::Clamp((Rain-WashRain)/FMath::Max(1.f-WashRain,.01f),0.f,1.f)/FMath::Max(WashSeconds,.01f);
+ float Splash=Rain*Weather->State().GroundWetness/FMath::Max(SplashSeconds,.01f);
+ float Wash=FMath::Clamp((Rain-WashRain)/FMath::Max(1.f-WashRain,.01f),0.f,1.f)/FMath::Max(WashSeconds,.01f);
+ const bool bSoaked=Driver.IsValid()&&AddSteps(bPoll,Splash,Wash);
  if(Splash+Wash>0)Mud=FMath::Lerp(MaxMud*Splash/(Splash+Wash),Mud,FMath::Exp(-(Splash+Wash)*Step));
- const bool bDry=Rain<RainThreshold;
+ const bool bDry=Rain<RainThreshold&&!bSoaked;
  Dryness=FMath::FInterpConstantTo(Dryness,bDry?1.f:0.f,Step,1.f/FMath::Max(bDry?DrySeconds:WetSeconds,.01f));
  // au relevé d'abri aussi : le jeu a pu remplacer un matériau
- if(bPoll||FMath::Abs(Mud-WrittenMud)>.001f||FMath::Abs(Dryness-WrittenDryness)>.002f)Write(Target);
+ if(bPoll||FMath::Abs(Mud-WrittenMud)>.001f||FMath::Abs(Dryness-WrittenDryness)>.002f)Write();
 }
 
-void URaiderMudWeather::Write(UMeshComponent* Mesh){
+bool URaiderMudWeather::AddSteps(bool bPoll,float& Splash,float& Wash){
+ const ACharacter* Pawn=Driver->Pawn;const AV7Environment* Env=Driver->Environment;
+ if(!Pawn||!Env)return false;
+ if(bPoll){
+  const FVector Feet=Pawn->GetActorLocation()-FVector(0,0,Pawn->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+  FHitResult Water,Floor;bInWater=Env->SampleWater(Feet,Water,Floor)&&Water.ImpactPoint.Z>Feet.Z+2;
+ }
+ // l'eau couvre les pieds : elle lave et rien ne salit
+ if(bInWater){Splash=0;Wash+=1.f/FMath::Max(WaterSeconds,.01f);return true;}
+ const float Walk=Pawn->GetCharacterMovement()->IsMovingOnGround()?FMath::Min(Pawn->GetVelocity().Size2D()/150.f,4.f):0.f;
+ // la vitesse est bridée dans la boue de la terrasse : tout déplacement y compte comme une marche
+ if(Env->InMud)Splash+=FMath::Min(Walk*2.f,1.f)/FMath::Max(MudWalkSeconds,.01f);
+ else if(!bSheltered)Splash+=Walk*Weather->State().GroundWetness/FMath::Max(StepSeconds,.01f);
+ return Env->InMud;
+}
+
+// bas du maillage au repos (cm) ; l'asset pour un personnage, dont les bornes suivent la pose et une marge
+static float RestBottom(const UMeshComponent* Mesh){
+ const USkinnedMeshComponent* Skinned=Cast<USkinnedMeshComponent>(Mesh);
+ if(Skinned&&Skinned->GetSkinnedAsset())return Skinned->GetSkinnedAsset()->GetBounds().GetBox().Min.Z;
+ return Mesh->CalcBounds(FTransform::Identity).GetBox().Min.Z;
+}
+
+void URaiderMudWeather::Write(){
  static const FName MudName(TEXT("DropSweat_Mud")),DryName(TEXT("DropSweat_MudDryness")),ReachName(TEXT("DropSweat_MudReach")),GroundName(TEXT("DropSweat_MudGround"));
  WrittenMud=Mud;WrittenDryness=Dryness;Materials=0;
- const float Ground=(Mesh->CalcBounds(FTransform::Identity).GetBox().Min.Z+GroundOffsetCm)*.01f;
- for(int32 i=0;i<Mesh->GetNumMaterials();++i){
+ // le premier maillage donne le sol : le bas de la tenue est la semelle, celui de la jupe est l'ourlet
+ const float Ground=(RestBottom(Targets[0])+GroundOffsetCm)*.01f;
+ for(UMeshComponent* Mesh:Targets)if(Mesh)for(int32 i=0;i<Mesh->GetNumMaterials();++i){
   UMaterialInterface* M=Mesh->GetMaterial(i);float V;
   if(!M||!M->GetScalarParameterValue(MudName,V))continue;
   UMaterialInstanceDynamic* D=Cast<UMaterialInstanceDynamic>(M);
@@ -173,9 +206,19 @@ void URaiderMudWeather::Write(UMeshComponent* Mesh){
 URaiderMudWeather* URaiderMudWeather::AddMudTo(UMeshComponent* Mesh){
  if(!Mesh||!Mesh->GetOwner())return nullptr;
  URaiderMudWeather* W=NewObject<URaiderMudWeather>(Mesh->GetOwner(),NAME_None,RF_Transient);
- W->Target=Mesh;
+ W->Targets.Add(Mesh);
  W->RegisterComponent();
  Mesh->GetOwner()->AddInstanceComponent(W);
+ return W;
+}
+
+URaiderMudWeather* URaiderMudWeather::AddMudToVisit(ADemoVisit* Visit){
+ if(!Visit||!Visit->Visual||!Visit->Outfit||!Visit->Cloth)return nullptr;
+ if(URaiderMudWeather* Old=Visit->Visual->FindComponentByClass<URaiderMudWeather>())return Old;
+ URaiderMudWeather* W=NewObject<URaiderMudWeather>(Visit->Visual,NAME_None,RF_Transient);
+ W->Driver=Visit;W->Targets={Visit->Outfit.Get(),Visit->Cloth.Get()};W->ReachCm=70.f; // l'ourlet est à 53 cm du sol
+ W->RegisterComponent();
+ Visit->Visual->AddInstanceComponent(W);
  return W;
 }
 

@@ -4885,3 +4885,32 @@ Fait : la comparaison prend le milieu de la case, dans `mud.ts` et `DropSweatMat
 | `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47, aucune erreur de compilation |
 
 Test gardé : aucun.
+
+## 2026-12-29 | Lot 7.6d. Boue sur le personnage de Raider
+
+Fait : `URaiderMudWeather::AddMudToVisit` salit les chaussures, les collants et le bas de la robe, essayé dans la copie de Raider. La pluie salit comme au pied d'un mur. S'ajoutent la marche sur un sol trempé (90 s à 150 cm/s pour salir aux deux tiers, plus vite en courant) et la boue de la terrasse (15 s). L'eau lave en 5 s. L'abri est celui que le jeu calcule déjà. `materiau_tenue.py` insère `MF_DropSweat_Mud` dans les cinq matériaux de la tenue. `Target` devient `Targets` : la tenue et la jupe partagent le même sol.
+
+Relevés à chaque image, temps de la météo accéléré 10 fois (`--mode tenue`) :
+
+| Phase | Part salie | Séchage |
+| --- | --- | --- |
+| Immobile sous la pluie, 4 s | 0,01 → 0,09 | 0 |
+| Marche, 5 s (10 m) | 0,11 → 0,51 | 0 |
+| Course, 5 s (24 m) | 0,52 → 0,76 | 0 |
+| Éclaircie, 26 s | 0,76, stable | 0,02 → 1 |
+| Marche dans le château, pluie dehors, 3 s | 0,76, stable | 0,06 → 0,18 |
+| Marche dans la boue de la terrasse, 4 s | 0,15 → 0,47 | 0 |
+| Pieds dans la fontaine, 3 s | 0,02 → 0 | 0 |
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Sauts | réussi | 0,15 par seconde au plus en accéléré, soit 0,015 par seconde en jeu |
+| Matériaux réglés | réussi | 7 emplacements, aucune erreur de compilation de shader |
+| Captures propre, marche, course, sec (`tools/raider-trial/out/tenue-3/planche.png`) | regardé | taches fixes sur la jupe simulée, denses aux pieds, rares en haut ; boue sèche fissurée |
+| Mode `boue` (pied du mur) après le passage à `Targets` | réussi | mêmes valeurs que 7.6c à 0,007 près |
+
+Échecs corrigés en route : au premier essai le personnage ne marchait pas, car le jeu avance avec `Z` et non `W`. L'ourlet est à 53 cm du sol : avec 60 cm de portée, la robe n'avait que quelques points, donc 70 cm. Deux défauts de `MF_DropSweat_Mud` vus sur le tissu clair, corrigés à part.
+
+Limites : la boue suit la hauteur, pas les gestes ; elle ne distingue pas la jambe avant de la jambe arrière. Aucune trace n'est laissée sur le sol. Non mesuré : coût GPU dans Raider, durées jouées sans accélération, comparaison au pixel de la tenue propre avec les matériaux d'origine. Après le saut vers la terrasse, le jeu tombe à 8 images par seconde pendant l'essai ; cause non cherchée. Rien n'a été écrit dans le vrai projet.
+
+Tests gardés : aucun, l'essai `--mode tenue` sert de contrôle.
