@@ -15,11 +15,14 @@ namespace
 	}
 }
 
-FDropSweatPinch::FDropSweatPinch(const FDropSweatEvaluator& InEvaluator, const IDropSweatSurface& Rest)
-	: Evaluator(InEvaluator), File(InEvaluator.GetFile())
+TSharedRef<const FDropSweatPinchLinks, ESPMode::ThreadSafe> FDropSweatPinchLinks::Build(const FDropSweatFile& File)
 {
+	const TSharedRef<FDropSweatPinchLinks, ESPMode::ThreadSafe> Out = MakeShared<FDropSweatPinchLinks, ESPMode::ThreadSafe>();
+	TArray<FLink>& Links = Out->Links;
+	TArray<int32>& TrackStart = Out->TrackStart;
+	TArray<int32>& OfArc = Out->OfArc;
 	const TArray<FDropSweatKey>& K = File.Keys;
-	const uint32 Loop = uint32(Evaluator.GetLoopTicks());
+	const uint32 Loop = uint32(FMath::Max(1, File.Meta.LoopTicks)); // comme FDropSweatEvaluator
 	TMap<uint32, TArray<int32>> ByTick;
 	for (int32 A = 0; A < File.Arcs.Num(); ++A) ByTick.FindOrAdd(File.Arcs[A].T0 % Loop).Add(A);
 	OfArc.Init(INDEX_NONE, File.Arcs.Num());
@@ -32,9 +35,9 @@ FDropSweatPinch::FDropSweatPinch(const FDropSweatEvaluator& InEvaluator, const I
 	};
 	auto RestAt = [&](int32 Ki)
 	{
-		double P[3];
-		Rest.Position(K[Ki].Tri, K[Ki].U / 65535.0, K[Ki].V / 65535.0, P);
-		return FVector3d(P[0], P[1], P[2]);
+		const uint32* T = &File.Indices[K[Ki].Tri * 3];
+		const double U = K[Ki].U / 65535.0, V = K[Ki].V / 65535.0;
+		return FVector3d(File.Positions[T[0]]) * (1 - U - V) + FVector3d(File.Positions[T[1]]) * U + FVector3d(File.Positions[T[2]]) * V;
 	};
 	for (int32 J = 0; J < File.Tracks.Num(); ++J)
 	{
@@ -60,17 +63,25 @@ FDropSweatPinch::FDropSweatPinch(const FDropSweatEvaluator& InEvaluator, const I
 		}
 		TrackStart.Add(Links.Num());
 	}
+	return Out;
+}
+
+FDropSweatPinch::FDropSweatPinch(const FDropSweatEvaluator& InEvaluator, const TSharedRef<const FDropSweatPinchLinks, ESPMode::ThreadSafe>& InLinks)
+	: Evaluator(InEvaluator), File(InEvaluator.GetFile()), Links(InLinks)
+{
+	Stretch.SetNumZeroed(NumLinks());
 }
 
 void FDropSweatPinch::Select(double P)
 {
 	SelectedFor = P;
-	for (int32 I = 0; I < Links.Num(); ++I)
+	const TArray<FLink>& All = Links->Links;
+	for (int32 I = 0; I < All.Num(); ++I)
 	{
-		FLink& L = Links[I];
+		const FLink& L = All[I];
 		const double S = FMath::Min(StretchMax * P, double(L.Hang));
-		const bool bFree = I == 0 || Links[I - 1].Track != L.Track || double(L.Tick) - Links[I - 1].Tick >= (1 + Retract) * P + S;
-		L.Stretch = S >= StretchMin * P && File.Arcs[L.Arc].Duration >= Hold * P && double(File.Tracks[L.Track].T1) - L.Tick >= (1 + Retract) * P && bFree ? S : 0;
+		const bool bFree = I == 0 || All[I - 1].Track != L.Track || double(L.Tick) - All[I - 1].Tick >= (1 + Retract) * P + S;
+		Stretch[I] = S >= StretchMin * P && File.Arcs[L.Arc].Duration >= Hold * P && double(File.Tracks[L.Track].T1) - L.Tick >= (1 + Retract) * P && bFree ? S : 0;
 	}
 }
 
@@ -78,7 +89,7 @@ int32 FDropSweatPinch::NumUsable()
 {
 	Select(Seconds * Evaluator.GetTickRate());
 	int32 N = 0;
-	for (const FLink& L : Links) N += L.Stretch > 0;
+	for (const double S : Stretch) N += S > 0;
 	return N;
 }
 
@@ -141,10 +152,13 @@ double FDropSweatPinch::Reach(const FBulb& B, double A, double Seed, double Q, c
 void FDropSweatPinch::Apply(FDropSweatFrame& F, double Intensity, const IDropSweatSurface& Surface, const FDropSweatSpace& Space)
 {
 	const double P = Seconds * Evaluator.GetTickRate();
-	if (!(P > 0) || Links.IsEmpty()) return;
+	if (!(P > 0) || !NumLinks()) return;
 	if (SelectedFor != P) Select(P);
 	const int32 Copies = Evaluator.GetCopies(), NumTracks = File.Tracks.Num(), Num = F.Num, Cap = F.Capacity();
 	const TArray<FDropSweatKey>& K = File.Keys;
+	const TArray<FLink>& All = Links->Links;
+	const TArray<int32>& TrackStart = Links->TrackStart;
+	const TArray<int32>& OfArc = Links->OfArc;
 	auto Gravity = [](const FDropSweatArc& A) { const FVector3d G(A.G); const double S = G.Size(); return S > 0 ? G / S : G; };
 	auto Anchor = [&](const FDropSweatArc& A) { double X[3]; Surface.Position(A.Tri, A.U, A.V, X); return FVector3d(X[0], X[1], X[2]); };
 	auto Point = [&](const FVector3d& X) { return Space.Point(X.X, X.Y, X.Z); };
@@ -162,11 +176,11 @@ void FDropSweatPinch::Apply(FDropSweatFrame& F, double Intensity, const IDropSwe
 		{
 			// goutte en vol : retenue, étirée, puis rendue à sa trajectoire
 			const int32 J = S - NumTracks, Li = OfArc[J];
-			if (Li < 0 || Links[Li].Stretch == 0) continue;
+			if (Li < 0 || Stretch[Li] == 0) continue;
 			const FDropSweatArc& A = File.Arcs[J];
 			const double Q = (F.Time[I] - A.T0) / P;
 			if (Q >= Hold) continue;
-			const FLink& L = Links[Li];
+			const FLink& L = All[Li];
 			const FVector3d G = Gravity(A);
 			double Nx[3];
 			Surface.Normal(A.Tri, A.U, A.V, Nx);
@@ -180,13 +194,13 @@ void FDropSweatPinch::Apply(FDropSweatFrame& F, double Intensity, const IDropSwe
 		// goutte posée : le lien dont la fenêtre contient cet instant
 		int32 Li = TrackStart[S];
 		const int32 End = TrackStart[S + 1];
-		while (Li < End && (Links[Li].Stretch == 0 || F.Time[I] >= Links[Li].Tick + (1 + Retract) * P)) ++Li;
-		if (Li == End || F.Time[I] <= Links[Li].Tick - Links[Li].Stretch) continue;
-		const FLink& L = Links[Li];
+		while (Li < End && (Stretch[Li] == 0 || F.Time[I] >= All[Li].Tick + (1 + Retract) * P)) ++Li;
+		if (Li == End || F.Time[I] <= All[Li].Tick - Stretch[Li]) continue;
+		const FLink& L = All[Li];
 		const FDropSweatArc& A = File.Arcs[L.Arc];
 		const double Rank = A.Rank / 255.0;
 		if (Rank >= Intensity) continue; // la goutte qui tombe n'est pas dessinée
-		const double Q = (F.Time[I] - L.Tick) / P, Sq = L.Stretch / P, Grow = Smooth(1 + Q / Sq), Seed = F.Misc[I].Z;
+		const double Q = (F.Time[I] - L.Tick) / P, Sq = Stretch[Li] / P, Grow = Smooth(1 + Q / Sq), Seed = F.Misc[I].Z;
 		const bool bBefore = Q < 0;
 		const FVector3d G = Gravity(A);
 		const FVector3d N = Space.InverseDirection(FVector3d(F.NormalStretch[I].X, F.NormalStretch[I].Y, F.NormalStretch[I].Z));

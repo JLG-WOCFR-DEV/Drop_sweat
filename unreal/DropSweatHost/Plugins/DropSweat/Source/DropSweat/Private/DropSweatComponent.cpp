@@ -1053,8 +1053,8 @@ bool UDropSweatComponent::BeginEvaluate(float DeltaSeconds, bool bCollectImpacts
 
 FDropSweatPinch* UDropSweatComponent::CurrentPinch()
 {
-	if (!(PinchTime > 0.f) || !Evaluator || Frost > 0.f || FrostHold.ActiveCount() > 0) return nullptr;
-	if (!Pinch) Pinch = MakeUnique<FDropSweatPinch>(*Evaluator, *RestSurface);
+	if (!(PinchTime > 0.f) || !Evaluator || !IsCurrentFile(EvaluatedFile) || Frost > 0.f || FrostHold.ActiveCount() > 0) return nullptr;
+	if (!Pinch) Pinch = MakeUnique<FDropSweatPinch>(*Evaluator, Asset->GetPinchLinks());
 	Pinch->Seconds = PinchTime;
 	Pinch->ContactAngle = FMath::DegreesToRadians(GetContactAngle());
 	Pinch->CapillaryLength = CapillaryLength;

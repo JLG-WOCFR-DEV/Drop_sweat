@@ -87,7 +87,7 @@ const player = new DropSweatPlayer(asset, host, {
   wetness: { porosity: M.porosity, darken: M.darken, absorb: M.absorb, filmCoat: M.filmCoat, microDensity: micro, condensation: cond },
   lod: autoLod ? {} : { force: 0 },
   wetMapAtLod2,
-  pinchTime: Number(Q.get('pinch') ?? 0),
+  pinchTime: Q.has('pinch') ? Number(Q.get('pinch')) : undefined,
 });
 if (player.wet) player.wet.uniforms.fogAge.value = fogAge;
 player.setLightDirection(sun.position);

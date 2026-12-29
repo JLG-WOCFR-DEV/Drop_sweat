@@ -5,6 +5,8 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "DropSweatFile.h"
+#include "DropSweatPinch.h"
+#include "Tasks/Task.h"
 #include "DropSweatAsset.generated.h"
 
 class UTexture2D;
@@ -107,6 +109,9 @@ public:
 	 */
 	TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> GetOrBuildFrostBase(const TSharedRef<const FDropSweatFile, ESPMode::ThreadSafe>& File) const;
 
+	/** Liens entre chutes et gouttes du contenu décodé (col, lot 6.4d.3) : calculés en tâche de fond dès le chargement, partagés. Fichier valide seulement. */
+	TSharedRef<const FDropSweatPinchLinks, ESPMode::ThreadSafe> GetPinchLinks() const { return PinchLinks.GetResult(); }
+
 	virtual void Serialize(FArchive& Ar) override;
 	virtual void PostLoad() override;
 	virtual void PostInitProperties() override;
@@ -120,6 +125,7 @@ private:
 	TArray<uint8> FileData;
 	TSharedRef<const FDropSweatFile, ESPMode::ThreadSafe> Decoded = MakeShared<FDropSweatFile, ESPMode::ThreadSafe>();
 	bool bDecoded = false;
+	mutable UE::Tasks::TTask<TSharedRef<const FDropSweatPinchLinks, ESPMode::ThreadSafe>> PinchLinks;
 	mutable FCriticalSection FrostBaseMutex;
 	mutable TSharedPtr<const DropSweatFrost::FFrostBase, ESPMode::ThreadSafe> FrostBaseCache;
 	/** contenu dont FrostBaseCache est la base (écrits et lus sous FrostBaseMutex) */

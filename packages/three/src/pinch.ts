@@ -67,7 +67,7 @@ export class PinchRelease {
   /** forme des gouttes, celle du matériau */
   readonly shape: DropShapeParams;
   private readonly ev: TrackEvaluator;
-  /** construits au premier usage : une lecture sans col n'en paie pas le coût */
+  /** lus au premier usage ; le lecteur les calcule au chargement, sauf si le col est coupé */
   private links!: Links;
   /** étirement de chaque lien (ticks) pour la durée `usableFor` ; 0 : chute dessinée sans col */
   private stretch!: Float64Array;

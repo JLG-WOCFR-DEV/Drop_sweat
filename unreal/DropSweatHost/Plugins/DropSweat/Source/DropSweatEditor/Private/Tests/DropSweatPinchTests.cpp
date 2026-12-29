@@ -46,7 +46,7 @@ bool FDropSweatPinchParityTest::RunTest(const FString& Parameters)
 	for (const FDropSweatSpace& Space : { FDropSweatSpace(), Unreal })
 	{
 		FDropSweatEvaluator Evaluator(File);
-		FDropSweatPinch Pinch(Evaluator, Surface);
+		FDropSweatPinch Pinch(Evaluator, FDropSweatPinchLinks::Build(File));
 		Pinch.Seconds = 0.04;
 		Pinch.ContactAngle = FMath::DegreesToRadians(70.0);
 		TestEqual(TEXT("un arc lié à sa goutte"), Pinch.NumLinks(), 1);

@@ -50,6 +50,7 @@ bool UDropSweatAsset::DecodeFileData(FString& OutError)
 		FrostBaseCache.Reset();
 	}
 	if (!bDecoded) return false;
+	PinchLinks = UE::Tasks::Launch(TEXT("DropSweat_PinchLinks"), [File]() { return FDropSweatPinchLinks::Build(*File); });
 	const FDropSweatMeta& M = File->Meta;
 	LoopDuration = float(M.LoopTicks / M.TickRate);
 	LoopKind = M.LoopKind;

@@ -4628,3 +4628,23 @@ Fait : passe facultative après l'évaluation (`pinch.ts`, `DropSweatPinch.cpp`)
 - La boule entrait de 1,2 mm dans le support et aurait dépassé au-dessus d'une feuille. La pointe descend maintenant pendant l'étirement.
 
 Limites : dans Unreal, le reliquat se voit par-dessus la boule pendant environ 40 ms, car la translucidité n'écrit pas de profondeur. Pour la même raison, avec un col, les gouttes posées d'un support se dessinent par-dessus ses gouttes en vol. Le mode live n'a pas de col. Non mesuré : coût dans Unreal, aspect dans Raider.
+
+## 2026-12-29 | Lot 6.4d.3. Col actif par défaut
+
+Décision de l'utilisateur : `pinchTime` / `PinchTime` passe de 0 à 0,04 s dans les deux moteurs. 0 rend la chute d'avant.
+
+Le col étant toujours là, son coût d'activation compte. Les liens entre chutes et gouttes lisent toutes les clés du fichier. Dans Unreal, chaque composant les calculait sur le fil de jeu, à sa première image. L'asset les calcule maintenant une fois, en tâche de fond, dès le chargement (`FDropSweatPinchLinks`, `UDropSweatAsset::GetPinchLinks`). Le lecteur Web les calcule dans son constructeur, une fois par fichier.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Activation dans Unreal, personnage (1,37 million de clés) | mesuré | 9,4 et 8,8 ms par composant avant ; 0,002 ms après |
+| Composant Unreal, 3 014 gouttes, 600 images, col coupé puis actif | mesuré | médiane 0,548 contre 0,581 et 0,626 ms, écart du même ordre que le bruit ; GPU des gouttes 0,255 contre 0,237 et 0,212 ms |
+| Liens sur le Web (Node), personnage | mesuré | 33 ms au chargement, après 90 ms de décodage et de préparation |
+| `pnpm test`, `typecheck`, `lint` | réussi | 216/216, aucun test à changer |
+| `unreal/build.ps1 -Build -Test`, `-Cycles` | réussi | 47/47, quatre verdicts sur quatre |
+| `run-web.mjs`, `pnpm test:diagnostic`, `run-studio.mjs` | réussi | 0 erreur, WebGPU et WebGL 2 ; Studio 62/62 |
+| Film `pointe`, WebGPU et Unreal 5.9, sans option puis avec `--pinch 0` | regardé | sans option, la goutte est retenue puis rattrape sa trajectoire ; avec 0, chute d'avant |
+
+Échecs en route : un quatrième passage du banc Unreal, col coupé, a été perturbé (médiane 0,988 ms, maximum 72,8 ms) et n'est pas retenu. Le script de mesure écrasait `$P` par `$p` : trois lancements perdus.
+
+À savoir : dans le Studio, le fichier rejoué a un col, la simulation en direct n'en a pas. Non mesuré : aspect dans Raider, coût à plusieurs personnages. La copie de Raider garde l'ancien plugin.

@@ -5,7 +5,7 @@ import {
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromImage, maskTextureFromImage, type WetnessOptions } from './wetness.ts';
-import { PinchRelease } from './pinch.ts';
+import { PinchRelease, pinchLinks } from './pinch.ts';
 import { FrostHold, ProxyVertexGrid, ensureUniqueFrostGeometry, releaseFrostGeometry, objectUp, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
 import { buildProxy, frostGeometryBase, frostSeedFromBase, type FrostBase, type Proxy } from '@drop-sweat/core';
 
@@ -358,7 +358,7 @@ export class DropSweatPlayer {
   /** 0..1 : séchage forcé (abri) ; réduit l'humidité et la part des gouttes visibles */
   dryness = 0;
   /**
-   * Durée (s) du col quand une goutte se détache (lot 6.4d.3) : 0 = aucun (défaut), 0,04 conseillé. Effet artistique, plus
+   * Durée (s) du col quand une goutte se détache (lot 6.4d.3) : 0,04 par défaut, 0 = aucun. Effet artistique, plus
    * lent que la physique ; suspendu tant que du givre tient des gouttes.
    */
   get pinchTime(): number { return this.pinch.seconds; }
@@ -448,7 +448,9 @@ export class DropSweatPlayer {
     this.pinch = new PinchRelease(this.evaluator, {
       get contactAngle() { return du.contactAngle.value; }, get capillaryLength() { return du.capillaryLength.value; }, get sag() { return du.sag.value; },
     });
-    this.pinchTime = opts.pinchTime ?? 0;
+    this.pinchTime = opts.pinchTime ?? 0.04;
+    // dès le chargement, une fois par fichier : jusqu'à 30 ms, qui se verraient à la première image
+    if (this.pinchTime > 0) pinchLinks(file, this.evaluator.loopTicks);
     // l'évaluateur écrit directement dans les tampons d'instances du champ
     this.buf = {
       capacity: f.maxInstances, posRadius: f.posRadius, normalStretch: f.normalStretch, dirPend: f.dirPend, misc: f.misc,

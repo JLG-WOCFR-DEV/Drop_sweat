@@ -225,11 +225,11 @@ public:
 	float Sag = 1.f;
 
 	/**
-	 * durée (s) du col quand une goutte se détache (lot 6.4d.3) : 0 = aucun, 0,04 conseillé. La goutte s'étire, un col la
+	 * durée (s) du col quand une goutte se détache (lot 6.4d.3) ; 0 = aucun. La goutte s'étire, un col la
 	 * relie à son reliquat, puis se rompt. Effet artistique, plus lent que la physique ; suspendu sous givre
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0", ClampMax = "0.2"))
-	float PinchTime = 0.f;
+	float PinchTime = 0.04f;
 
 	/** pré-calcule en tâche de fond les seuils et la texture de givre dès BeginPlay (6.1c, activation ≤ 2 ms) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Givre et buée")

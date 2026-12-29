@@ -69,7 +69,7 @@ de l'étape 1 (1 sur le disque de base, 0,5 en vol). Épaisseur pour la transmis
 
 ## Col d'une goutte qui se détache (lot 6.4d.3)
 
-Effet facultatif : `pinchTime` (Three.js) ou `PinchTime` (Unreal), 0 par défaut, 0,04 s conseillé. C'est une exagération
+`pinchTime` (Three.js) ou `PinchTime` (Unreal) : 0,04 s par défaut, 0 pour aucun col. C'est une exagération
 artistique : à la vraie vitesse, un col se rompt en une image. Aucun shader ne change. Une passe reprend les instances déjà
 évaluées (référence `packages/three/src/pinch.ts`, port `DropSweatPinch.cpp`).
 
