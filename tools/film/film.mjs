@@ -4,6 +4,7 @@
 //     [--slow-frames 300 pour un ralenti court]
 //     [--pinch 0 : durée du col des gouttes qui se détachent, celle du lecteur par défaut (lot 6.4d.3)]
 //     [--lens 1 : lentille des gouttes pendantes et en vol, celle du matériau par défaut (lot 6.4d.4)]
+//     [--relief 0 : relief du film d'eau, celui du matériau par défaut (lot 7.3a)] [--cam ex,ey,ez,tx,ty,tz : autre caméra]
 // Vitesse normale : 30 images par seconde de boucle (10 s = 300 images). « lent » (× 0,1) : 300 images par seconde de boucle
 // (10 s = 3 000 images, mêmes courbes que normal), relues à 30.
 // Images dans <out>/<séquence>-<vitesse>/<moteur>/f0000.*, montage par tools/film/montage.py (Python, OpenCV).
@@ -107,7 +108,7 @@ for (const [label, values, allowed] of [
 }
 const jobs = only.flatMap((name) => speeds
   .filter((speed) => SEQUENCES[name][speed])
-  .map((speed) => ({ id: `${name}-${speed}`, seq: name, speed, ...SEQUENCES[name], ...SEQUENCES[name][speed], pinch: opt('pinch', null), lens: opt('lens', null), hz: speed === 'lent' ? 300 : 30 })));
+  .map((speed) => ({ id: `${name}-${speed}`, seq: name, speed, ...SEQUENCES[name], ...SEQUENCES[name][speed], pinch: opt('pinch', null), lens: opt('lens', null), relief: opt('relief', null), ...(opt('cam') ? { cam: opt('cam') } : {}), hz: speed === 'lent' ? 300 : 30 })));
 if (args.includes('--slow-frames')) {
   const lim = Number(opt('slow-frames'));
   if (!Number.isInteger(lim) || lim < 2) throw new Error('--slow-frames demande un entier >= 2.');
@@ -191,6 +192,7 @@ if (web.length) {
         ...(job.fogage !== undefined ? { fogage: String(job.fogage) } : {}),
         ...(job.pinch !== null ? { pinch: job.pinch } : {}),
         ...(job.lens !== null ? { lens: job.lens } : {}),
+        ...(job.relief !== null ? { relief: job.relief } : {}),
         ...(job.fond ? { fond: '1' } : {}),
         ...(job.autolod ? { autolod: '1' } : {}),
         ...(job.wetlod2 ? { wetlod2: '1' } : {}),
@@ -231,6 +233,7 @@ if (ueJobs.length) {
       ...(job.camPath ? [`-DropSweatCamPath=${job.camPath}`] : []),
       ...(job.pinch !== null ? [`-DropSweatPinch=${job.pinch}`] : []),
       ...(job.lens !== null ? [`-DropSweatLens=${job.lens}`] : []), ...(job.fond ? ['-DropSweatLandscape'] : []),
+      ...(job.relief !== null ? [`-DropSweatHostScalars=FilmHeight:${job.relief}`] : []),
       ...(job.autolod ? ['-DropSweatAutoLod'] : []), ...(job.wetlod2 ? ['-DropSweatWetMapAtLod2'] : []),
       ...(job.micro !== undefined ? [`-DropSweatMicro=${job.micro}`] : []),
       ...(job.cond !== undefined ? [`-DropSweatCondensation=${job.cond}`] : []),

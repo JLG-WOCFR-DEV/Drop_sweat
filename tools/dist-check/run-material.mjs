@@ -50,8 +50,8 @@ try {
     if (!clocksOk) failed++;
     lines.push(`  ${clocksOk ? 'ok    ' : 'ÉCHEC '} film et eau absorbée = référence : ${ck.checks} valeurs, écart max ${ck.max.toExponential(1)}${clocksOk ? '' : ` (${ck.worst})`}`);
     // lot 6.5e : le calcul de l'humidité n'est présent qu'une fois dans le shader
-    if (r.reads !== 4) failed++;
-    lines.push(`  ${r.reads === 4 ? 'ok    ' : 'ÉCHEC '} lectures de la carte par pixel : ${r.reads} (4 attendues)`);
+    if (r.reads !== 13) failed++;
+    lines.push(`  ${r.reads === 13 ? 'ok    ' : 'ÉCHEC '} lectures de la carte par pixel : ${r.reads} (13 attendues : 4 pour le film, 9 pour son relief)`);
     // lot 6.9d : la loupe suit l'échelle du support ; les gouttes restent dessinées sans gravité
     const d = r.drops, scaleOk = d.drops > 1000 && d.scaled < d.drops * 0.01, floatOk = d.finite && d.weightless > d.drops * 0.7;
     if (!scaleOk) failed++;

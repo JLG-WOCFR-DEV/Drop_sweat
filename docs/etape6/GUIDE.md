@@ -32,7 +32,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
-| Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 4 lectures de la carte par pixel ; buée sans trame, 6 fois le bruit au plus) |
+| Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 13 lectures de la carte par pixel ; buée sans trame, 6 fois le bruit au plus) |
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Détachements d'une boucle | `node --experimental-strip-types --no-warnings tools/plant/detach-stats.ts <f.dsweat>` : gouttes jetées, pendantes avec reliquat, attente avant la chute ; `--essai '{"hangRadius":1.9}'` bake la plante en mémoire |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
@@ -193,7 +193,8 @@ Cocher ici, détailler dans le journal.
 | 6.4d.3 Col d'une goutte qui se détache | fait le 29 décembre : la goutte reste entière jusqu'à la chute (toujours actif), puis étirement, col et rupture (`pinchTime` / `PinchTime`, 0,04 s par défaut, 0 pour le couper). Passe sur les instances, aucun shader modifié. Liens calculés au chargement du fichier. Option `--pinch` de `film.mjs` |
 | 6.4d.4 Lentille des gouttes pendantes et en vol | fait le 29 décembre : le fond s'inverse dans la goutte (`lens` / `DropSweat_Lens`, 5 par défaut, 1 pour le couper). Gouttes posées inchangées. Prise de film `lentille`, option `--lens` |
 | 6.4e Buée sans quadrillage | fait le 29 décembre : centre libre dans la cellule, 4 cellules lues, mêmes gouttelettes dans les trois rendus. Mesure dans `run-material.mjs` |
-| **7.3 à 7.6** | **suites possibles :** 7.3 (image : relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 7.3a Relief des traînées | fait le 29 décembre : le relief n'avait jamais été visible, il suit maintenant la vraie pente (`filmHeight` / `DropSweat_FilmHeight`, 1 = 0,2 mm). Buée et givre : relief en très gros plan seulement. Options de film `--relief` et `--cam` |
+| **7.3 à 7.6** | **suites possibles :** 7.3 (image : facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 

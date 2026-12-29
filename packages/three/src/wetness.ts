@@ -113,7 +113,7 @@ export interface WetnessOptions {
   /** vernis ajouté par le film à pleine humidité, 0..1 */
   filmCoat?: number;
   wetRoughness?: number;
-  /** relief des traînées (unités de hauteur arbitraires du bump) */
+  /** relief des traînées : 1 = film de 0,2 mm au plus mouillé */
   filmHeight?: number;
   dryTime?: number;
   /** mètres par unité d'UV (métadonnées de l'atlas) : convertit les tailles physiques en UV */
@@ -258,7 +258,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   const frostOn = u.frost.greaterThan(0);
 
   const wetSample = Fn(() => {
-    const out = vec4(0).toVar();
+    const out = vec3(0).toVar();
     If(wetOn, () => {
       const p = uvNode.mul(u.size).sub(0.5);
       const i0 = floor(p), f = fract(p);
@@ -269,10 +269,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
       const a = texelWet(x0, y0).toVar(), b = texelWet(x1, y0).toVar(), c = texelWet(x0, y1).toVar(), d = texelWet(x1, y1).toVar();
       const w = mix(mix(a.x, b.x, f.x), mix(c.x, d.x, f.x), f.y);
       const wa = mix(mix(a.z, b.z, f.x), mix(c.z, d.z, f.x), f.y);
-      // relief : poids quintiques (dérivée continue d'un texel à l'autre). Avec les poids linéaires, la pente de la
-      // hauteur est constante par texel et le reflet du relief apparaît en blocs.
       const g = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10));
-      const wh = mix(mix(a.x, b.x, g.x), mix(c.x, d.x, g.x), g.y);
       // ancienneté : bornée à quelques temps de repousse puis interpolée (bords de traînée lisses pour la buée) ;
       // au-delà de la borne, la buée est de toute façon établie
       const cap = u.regrowTime.mul(4);
@@ -283,15 +280,35 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
       const dl = u.dryTime.div(max(u.loop, 1e-3));
       const far = u.loop.greaterThan(0).select(min(u.wetOverride.mul(mean(dl.mul(absorb)).div(mean(dl))), 1), u.wetOverride);
       const kAbs = u.intensity.mul(saturate(float(1).sub(u.dryness).mul(absorb)));
-      out.assign(vec4(ov.select(u.wetOverride, w).mul(k), since, ov.select(float(0), wh).mul(k), max(ov.select(far, wa), u.absorbMin).mul(kAbs)));
+      out.assign(vec3(ov.select(u.wetOverride, w).mul(k), since, max(ov.select(far, wa), u.absorbMin).mul(kAbs)));
     });
     return out;
   });
 
   const ws = wetSample().toVar('dsWet');
   const wet = ws.x;
-  const wetH = ws.z;
-  const absorbed = ws.w;
+  const absorbed = ws.z;
+
+  // Pente du film (lot 7.3a), en mètres par pixel selon x et y : B-spline quadratique sur 9 texels, dérivée exacte. Une
+  // interpolation sur 4 texels laissait voir la carte : bords en escalier. Sous un texel par pixel, la pente est moyennée.
+  const filmSlope = Fn(() => {
+    const out = vec2(0).toVar();
+    const p = uvNode.mul(u.size).toVar();
+    const px = p.dFdx().toVar(), py = p.dFdy().toVar();
+    If(wetOn.and(u.wetOverride.lessThan(0)).and(u.filmHeight.greaterThan(0)), () => {
+      const c = floor(p).toVar(), f = p.sub(c).sub(0.5).toVar(), maxI = u.size.sub(1);
+      const lo = float(0.5).sub(f).toVar(), hi = float(0.5).add(f).toVar();
+      const w = [lo.mul(lo).mul(0.5).toVar(), float(0.75).sub(f.mul(f)).toVar(), hi.mul(hi).mul(0.5).toVar()], dw = [lo.negate(), f.mul(-2), hi];
+      const g = vec2(0).toVar();
+      for (let y = 0; y < 3; y++) for (let x = 0; x < 3; x++) {
+        const i = clamp(c.add(vec2(x - 1, y - 1)), vec2(0), maxI);
+        g.addAssign(vec2(dw[x].x.mul(w[y].y), w[x].x.mul(dw[y].y)).mul(texelWet(i.x.toInt(), i.y.toInt()).x));
+      }
+      const fade = max(dot(px, px), dot(py, py)).sqrt().max(1);
+      out.assign(vec2(dot(g, px), dot(g, py)).mul(u.filmHeight.mul(2e-4).mul(u.intensity).mul(float(1).sub(u.dryness))).div(fade));
+    });
+    return out;
+  });
 
   // l'alpha de la couleur (texture à découpe : feuillage, grillage) est remis à la fin, le reste du calcul est en RVB
   const baseRGBA = vec4((mat.colorNode as any) ?? materialColor);
@@ -363,8 +380,9 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
         // cellules par pixel : sous ~2 pixels par cellule, la gouttelette n'est plus résolue
         const vis = float(1).sub(smoothstep(0.12, 0.3, pixel.div(o.cell))).mul(u.microMask);
         const inside = step(d, 1).mul(present);
-        // calotte d'angle de contact ~70° : hauteur ≈ 0,7 r
-        height.assign(max(height, dome.mul(present).mul(vis).mul(u.fogScale.mul(o.cell)).mul(0.7)));
+        // calotte d'angle de contact ~70° : hauteur ≈ 0,7 r. Sous ~10 pixels par cellule, pas de relief : il scintillerait
+        const bump = float(1).sub(smoothstep(0.04, 0.1, pixel.div(o.cell))).mul(vis);
+        height.assign(max(height, dome.mul(present).mul(bump).mul(u.fogScale.mul(o.cell)).mul(0.7)));
         cover.assign(max(cover, inside.mul(vis)));
         rim.assign(max(rim, inside.mul(vis).mul(smoothstep(0.5, 1.0, d))));
         unresolved.assign(unresolved.add(present.mul(float(1).sub(vis)).mul(area)));
@@ -424,11 +442,18 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   const frostGlow = vec3(1.4, 1.45, 1.6).mul(sparkle).mul(frostAmt).mul(u.intensity);
 
   const baseNormal = mat.normalNode;
-  const height = wetH.mul(u.filmHeight).mul(0.002).add(mc.x).add(frostAmt.mul(fz.z).mul(2.5e-4));
+  // Relief (lot 7.3a) : pente réelle, hauteur et position en mètres (Mikkelsen, « Bump Mapping Unparametrized Surfaces on
+  // the GPU »). `size` : pixel sur la surface, en mètres du maillage ; `scale` : échelle du support dans la scène.
   const perturbed = Fn(() => {
-    const dH = vec2(height.dFdx(), height.dFdy());
-    const vSigmaX = positionView.dFdx().normalize();
-    const vSigmaY = positionView.dFdy().normalize();
+    const vSigmaX = positionView.dFdx().toVar(), vSigmaY = positionView.dFdy().toVar();
+    const lx = positionLocal.dFdx(), ly = positionLocal.dFdy();
+    const size2 = max(dot(lx, lx), dot(ly, ly)).max(1e-16).toVar();
+    const scale = max(dot(vSigmaX, vSigmaX), dot(vSigmaY, vSigmaY)).div(size2).sqrt();
+    // plumes du givre : relief en très gros plan seulement, au-delà il donne des blocs de 2 × 2 pixels qui scintillent
+    const plumes = float(1).sub(smoothstep(3e-5, 8e-5, size2.sqrt()));
+    const height = mc.x.add(frostAmt.mul(fz.z).mul(2.5e-4).mul(plumes)).toVar();
+    // sous la buée revenue, plus de film
+    const dH = vec2(height.dFdx(), height.dFdy()).add(filmSlope().mul(float(1).sub(max(mc.y, saturate(veil.mul(2)))))).mul(scale);
     // sans nœud de normale, celle du matériau, cartes de normales et de relief comprises
     const vN = (baseNormal as any) ?? materialNormal;
     const R1 = vSigmaY.cross(vN), R2 = vN.cross(vSigmaX);

@@ -47,7 +47,7 @@ Ordre : 7.2a, 7.2d, 7.2b, puis 7.2e, et 7.2c en dernier recours. S'arrêter dès
 |---|---|
 | 6.4d, étapes 2 à 4 | fait le 29 décembre : gouttes pendantes (6.4d.2), col (6.4d.3), lentille (6.4d.4) |
 | 6.4e | fait le 29 décembre : buée sans quadrillage, par l'étape 4 seule |
-| 7.3a Relief des traînées | Aujourd'hui le relief dépend de la distance : les dérivées de position sont normalisées (`wetness.ts`, `perturbed`, et le HLSL). Passer à une pente réelle, en mètres par mètre, dans les deux moteurs. L'aspect change à toute distance : captures à 0,3, 1,1 et 3,5 m, puis choix de l'utilisateur |
+| 7.3a Relief des traînées | fait le 29 décembre : pente réelle en mètres par mètre dans les deux moteurs, film de 0,2 mm pour `filmHeight` 1. Force 1 choisie par l'utilisateur sur captures à 0,3, 1,1 et 3,5 m |
 | 7.3b Saut au gel | fait le 26 décembre en [6.9f](6.9-corrections.md#69f--goutte-qui-saute-en-gelant) |
 | 7.3c Facettes Web | La calotte `game` (3 anneaux, 8 secteurs) se voit sur les plus grosses gouttes en gros plan. Essayer plus de secteurs, mesurer le coût |
 | 6.4c, 6.4f | Ombre de contact, rides : seulement si la recette 6.7 le demande |

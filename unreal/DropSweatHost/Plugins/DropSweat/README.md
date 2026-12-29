@@ -447,7 +447,7 @@ défaut plein), `DropSweat_LoopTime`,
 `DropSweat_LoopSeconds`, `DropSweat_DryTime`, `DropSweat_MetersPerUV`, `DropSweat_UVStretchU`
 et `DropSweat_UVStretchV` (étirement des UV par axe, 1 = carrées), `DropSweat_UVChannel`, `DropSweat_Intensity` et
 `DropSweat_Dryness`. Les réglages de rendu restent dans l'instance de matériau : `DropSweat_Darken` (0,6),
-`DropSweat_Porosity` (0,5), `DropSweat_WetRoughness` (0,08), `DropSweat_FilmHeight` (1), buée
+`DropSweat_Porosity` (0,5), `DropSweat_WetRoughness` (0,08), `DropSweat_FilmHeight` (1 = film de 0,2 mm), buée
 (`DropSweat_MicroDensity`, `DropSweat_FogScale`, `DropSweat_FogVeil`, `DropSweat_MicroMask`, `DropSweat_RegrowTime` ;
 elle est multipliée par `DropSweat_MaskMap`, lu à l'UV du support ; `DropSweat_Condensation` et `DropSweat_FogAge`
 viennent du composant), givre (`DropSweat_Frost` et `DropSweat_FrostSeed`, écrits par le composant ; l'entrée

@@ -8,7 +8,7 @@ namespace DropSweatMaterialCode
 	 * Humidité (PLAN §5.3, §5.4) : 4 lectures `Load` et interpolation bilinéaire faite à la main sur l'humidité
 	 * évaluée (jamais sur les instants) ; ancienneté bornée à 4 × RegrowTime puis interpolée (bords de traînée lisses) ;
 	 * buée en trois octaves (PLAN §13.3) ; givre (PLAN §13.4) ; normale perturbée (méthode de wetness.ts : gradient
-	 * d'écran de la hauteur, repère normalisé). Entrées : UV, WetMap (texture), NormalWS, LocalPosM (position objet en
+	 * d'écran de la hauteur, pente en mètres par mètre). Entrées : UV, WetMap (texture), NormalWS, LocalPosM (position objet en
 	 * mètres), FrostSeed (seuil de gel lu à l'UV), paramètres.
 	 * Sortie : (humidité, couverture des gouttelettes, bord des gouttelettes, voile) ; sorties additionnelles WetNormal
 	 * (monde), FrostOut (givre, zone gelée, plumes, verglas) et Sparkle (scintillement).
@@ -73,7 +73,7 @@ bool bFogOn = (MicroDensity * Condensation * K) > 0.0;
 bool bFrostOn = Frost > 0.0;
 bool bNeedWetMap = (K > 0.0 || KAbs > 0.0) && (WetOverride < 0.0 || bFogOn);
 
-float Wl = 0.0, Wh = 0.0, Al = 0.0, Since = Cap;
+float Wl = 0.0, Al = 0.0, Since = Cap;
 [branch] if (bNeedWetMap)
 {
 	float2 Size;
@@ -102,15 +102,13 @@ float Wl = 0.0, Wh = 0.0, Al = 0.0, Since = Cap;
 		Sn[S] = min(Cap, min(T.b > 0 ? Age.x : 1e6, T.a > 0 ? Age.y : 1e6));
 	}
 	Wl = lerp(lerp(W[0], W[1], F.x), lerp(W[2], W[3], F.x), F.y);
-	// relief : poids quintiques (dérivée continue d'un texel à l'autre)
 	float2 G = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
-	Wh = lerp(lerp(W[0], W[1], G.x), lerp(W[2], W[3], G.x), G.y);
 	Since = lerp(lerp(Sn[0], Sn[1], G.x), lerp(Sn[2], Sn[3], G.x), G.y);
 	Al = lerp(lerp(Ab[0], Ab[1], F.x), lerp(Ab[2], Ab[3], F.x), F.y);
 }
 if (WetOverride >= 0)
 {
-	Wl = WetOverride; Wh = 0; Al = WetOverride;
+	Wl = WetOverride; Al = WetOverride;
 	// moyenne de l'eau absorbée : rapport des moyennes des deux horloges sur la boucle (absorbedMean)
 	if (Loop > 0)
 	{
@@ -120,7 +118,6 @@ if (WetOverride >= 0)
 	}
 }
 float Wet = Wl * K;
-float WetH = Wh * K;
 // séchage par le jeu retardé comme l'absorption : le film part d'abord (absorbedStrength)
 Absorbed = max(Al, AbsorbMin) * KAbs;
 
@@ -176,7 +173,9 @@ float FogH = 0, Cover = 0, Rim = 0, Veil = 0;
 		float Present = Pres * Free;
 		float Vis = (1.0 - smoothstep(0.12, 0.3, FogPixel / OCell[O])) * LodMask;
 		float Inside = step(D, 1.0) * Present;
-		FogH = max(FogH, Dome * Present * Vis * FogScale * OCell[O] * 0.7);
+		// sous ~10 pixels par cellule, pas de relief : il scintillerait
+		float Bump = (1.0 - smoothstep(0.04, 0.1, FogPixel / OCell[O])) * Vis;
+		FogH = max(FogH, Dome * Present * Bump * FogScale * OCell[O] * 0.7);
 		Cover = max(Cover, Inside * Vis);
 		Rim = max(Rim, Inside * Vis * smoothstep(0.5, 1.0, D));
 		Unres += Present * (1.0 - Vis) * Area;
@@ -215,23 +214,52 @@ float FrostH = 0.0;
 	Sparkle = step(0.986, Hs.H(abs(SC.x * 12.9 + SC.y * 78.2 + SC.z * 37.7 + VQ.x * 3.1 + VQ.y * 5.7 + VQ.z * 9.3) + 0.5)) * FrostOut.x;
 }
 
-// normale : gradient d'écran de la hauteur (m), repère d'écran normalisé, comme wetness.ts
+// normale : pente réelle de la hauteur, en mètres par mètre (lot 7.3a), comme wetness.ts
 float3 N = normalize(NormalWS);
 WetNormal = N;
 [branch] if ((K > 0.0 && (WetOverride < 0.0 || bFogOn)) || bFrostOn)
 {
-	float Height = WetH * FilmHeight * 0.002 + FogH + FrostH;
-	float2 DH = float2(ddx(Height), ddy(Height));
 	float3 Pos = Parameters.WorldPosition_CamRelative;
-	float3 SX = normalize(ddx(Pos));
-	float3 SY = normalize(ddy(Pos));
+	float3 SX = ddx(Pos) * 0.01, SY = ddy(Pos) * 0.01;
+	float3 LX = ddx(LocalPosM), LY = ddy(LocalPosM);
+	// pixel sur la surface, en mètres du maillage, et échelle du support dans la scène
+	float Size2 = max(max(dot(LX, LX), dot(LY, LY)), 1e-16);
+	float Scale = sqrt(max(dot(SX, SX), dot(SY, SY)) / Size2);
+	// plumes du givre : relief en très gros plan seulement, au-delà il donne des blocs de 2 × 2 pixels qui scintillent
+	float Plumes = 1.0 - smoothstep(3e-5, 8e-5, sqrt(Size2));
+	float Height = FogH + FrostH * Plumes;
+	float2 DH = float2(ddx(Height), ddy(Height));
+	// pente du film (lot 7.3a) : B-spline quadratique sur 9 texels, dérivée exacte. Une interpolation sur 4 texels laissait
+	// voir la carte : bords en escalier. Sous un texel par pixel, la pente est moyennée. Sous la buée revenue, plus de film.
+	[branch] if (K > 0.0 && WetOverride < 0.0 && FilmHeight > 0.0)
+	{
+		float2 Size;
+		WetMap.GetDimensions(Size.x, Size.y);
+		float2 P = UV * Size, PX = ddx(P), PY = ddy(P);
+		float2 C = floor(P), F = P - C - 0.5, Lo = 0.5 - F, Up = 0.5 + F;
+		float2 Wt[3] = { Lo * Lo * 0.5, 0.75 - F * F, Up * Up * 0.5 };
+		float2 Dw[3] = { -Lo, -2.0 * F, Up };
+		float2 G = 0;
+		[unroll] for (int S = 0; S < 9; ++S)
+		{
+			int X = S % 3, Y = S / 3;
+			float4 T = WetMap.Load(int3(clamp(int2(C) + int2(X, Y) - 1, int2(0, 0), int2(Size) - 1), 0));
+			float2 Age = Time - T.rg * Loop;
+			if (Loop > 0) Age -= Loop * floor(Age / Loop);
+			float Film = max(T.b * saturate(1.0 - Age.x / DryTime), T.a * saturate(1.0 - Age.y / DryTime));
+			G += float2(Dw[X].x * Wt[Y].y, Wt[X].x * Dw[Y].y) * Film;
+		}
+		float Fade = max(sqrt(max(dot(PX, PX), dot(PY, PY))), 1.0);
+		DH += float2(dot(G, PX), dot(G, PY)) * (FilmHeight * 2e-4 * K / Fade * (1.0 - max(Cover, saturate(Veil * 2.0))));
+	}
+	DH *= Scale;
 	float3 R1v = cross(SY, N);
 	float3 R2v = cross(N, SX);
 	float Det = dot(SX, R1v);
 	float3 Grad = sign(Det) * (DH.x * R1v + DH.y * R2v);
 	float3 WN = abs(Det) * N - Grad;
 	// repli sur la normale géométrique si le repère d'écran dégénère (dérivées nulles ou non finies)
-	WetNormal = dot(WN, WN) > 1e-20 && all(abs(WN) < 1e10) ? normalize(WN) : N;
+	WetNormal = dot(WN, WN) > 1e-30 && all(abs(WN) < 1e10) ? normalize(WN) : N;
 }
 return float4(Wet, Cover, Rim, Veil);
 )HLSL");

@@ -4695,3 +4695,33 @@ Le contrôle de régularité reste dans `run-material.mjs` : échec au-dessus de
 - Un commentaire du HLSL est recopié dans l'asset : le changer impose de relancer `-Content`.
 
 Constaté, déjà présent avant ce lot : une grosse goutte prend parfois la couleur d'un seul trou de buée situé derrière elle et devient toute rouge sur la canette. Non mesuré : aspect dans Raider, ralenti complet.
+
+## 2026-12-29 | Lot 7.3a. Relief des traînées
+
+Constat : le relief n'avait jamais été visible. Le repère d'écran était normalisé, donc la pente était multipliée par la taille du pixel, environ 0,0001 m. `filmHeight` à 0, 1 ou 5 changeait au plus 0,01 % des pixels à 0,3, 1,1 et 3,5 m, en WebGPU comme dans Unreal. Buée et givre passaient par le même calcul : ils étaient plats aussi.
+
+Fait, en TSL et en HLSL (`wetness.ts`, `DropSweatMaterialCode.h`) :
+
+1. La pente est réelle, en mètres par mètre, et suit l'échelle du support.
+2. La pente du film vient d'une B-spline quadratique sur 9 texels, avec sa dérivée exacte. Sous un texel par pixel, elle est moyennée.
+3. `filmHeight` 1 vaut un film de 0,2 mm (l'ancien facteur, 2 mm, aurait donné des bords à plus de 45°).
+4. Le film perd son relief là où la buée est revenue.
+5. Le relief de la buée disparaît sous 10 pixels par cellule. Celui du givre ne sert qu'en très gros plan.
+
+Choix de l'utilisateur, sur captures à 0,3, 1,1 et 3,5 m avec les forces 0, 1 et 2 : force 1.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Film `distance`, 165 images, forces 0, 1 et 2, écart entre images successives | réussi | force 1 contre 0 : 3,482 contre 3,467 en WebGPU, 3,464 contre 3,454 dans Unreal pendant le recul proche ; identique au-delà de 1 m et caméra fixe |
+| Films `pierre`, `canette`, `peau` (deux moteurs), `givre` (WebGPU) | regardé | bords arrondis, reflets humides sur la sueur ; buée et givre inchangés à distance normale |
+| Vues macro, buée et givre, WebGPU | regardé | gouttelettes bombées, cristaux en relief |
+| Coût GPU Web, plein écran 2560 × 1440, variantes alternées, 20 couches | mesuré | WebGPU 0,156 → 0,229 ms, WebGL 2 0,124 → 0,197 ms, soit +0,073 ms. 0,006 ms seulement avec `filmHeight` 0 |
+| Coût GPU Unreal, `ledge`, 4 paires alternées | non concluant | 2,854 à 3,728 ms contre 2,855 à 3,299 ms, poste perturbé. Aucun surcoût net sur la paire la plus calme (2,889 contre 2,854) |
+| `run-material.mjs` | réussi | formule, échelle × 10, trame ; 13 lectures de la carte attendues au lieu de 4 |
+| `pnpm test`, `typecheck`, `lint` | réussi | 216/216 |
+| `run-web.mjs`, `pnpm test:diagnostic`, `run-studio.mjs` | réussi | 0 erreur ; Studio 62/62 |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47 ; seuls `MF_DropSweat_Wetness` et `M_DropSweat_DemoHost` gardés |
+
+Essais retirés : interpolation sur 4 texels (bords en escalier) ; relief du givre à distance normale (blocs de 2 × 2 pixels) ; relief des petites gouttelettes de buée (points blancs).
+
+Limites : les marches de la carte elle-même restent visibles sur le bord de certaines traînées en gros plan. Non mesuré : aspect dans Raider, givre et vues macro dans Unreal.
