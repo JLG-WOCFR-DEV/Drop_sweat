@@ -195,4 +195,19 @@ describe('sim-wasm : parité avec DropSim', () => {
     expect(b.ledger).toEqual(a.ledger);
     b.dispose();
   });
+
+  it('vitre à méandres lents (lot 7.1c) : parité TS/WASM exacte', () => {
+    const px = buildProxy(grid(0.3, 12));
+    const params: Partial<DropParams> = { ...PRESETS.glassRain, seed: 7, gravity: [0, -9.81, 0] };
+    const a = new DropSim(px, params);
+    const b = new WasmDropSim(px, params);
+    for (let k = 0; k < 360; k++) {
+      a.step(); b.step();
+      if (k % 60 === 59) expect(b.stateHash(true)).toBe(a.stateHash(true));
+    }
+    expect(a.stats.emitted).toBeGreaterThan(0);
+    expect(b.stats).toEqual(a.stats);
+    expect(b.ledger).toEqual(a.ledger);
+    b.dispose();
+  });
 });

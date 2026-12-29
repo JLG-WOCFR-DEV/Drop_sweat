@@ -77,9 +77,11 @@ pub struct Params {
     pub splash_beads: f64,
     pub vol_min: f64,
     pub loop_duration: f64,
+    pub wander_slow_amp: f64,
+    pub wander_slow_freq: f64,
 }
 
-pub const PARAM_COUNT: usize = 51;
+pub const PARAM_COUNT: usize = 53;
 
 impl Params {
     pub fn from_slice(a: &[f64]) -> Params {
@@ -93,6 +95,7 @@ impl Params {
             bead_spacing_min: a[36], bead_spacing_max: a[37], bead_fraction: a[38], bead_min_speed: a[39], evaporation: a[40],
             merge_factor: a[41], hang_radius: a[42], detach_fraction: a[43], edge_angle: a[44], edge_escape_speed: a[45],
             max_fall_time: a[46], land_keep: a[47], splash_beads: a[48], vol_min: a[49], loop_duration: a[50],
+            wander_slow_amp: a[51], wander_slow_freq: a[52],
         }
     }
 }
@@ -721,7 +724,11 @@ impl Sim {
             }
             let lx = ny * bz - nz * by; let ly = nz * bx - nx * bz; let lz = nx * by - ny * bx;
             let wf = self.p.wander_freq;
-            let wander = self.p.wander_amp * value_noise3(pp[0] * wf, pp[1] * wf, pp[2] * wf, self.seed);
+            let mut wander = self.p.wander_amp * value_noise3(pp[0] * wf, pp[1] * wf, pp[2] * wf, self.seed);
+            if self.p.wander_slow_amp != 0.0 {
+                let wsf = self.p.wander_slow_freq;
+                wander += self.p.wander_slow_amp * value_noise3(pp[0] * wsf, pp[1] * wsf, pp[2] * wsf, self.seed ^ 0x51a7);
+            }
             let mut attract = 0.0;
             if self.p.wet_attract != 0.0 {
                 let fxp = pp[0] + 1.5 * a * bx; let fyp = pp[1] + 1.5 * a * by; let fzp = pp[2] + 1.5 * a * bz;

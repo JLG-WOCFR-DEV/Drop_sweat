@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d, 198 après 7.2e, 200 après 7.1a, 211 après 7.1b). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d, 198 après 7.2e, 200 après 7.1a, 211 après 7.1b, 213 après 7.1c). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -186,7 +186,8 @@ Cocher ici, détailler dans le journal.
 | 7.2c Niveau 1 à mi-cadence | refusé le 26 décembre (code retiré) : saccade visible à 1,1 m en 60 Hz 1440p (gouttes en glisse/chute figées une image puis saut ~55 px sur `ledge`, divergence TSR sur `plant` jusqu'à `206/255`) et gain insuffisant sur `plant × 50` (`full` `2,62` → `2,37 ms`, `full - bare` p95 `+1,72 ms` sur paires propres, toujours > 1,0 ms) |
 | 7.1a Rayons parallèles à un axe | fait le 29 décembre : direction nulle traitée à part dans `raycast` (`bvh.ts` et `proxy.rs`, WASM reconstruit). Empreintes `golden` et boucles `ledge`/`glass`/`can` identiques à l'octet, parité TS / WASM exacte, 200 tests |
 | 7.1b Défauts du solveur et nouvelle référence unique | fait le 29 décembre : 6 pistes prouvées et corrigées en TS, Rust/WASM (`136,8 Ko`) et Unreal C++ (bord libre, reliquat, arêtes vives de feuilles sans ping-pong, normales de coin 60°, `parent`/`buildSites`/`merge`, boucle approchée et raccord). Anciennes boucles archivées dans `tools/archive/7f2af59/`. `plant-leafrain` : clés `-86,3 %` (`63 147 → 8 663`), ping-pong `46 → 0` ; `plant × 50` UE : `written 1 594 → 394` (-75 %), `runs 500 → 183` (-63 %), `update_ms 0,244 → 0,14 ms` (-44 %, GPU machine chargée 5/9). 211 tests TS, 41/41 physique, 46/46 UE, WebGPU et WebGL 2 sans erreur |
-| **7.1c, 7.3 à 7.6** | **suites possibles :** 7.1c (vitre : coulures sinueuses), 7.3 (image), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 7.1c Vitre : méandres lents et preset `glassRain` | fait le 29 décembre : `wanderSlowAmp` (défaut `0`) et `wanderSlowFreq` (`18 /m`) en TS, Rust/WASM (`136,9 Ko`) et Studio, preset `glassRain` dans `presets.ts` et `make-scenes.ts`. Toutes les références `golden` restent identiques à l'octet. Sur `glass-rain.dsweat`, écart à la corde `11,65 → 21,07 mm` (p90 `22,61 → 43,68 mm`), sinuosité `1,054 → 1,153`. 213 tests TS, 41/41 physique, parité TS / WASM exacte |
+| **7.3 à 7.6** | **suites possibles :** 7.3 (image : formes, buée, relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 
@@ -293,6 +294,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Mode live : passe unique `setPoseGravity` et solveur WASM optionnel identiques au bit près à `DropSim.setPose` sur support skinné et pluie | `live.test.ts` (7.2e) |
 | Rayons parallèles à un axe sur plans alignés : aucun `NaN` sur bord de boîte AABB en TS et en Rust | `mesh.test.ts`, `proxy::tests::raycast_axis_aligned_on_bounds`, `parity.test.ts` (7.1a) |
 | Arêtes vives de feuille mince sans ping-pong dessus/dessous, reliquat après détachement, `parent[b]` vidé, densité sous masque étroit, `mergeFactor > 1`, normales de coin 60°, dépôts filtrés et direction continue au raccord | `sim.test.ts`, `dsweat.test.ts`, `wetmap.test.ts`, `parity.test.ts`, `DropSweat.Evaluator.ThinCreaseAndSeam` (7.1b) |
+| Déviation lente (`wanderSlowAmp`) nulle par défaut sans effet sur les boucles existantes, active sur `glassRain`, identique au bit près en TS et WASM | `sim.test.ts`, `controls.test.ts`, `golden.test.ts`, `parity.test.ts` (7.1c) |
 | Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |
 | Pause et pas à pas du givre, mêmes compteurs sur les deux moteurs Web, retour au rendu normal des deux côtés du rideau | `pnpm test:diagnostic`, `run-studio.mjs` |
 | Un fichier refusé n'arrête rien ; un autre support efface l'ancien fichier du panneau | `run-studio.mjs --reprises` |

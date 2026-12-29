@@ -545,7 +545,10 @@ export class DropSim {
         bx = this.vel[i * 3] / vl; by = this.vel[i * 3 + 1] / vl; bz = this.vel[i * 3 + 2] / vl;
       }
       const lx = ny * bz - nz * by, ly = nz * bx - nx * bz, lz = nx * by - ny * bx;
-      const wander = p.wanderAmp * valueNoise3(P[0] * p.wanderFreq, P[1] * p.wanderFreq, P[2] * p.wanderFreq, p.seed);
+      let wander = p.wanderAmp * valueNoise3(P[0] * p.wanderFreq, P[1] * p.wanderFreq, P[2] * p.wanderFreq, p.seed);
+      if (p.wanderSlowAmp !== 0) {
+        wander += p.wanderSlowAmp * valueNoise3(P[0] * p.wanderSlowFreq, P[1] * p.wanderSlowFreq, P[2] * p.wanderSlowFreq, (p.seed | 0) ^ 0x51a7);
+      }
       let attract = 0;
       if (p.wetAttract !== 0) {
         // sondes de part et d'autre, juste devant la goutte : au bord de la goutte (a) et au-delà (3 a)

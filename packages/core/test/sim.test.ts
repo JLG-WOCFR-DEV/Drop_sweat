@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildProxy, DropSim, PINNED, RUNNING, HANGING, DEAD, DT, STATIC_PHASE, baryPos } from '../src/index.ts';
+import { buildProxy, DropSim, DEFAULT_PARAMS, PRESETS, PINNED, RUNNING, HANGING, DEAD, DT, STATIC_PHASE, baryPos } from '../src/index.ts';
 import { icosphere, grid, uvSphere } from './meshes.ts';
 
 const noise = { wanderAmp: 0, wetAttract: 0, evaporation: 0, filmThickness: 0, siteDensity: 0, mode: 'sweat' as const };
@@ -333,6 +333,52 @@ describe('solveur', () => {
     for (let k = 0; k < STATIC_PHASE * 2; k++) sim.step();
     expect(sim.alive).toBe(1);
     expect(sim.stats.merged).toBe(1);
+  });
+
+  it('7.1c vitre : déviation lente à grande longueur d\'onde, nulle par défaut et active sur glassRain', () => {
+    expect(DEFAULT_PARAMS.wanderSlowAmp).toBe(0);
+    expect(PRESETS.glassRain?.wanderSlowAmp ?? 0).toBeGreaterThan(0);
+    const px = buildProxy(grid(0.3, 12));
+    // trouver un triangle près du haut (y ≈ +0,13 m, x ≈ 0)
+    let topTri = 0;
+    for (let t = 0; t < px.nTris; t++) {
+      const a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
+      const cx = (px.pos[a] + px.pos[b] + px.pos[c]) / 3;
+      const cy = (px.pos[a + 1] + px.pos[b + 1] + px.pos[c + 1]) / 3;
+      if (Math.abs(cx) < 0.02 && cy > 0.12) { topTri = t; break; }
+    }
+    const measure = (slowAmp: number) => {
+      const sim = new DropSim(px, {
+        ...noise,
+        gravity: [0, -9.81, 0],
+        pinRadius: 1.5,
+        mobility: 0.12,
+        velTau: 0.04,
+        wanderAmp: 0.35,
+        wanderFreq: 120,
+        wanderSlowAmp: slowAmp,
+        wanderSlowFreq: 20,
+        seed: 7,
+      });
+      const i = sim.spawn(topTri, 0.33, 0.33, sim.volumeOf(2.2e-3), 0, RUNNING);
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let k = 0; k < 260; k++) {
+        sim.step();
+        if (sim.state[i] === DEAD) break;
+        const p = pos(sim, i);
+        if (p[0] < minX) minX = p[0];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] < minY) minY = p[1];
+        if (p[1] > maxY) maxY = p[1];
+      }
+      return { swingX: maxX - minX, dropY: maxY - minY };
+    };
+    const base = measure(0);
+    const slow = measure(0.85);
+    expect(base.dropY).toBeGreaterThan(0.15);
+    expect(slow.dropY).toBeGreaterThan(0.15);
+    expect(slow.swingX).toBeGreaterThan(0.012);
+    expect(slow.swingX).toBeGreaterThan(base.swingX * 2.5);
   });
 });
 void DT;

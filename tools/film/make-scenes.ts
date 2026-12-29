@@ -162,25 +162,17 @@ function makePlane(w: number, h: number, segX: number, segY: number): { pos: Flo
   console.log(`canette : ${(glb.length / 1024).toFixed(0)} Ko glb, ${(bytes.length / 1024).toFixed(0)} Ko dsweat, boucle ${report.kind}, ${report.tracks} pistes, ${m.metersPerUV.toFixed(3)} m/UV`);
 }
 
-// 2. Vitre verticale (0,30 × 0,30 m face +Z, pluie oblique soutenue pour des coulures en zigzag lisibles)
+// 2. Vitre verticale (0,30 × 0,30 m face +Z, preset glassRain à méandres lents, lot 7.1c)
 {
   const { pos, nor, uv } = makePlane(0.3, 0.3, 30, 30);
   const m = weldForGlb(pos, nor, uv, 0.3);
   const glb = writeGlb('glass', m, { baseColorFactor: [0.9, 0.94, 0.98, 1], metallicFactor: 0, roughnessFactor: 0.03 });
   writeFileSync(join(out, 'glass.glb'), glb);
   const px = buildProxy({ positions: m.positions, indices: m.indices, uvs: m.uvs });
-  // pluie oblique (~45° vers −Z) : frappe la face +Z de la vitre verticale avec assez de débit pour former des coulures
   const params = {
-    ...PRESETS.storm,
+    ...PRESETS.glassRain,
     seed: 1,
-    rainRate: 45,
-    rainRadiusMin: 0.7,
-    rainRadiusMax: 2.2,
-    pinRadius: 1.5,
-    contactAngle: 68,
     gravity: [0, -9.81, 0] as [number, number, number],
-    rainDir: [0.1, -0.7, -0.7] as [number, number, number],
-    wind: [0.15, 0, -0.2] as [number, number, number],
   };
   const { bytes, report } = bakeLoop(px, params, { wetRes: 1024, metersPerUV: m.metersPerUV });
   writeFileSync(join(out, 'glass-rain.dsweat'), bytes);

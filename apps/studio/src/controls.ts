@@ -30,6 +30,8 @@ export const PARAM_GROUPS: ParamGroup[] = [
     { key: 'mobility', label: 'vitesse (m/s)', scale: 1, min: 0.01, max: 0.6, step: 0.01 },
     { key: 'wanderAmp', label: 'force méandres', scale: 1, min: 0, max: 1.5, step: 0.01 },
     { key: 'wanderFreq', label: 'méandres (/m)', scale: 1, min: 10, max: 400, step: 1 },
+    { key: 'wanderSlowAmp', label: 'méandres lents', scale: 1, min: 0, max: 2, step: 0.01 },
+    { key: 'wanderSlowFreq', label: 'onde lente (/m)', scale: 1, min: 5, max: 80, step: 1 },
     { key: 'wetAttract', label: 'suit les traces', scale: 1, min: 0, max: 3, step: 0.05 },
   ] },
   { title: 'Traînées', controls: [
@@ -71,7 +73,7 @@ export function displayProxy(params: DropParams, controls: ParamControl[]): Reco
 
 /** noms du solveur (fichiers, ligne de commande) → noms du panneau */
 export const PRESET_LABELS: Record<string, string> = {
-  sweat: 'sueur', condensation: 'condensation', lightRain: 'pluie fine', storm: 'orage', viscous: 'visqueux', leafRain: 'pluie sur feuille', dew: 'rosée',
+  sweat: 'sueur', condensation: 'condensation', lightRain: 'pluie fine', storm: 'orage', viscous: 'visqueux', leafRain: 'pluie sur feuille', dew: 'rosée', glassRain: 'pluie sur vitre',
 };
 export const SCENE_LABELS: Record<string, string> = {
   plane: 'plan incliné', sphere: 'sphère', uvsphere: 'sphère UV', torus: 'tore', ledge: 'corniche', can: 'canette', plant: 'plante', glb: 'modèle glb',

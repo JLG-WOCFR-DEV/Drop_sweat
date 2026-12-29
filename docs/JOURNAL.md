@@ -4531,3 +4531,23 @@ Constaté :
 | Archive `tools/archive/7f2af59/` | réussi | 16 fichiers + `MANIFEST.json` |
 
 Reste ouvert : remesurer `plant × 50` machine au calme si l'utilisateur veut trancher le seuil de 1,0 ms ; suites possibles : **7.1c** (vitre), **7.3** (image), **7.4** (poids Web) ou **7.6** (boue).
+
+## 2026-12-29 | Lot 7.1c. Vitre : déviation lente à grande longueur d'onde et preset `glassRain`
+
+Fait : ajout de deux paramètres de déviation lente dans le solveur (`wanderSlowAmp`, défaut `0` ; `wanderSlowFreq`, défaut `18 /m`, graine indépendante `seed ^ 0x51a7`) en TypeScript (`packages/core/src/sim/params.ts`, `sim.ts`), en Rust/WASM (`crates/drop-sweat-sim/src/sim.rs`, `PARAM_COUNT = 53`, `packages/sim-wasm/src/index.ts`, binaire reconstruit `136,9 Ko`) et dans le panneau du Studio (`apps/studio/src/controls.ts`). Ajout du preset `glassRain` (`packages/core/src/sim/presets.ts`, `wanderSlowAmp = 0,85`, `wanderSlowFreq = 20 /m`, `wetAttract = 1,2`, `dryTime = 16 s`, `evaporation = 2e-6`, `beadFraction = 0,55`) utilisé par `tools/film/make-scenes.ts` pour `glass-rain.dsweat`. Dans `packages/bake/src/loop.ts`, `wanderSlowAmp` et `wanderSlowFreq` sont omis de `META.params` quand `wanderSlowAmp === 0` pour laisser tous les fichiers existants identiques à l'octet.
+
+Constaté :
+- **Trajectoires sur la vitre (`glass-rain.dsweat`, 30 × 30 cm, coulures >= 40 mm)** : l'écart latéral à la corde passe de `11,65` à `21,07 mm` en médiane (p90 `22,61 → 43,68 mm`), la sinuosité de `1,054` à `1,153` (p90 `1,093 → 1,247`), l'angle médian à la verticale de `17,1°` à `28,4°`, les inversions latérales p90 de `7` à `9` et les gouttes visibles à `τ = 6 s` de `1 468` (19 en glisse) à `1 580` (30 en glisse). Le tracé 2D avant/après montre des coulures en S ramifiées qui rejoignent les sillons existants au lieu de lignes presque verticales.
+- **Captures WebGPU (`tools/film/out/71c-check/vitre-normal/webgpu/f0011.jpg`, 12 images)** : les traînées courbes et les gouttes fixes de tailles variées sont nettement plus lisibles qu'en 6.7d (`0` erreur). Les facettes des grosses gouttes posées en gros plan et l'irrégularité de contour relèvent de l'étape **7.3** (non modifiées ici).
+- **Invariance** : toutes les empreintes `tools/golden/hashes.json` (5 cas) et les deux fichiers `sphere-sweat.dsweat` / `sphere-sweat-mask.dsweat` restent strictement identiques à l'octet sans aucune régénération.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Test `7.1c` avant / après (`sim.test.ts`, `controls.test.ts`) | réussi | échec avant (`wanderSlowAmp` absent), vert après (amplitude × > 2,5) |
+| `pnpm build:wasm` | réussi | `packages/sim-wasm/wasm/drop_sweat_sim.wasm` : 136,9 Ko |
+| `pnpm validate:physics` | réussi | 41/41 contrôles physiques, parité TS / WASM exacte (`0` écart) |
+| `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle`, Rust clippy + 8 tests, 213/213 tests TS (dont `golden` à l'octet et parité WASM `glassRain`) |
+| `node tools/film/film.mjs --only vitre --engines webgpu --speeds normal --frames 12` | réussi | 12 images WebGPU, 1 589 gouttes, `0` erreur ; captures regardées |
+| Comparaison vidéo réelle de vitre | non mesuré (pas de vidéo locale fournie) | comportement comparé à la physique publiée (méandres S 3 à 6 cm, confluences, perles) |
+
+Reste ouvert : jalon **7.1** terminé (7.1a, 7.1b, 7.1c). Suites possibles : **7.3** (image : formes, buée, relief des traînées, facettes Web), **7.4** (poids Web), **7.6** (boue) ou remesure `plant × 50` machine au calme.

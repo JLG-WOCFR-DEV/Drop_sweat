@@ -43,5 +43,15 @@ export const PRESETS: Record<string, Partial<DropParams>> = {
     pinRadius: 1.5, wetPinScale: 0.6, filmThickness: 3e-6, dryTime: 20, wanderAmp: 0.2, wetAttract: 0.4, evaporation: 0,
     hangRadius: 2.4,
   },
+  // pluie sur vitre verticale (lot 7.1c) : déviation lente à grande longueur d'onde (méandres en S), gouttes posées
+  // variées, traînées et perles persistantes le long des rigoles
+  glassRain: {
+    mode: 'rain', rainRate: 30, rainDir: [0.08, -0.7, -0.7], rainRadiusMin: 0.45, rainRadiusMax: 1.9,
+    pinRadius: 1.65, wetPinScale: 0.22, stopFactor: 0.75, contactAngle: 68, mobility: 0.12, maxSpeed: 0.6, velTau: 0.04,
+    wanderAmp: 0.35, wanderFreq: 120, wanderSlowAmp: 0.85, wanderSlowFreq: 20, wetAttract: 1.2,
+    filmThickness: 1e-5, trailWidth: 0.75, wetLossReduce: 0.85, dryTime: 16,
+    beadSpacingMin: 2.5, beadSpacingMax: 7, beadFraction: 0.55, beadMinSpeed: 0.02, evaporation: 2e-6,
+    splashBeads: 2,
+  },
 };
 export const PRESET_NAMES = Object.keys(PRESETS);

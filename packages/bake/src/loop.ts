@@ -564,7 +564,8 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
     ...(pose ? { pose: { clip: pose.name, duration: pose.duration, cycles: timing!.cycles } } : {}),
     metersPerUV: opts.metersPerUV ?? 0,
     ...(opts.uvChannel ? { uvChannel: opts.uvChannel } : {}),
-    params: p,
+    // omettre les paramètres lents quand l'amplitude vaut 0 pour garder les fichiers existants identiques à l'octet (lot 7.1c)
+    params: p.wanderSlowAmp !== 0 ? p : (({ wanderSlowAmp: _a, wanderSlowFreq: _f, ...rest }) => rest)(p),
     units: { length: 'm', radius: 'um', time: 'tick' },
   };
   const file: DsweatFile = {

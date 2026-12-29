@@ -37,6 +37,10 @@ export interface DropParams {
   wanderAmp: number;
   /** 1/m */
   wanderFreq: number;
+  /** déviation lente à grande longueur d'onde (défaut 0 : sans effet sur les autres presets, lot 7.1c) */
+  wanderSlowAmp: number;
+  /** 1/m : fréquence spatiale de la déviation lente */
+  wanderSlowFreq: number;
   wetAttract: number;
   /** m/s² */
   wind: [number, number, number];
@@ -115,6 +119,8 @@ export const DEFAULT_PARAMS: DropParams = {
   velTau: 0.05,
   wanderAmp: 0.35,
   wanderFreq: 120,
+  wanderSlowAmp: 0,
+  wanderSlowFreq: 18,
   wetAttract: 0.8,
   wind: [0, 0, 0],
   gustAmp: 0.3,

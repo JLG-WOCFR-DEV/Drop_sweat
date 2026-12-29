@@ -95,7 +95,7 @@ function paramArray(p: DropParams): number[] {
     p.wind[0], p.wind[1], p.wind[2], p.gustAmp, p.gustFreq, p.filmThickness, p.trailWidth, p.wetLossReduce, p.dryTime,
     p.wetCell, p.beadSpacingMin, p.beadSpacingMax, p.beadFraction, p.beadMinSpeed, p.evaporation, p.mergeFactor,
     p.hangRadius, p.detachFraction, p.edgeAngle, p.edgeEscapeSpeed, p.maxFallTime, p.landKeep, p.splashBeads, p.volMin,
-    p.loopDuration,
+    p.loopDuration, p.wanderSlowAmp, p.wanderSlowFreq,
   ];
 }
 
