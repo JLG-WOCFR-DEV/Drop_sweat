@@ -117,8 +117,9 @@ export function applyMud(mesh: Mesh, map: Texture, opts: MudOptions = {}) {
             If(e.greaterThan(0.02), () => {
               const h = mix32(uint(zone).add(uint(step + 1 + i * 16))).toVar();
               const t = tex.sample(p.add(vec2(unit(h), unit(h.shiftRight(uint(16)))))).grad(gx, gy).toVar();
-              const over = float(1).sub(pow(clean, e)).sub(t.r).toVar();
-              const thick = t.g.mul(u.thickness.mul(THICKNESS)).mul(saturate(over.mul(255))).toVar();
+              // milieu de la case de 1/255 où l'ordre est rangé : sinon les premières taches sont à demi posées dès un réglage nul
+              const over = float(1).sub(pow(clean, e)).sub(t.r).sub(0.5 / 255).toVar();
+              const thick = t.g.mul(u.thickness.mul(THICKNESS)).mul(saturate(over.mul(255).add(0.5))).toVar();
               If(thick.greaterThan(out.y), () => { out.y.assign(thick); out.z.assign(t.b); });
               out.x.assign(max(out.x, over));
             });

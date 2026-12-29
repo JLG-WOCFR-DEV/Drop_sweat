@@ -42,8 +42,9 @@ struct FDropSweatMud
 				float2 At2 = P + float2(Unit(H), Unit(H >> 16u));
 				// première ligne de la carte en haut du panneau : V vers le bas
 				float3 T = Map.SampleGrad(Samp, float2(At2.x, -At2.y), float2(GX.x, -GX.y), float2(GY.x, -GY.y)).rgb;
-				float Over = 1.0 - pow(Clean, E) - T.r;
-				float Thick = T.g * Thickness * saturate(Over * 255.0);
+				// milieu de la case de 1/255 où l'ordre est rangé : sinon les premières taches sont à demi posées dès un réglage nul
+				float Over = 1.0 - pow(Clean, E) - T.r - 0.5 / 255.0;
+				float Thick = T.g * Thickness * saturate(Over * 255.0 + 0.5);
 				if (Thick > Out.y) { Out.y = Thick; Out.z = T.b; }
 				Out.x = max(Out.x, Over);
 			}

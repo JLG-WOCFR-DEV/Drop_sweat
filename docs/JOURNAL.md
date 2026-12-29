@@ -4861,3 +4861,27 @@ Contrepartie : à un texel par pixel et plus, les bords sont un peu plus nets, d
 | `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47, aucune erreur de compilation |
 
 Non mesuré : coût GPU (deux opérations de plus, aucune lecture). Test gardé : aucun.
+
+## 2026-12-29 | Correction de 7.6b. Premières taches posées trop tôt
+
+Défaut trouvé au même endroit que les filets : juste sous la limite de hauteur, des taches à demi couvertes, coupées net ou rayées de bandes. Cause : la carte range l'ordre d'impact dans des cases de 1/255 et note le bas de la case. Avec un réglage presque nul, les taches de la première case étaient déjà posées à moitié.
+
+Fait : la comparaison prend le milieu de la case, dans `mud.ts` et `DropSweatMaterialCode.h`. La carte ne change pas.
+
+| Réglage | Part salie avant | après |
+| --- | --- | --- |
+| 0,0001 | 0,0021 | 0,0001 |
+| 0,01 | 0,0120 | 0,0100 |
+| 0,25 | 0,2520 | 0,2510 |
+| 0,9 | 0,9020 | 0,9035 |
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Jupe de Raider, avant et après | réussi | bandes et traits disparus (`tools/raider-trial/out/tenue-2` et `tenue-3`, `ourlet.png`) |
+| Chaussure claire sur le Web, WebGPU et WebGL2 | réussi | mêmes taches, écart moyen de 0,12/255 au plus, aucune erreur de console |
+| `Mud` 0 sur le Web, mur et chaussure, deux moteurs de rendu | réussi | identique au pixel |
+| Films Unreal `mur` et `chaussure`, 15 vues | réussi | écart moyen de 0,72/255 au plus ; entre deux images de suite, 0,48 au plus |
+| `pnpm test`, `typecheck`, `lint` | réussi | 217/217 |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47, aucune erreur de compilation |
+
+Test gardé : aucun.
