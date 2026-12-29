@@ -635,6 +635,46 @@ def pont():
     note('deux_usages', {'sueur_seule': seule, 'sueur': etat(sueur), 'pluie': etat(pluie)})
 
 
+# Lot 7.6c : boue au pied du mur, réglée par la météo (materiau_boue.py d'abord). Mémoire du sol et boue accélérées 20 fois.
+VUES_BOUE = {
+    '3.5m': dict(x=760, y=815, z=165, value=-90, pitch=-22),
+    '1.1m': dict(x=700, y=575, z=70, value=-90, pitch=-25),
+}
+
+
+def boue():
+    """Pluie, éclaircie, orage, puis pluie sous abri : la part salie et le séchage relevés à chaque image."""
+    w = S['world']; console('kerg.Weather.TimeScale 0.05')
+    yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '16'))); yield from cmd('weather', preset='clair', transition=0)
+    yield from cmd('flyto', **VUES_BOUE['3.5m']); yield from wait(18)
+    yield from capture('mur-seul')
+    a = unreal.RaiderDropSweatSupport.spawn_support(w, unreal.Transform(), charger('SM_EssaiPiedMur'), None, None, charger('MI_EssaiBoue'))
+    porteur = a.get_editor_property('carrier')
+    b = unreal.RaiderMudWeather.add_mud_to(porteur); b.set_editor_property('shelter_probe_offset', unreal.Vector(700, 110, 0))
+    yield from wait(2); yield from capture('porteur-propre')
+    suite = []
+    def suivre(phase, duree, vues=()):
+        t0 = S['t']; vues = list(vues)
+        while S['t'] < t0 + duree:
+            yield
+            mid = porteur.get_material(0); v17 = state().get('weather_v17') or {}
+            suite.append([phase, round(S['t'], 3), round(b.get_editor_property('mud'), 4), round(b.get_editor_property('dryness'), 4),
+                          round(mid.get_scalar_parameter_value('DropSweat_Mud'), 4), round(v17.get('rain', -1), 2), round(v17.get('ground_wetness', -1), 2)])
+            if vues and S['t'] - t0 >= vues[0]: yield from capture(f'{phase}-{vues.pop(0)}s')
+    def bilan(phase):
+        s = [x for x in suite if x[0] == phase]
+        note('boue_' + phase, {'debut': s[0], 'fin': s[-1], 'images': len(s), 'saut_max': round(max(abs(y[2] - x[2]) for x, y in zip(s, s[1:]) if y[1] - x[1] < .1), 4),
+                               'materiau_suit': round(max(abs(x[2] - x[4]) for x in s), 4), 'monte': all(y[2] >= x[2] for x, y in zip(s, s[1:])), 'descend': all(y[2] <= x[2] for x, y in zip(s, s[1:])),
+                               'abrite': b.get_editor_property('sheltered'), 'materiaux': b.get_editor_property('materials')})
+    for phase, preset, duree, vues in (('pluie', 'pluie', 26, (5, 11, 24)), ('eclaircie', 'clair', 18, (7, 16)), ('orage', 'orage', 16, (3, 14))):
+        yield from cmd('weather', preset=preset, transition=2); yield from suivre(phase, duree, vues); bilan(phase)
+        yield from cmd('flyto', **VUES_BOUE['1.1m']); yield from wait(2); yield from capture(phase + '-1.1m'); yield from cmd('flyto', **VUES_BOUE['3.5m'])
+    # sous abri : ni salie ni lavée
+    b.set_editor_property('shelter_probe_offset', unreal.Vector(0, 0, 0)); b.set_editor_property('mud', .5); yield from wait(1)
+    yield from suivre('abri', 6); bilan('abri')
+    (OUT / 'boue.json').write_text(json.dumps(suite), encoding='utf-8')
+
+
 # Lot 6.4i : gouttes noires pendant un éclair. Un éclair qui voile l'image est figé, puis chaque suspect est coupé seul.
 def clarte(png, lignes=60):
     """Niveau moyen des premières lignes d'une capture (ciel) ; décodage PNG partiel, sans bibliothèque."""
@@ -690,7 +730,7 @@ def voile():
     unreal.GameplayStatics.set_game_paused(w, False); unreal.GameplayStatics.set_global_time_dilation(w, 1.0)
 
 
-MODES = {'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+MODES = {'boue': boue, 'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

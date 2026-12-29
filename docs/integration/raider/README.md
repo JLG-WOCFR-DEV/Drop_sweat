@@ -21,6 +21,15 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   (le visage `Face` de `BP_Spring_PlayableVisual`) et le raccord sur son acteur. `bRain` faux (sueur) : la météo ne touche
   pas à ces gouttes, le jeu règle leur `Intensity`. Un même acteur peut porter sueur et pluie. `bFollowRain` coupe la
   météo pour tout l'acteur ; `AddDropsTo` ne le modifie pas.
+- `URaiderMudWeather` (lot 7.6c) règle la boue d'un maillage dont un matériau contient `MF_DropSweat_Mud`. À ajouter à l'acteur
+  dans l'éditeur, ou en jeu par `AddMudTo(Mesh)`. Aucune goutte n'est nécessaire.
+  - La pluie sur un sol mouillé (`State().Rain × GroundWetness`) salit peu à peu : `SplashSeconds` (240 s), jusqu'à `MaxMud` (0,8).
+  - Au-dessus de `WashRain` (0,75), elle lave plus qu'elle ne salit : `WashSeconds` (60 s). Préréglages de Raider : la bruine
+    (0,25) et la pluie (0,70) salissent, l'orage (1) lave et laisse environ un cinquième de `MaxMud`.
+  - Sans pluie ou sous abri, la boue garde sa surface, sèche et se fissure : `DrySeconds` (240 s). La pluie la remouille en 8 s.
+  - `ReachCm` (50) est la hauteur des éclaboussures au-dessus du bas du maillage, plus `GroundOffsetCm`.
+  - `Mud` et `Dryness` peuvent être écrits par le jeu, pour un objet déjà sale ou nettoyé.
+  - `kerg.Weather.TimeScale` accélère la boue comme le sol. L'abri suit la même règle que les gouttes (`ShelterProbeOffset`).
 - `ARaiderDropSweatSupport::SpawnSupport(…)` pose un porteur : maillage statique sans collision ni ombre, gouttes, raccord.
   Matériau nul : porteur invisible (gouttes seules) ; sinon porteur visible (film d'eau translucide de l'essai).
 - `DescribeDrops` et `SetDropsVisible` servent aux relevés et aux captures « avec / sans ».
@@ -34,6 +43,10 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   dernière pluie est maintenant gardée pendant `DryAfterRainSeconds` : gouttes et film partent, puis la teinte.
 - **Pierre.** `tools/raider-trial/materiau_pierre.py` duplique le matériau de façade et y insère `MF_DropSweat_Wetness` :
   c'est le modèle à suivre pour un vrai support, à la place du film translucide.
+- **Boue (7.6c).** `tools/raider-trial/materiau_boue.py` montre l'insertion : `MF_DropSweat_Mud` entre la fin du matériau et ses
+  sorties, avant `MF_DropSweat_Wetness` s'il est là. Ne pas l'ajouter au matériau de façade commun : les mêmes morceaux portent
+  les murs intérieurs, qui se saliraient aussi. Prendre un maillage à part au pied du mur, ou brancher `Mask`. Découpe de l'essai :
+  `pnpm bake-cli:cut K57_chunk_0640.glb pied-mur.glb --prim=3 --box-ue=-1250,464,0,1250,466,90`, puis `BOUE_GLB` = ce fichier.
 - **Façade mouillée (6.4g).** Raider assombrit déjà pierre et enduit avec l'humidité du sol, mais peu. Pour que cela se
   voie à 3,5 m : ouvrir `/Game/RaiderV17/Meteo/ExteriorWetness/M_Exterieur_BandesPierre_R1_Wet`, nœud « Base color wet
   scale », entrée `B` : remplacer 0,80 par 0,70, puis enregistrer. Les 5 instances et les 171 emplacements suivent. Reporter

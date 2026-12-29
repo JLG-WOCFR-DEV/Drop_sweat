@@ -4807,3 +4807,30 @@ Fait : le nœud ne calcule que la boue. La couleur et la rugosité du support se
 | `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47, aucune erreur de compilation |
 
 Limite : `Mask` et `Normal` entrent toujours dans la normale. Écrit dans la notice du plugin. Coût GPU non remesuré : mêmes calculs. Test gardé : aucun.
+
+## 2026-12-29 | Lot 7.6c. Boue réglée par la météo de Raider
+
+Fait : `URaiderMudWeather` dans le pont (`docs/integration/raider`), essayé dans la copie de Raider. La pluie sur un sol mouillé salit peu à peu, l'orage lave, et sans pluie ou sous abri la boue sèche et se fissure. Salir et laver sont calculés ensemble, vers leur équilibre : pas de saut, et le résultat ne dépend pas du nombre d'images par seconde. Essai sur 25 m de soubassement découpés dans la façade (`materiau_boue.py`, `--mode boue`).
+
+Relevés à chaque image, temps de la météo accéléré 20 fois :
+
+| Phase | Part salie | Séchage |
+| --- | --- | --- |
+| Pluie (0,70), 26 s | 0 → 0,60, monte toujours | 0,89 → 0 |
+| Éclaircie, 18 s | 0,64 → 0,65 (fin de la pluie), puis stable | 0 → 1 |
+| Orage (1), 16 s | 0,65 → 0,16 | 0,74 → 0 |
+| Orage sous abri, 6 s | 0,46, stable | 0,06 → 0,56 |
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Sauts | réussi | 0,21 par seconde au plus en accéléré, soit 0,01 par seconde en jeu |
+| Matériau contre composant | réussi | écart de 0,001 au plus |
+| Porteur propre contre le mur d'origine, à 3,5 m | réussi | écart moyen 0,50/255 ; 0,37 à 0,40 autour, là où rien ne change. Maximum de 63 sur quelques pixels du porteur |
+| Captures à 3,5 m et 1,1 m (`tools/raider-trial/out/boue-4/planche.png`) | regardé | éclaboussures denses au ras du sol, rares à 50 cm |
+| Mode `pont` (gouttes), deux fonctions communes déplacées | réussi | mêmes valeurs d'abri, de séchage et de sueur. 3 815 gouttes au lieu de 5 832 : niveau 1 au lieu de 0, effet attendu de 7.2d, absent de la copie jusqu'ici |
+
+Échecs corrigés en route : le matériau de l'asset n'est pas celui du niveau (porteur beige) ; `get_lod_material_slot` indisponible en commandlet ; défaut de compilation de `MF_DropSweat_Mud`, corrigé à part. Au premier lancement, Unreal montre son damier sur le porteur pendant la compilation des shaders.
+
+Limites : les morceaux de façade portent aussi des murs intérieurs, donc la boue demande un maillage à part ou un masque. Personnage non fait (bottes, bas de robe). Non mesuré : coût GPU dans Raider, durées réelles jouées sans accélération. Rien n'a été écrit dans le vrai projet.
+
+Tests gardés : aucun, l'essai `--mode boue` sert de contrôle.

@@ -58,6 +58,53 @@ private:
  bool bStarted=false;
 };
 
+// Boue d'un support posé au sol (lot 7.6c) : pilote DropSweat_Mud et DropSweat_MudDryness des matériaux de son maillage qui
+// contiennent MF_DropSweat_Mud. La pluie qui tombe sur un sol mouillé éclabousse et salit peu à peu ; au-dessus de
+// WashRain elle lave plus qu'elle ne salit ; sans pluie, ou sous abri, la boue garde sa surface, sèche et se fissure.
+// Les durées suivent kerg.Weather.TimeScale, comme la mémoire du sol de AV17Weather.
+UCLASS(ClassGroup=(DropSweat),meta=(BlueprintSpawnableComponent))
+class KERGDEMO_API URaiderMudWeather : public UActorComponent {
+ GENERATED_BODY()
+public:
+ URaiderMudWeather();
+ virtual void TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction) override;
+
+ // maillage à salir ; nul : le premier de l'acteur
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") TObjectPtr<UMeshComponent> Target;
+ // part salie que la boue n'atteint jamais tout à fait
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float MaxMud=.8f;
+ // secondes pour salir aux deux tiers de MaxMud (pluie 1, sol trempé), pour laver aux deux tiers (pluie 1), pour sécher
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float SplashSeconds=240.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float WashSeconds=60.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float DrySeconds=240.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float WetSeconds=8.f;
+ // pluie au-dessus de laquelle l'eau lave : le préréglage pluie vaut 0,70, l'orage 1
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float WashRain=.75f;
+ // pluie sous laquelle la boue sèche
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float RainThreshold=.02f;
+ // hauteur des éclaboussures au-dessus du sol, et hauteur du sol au-dessus du bas du maillage au repos (cm)
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float ReachCm=50.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float GroundOffsetCm=0.f;
+ // comme URaiderDropSweatWeather
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") FVector ShelterProbeOffset=FVector::ZeroVector;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float ShelterPollSeconds=.5f;
+
+ // état, modifiable par le jeu (objet déjà sale, objet nettoyé)
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float Mud=0;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="DropSweat") float Dryness=1;
+ UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") bool bSheltered=false;
+ // matériaux réglés au dernier passage : 0 = aucun ne contient MF_DropSweat_Mud
+ UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="DropSweat") int32 Materials=0;
+
+ // Pose ce composant sur l'acteur d'un maillage déjà dans le monde
+ UFUNCTION(BlueprintCallable,Category="DropSweat")
+ static URaiderMudWeather* AddMudTo(UMeshComponent* Mesh);
+private:
+ void Write(UMeshComponent* Mesh);
+ TWeakObjectPtr<AV17Weather> Weather;
+ float PollClock=0,WrittenMud=-1,WrittenDryness=-1;
+};
+
 // Support porteur : un maillage statique posé à l'endroit d'un morceau du décor (vitre, appui), qui porte les gouttes.
 // Matériau nul : porteur invisible, gouttes seules sur la pierre déjà mouillée par Raider ; jamais suspendues hors champ.
 UCLASS()

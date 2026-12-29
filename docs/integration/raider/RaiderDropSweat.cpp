@@ -10,6 +10,17 @@
 #include "Serialization/JsonWriter.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/UObjectIterator.h"
+#include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+static AV17Weather* FindWeather(UWorld* World){
+ for(TActorIterator<AV17Weather> It(World);It;++It)return *It;
+ return nullptr;
+}
+// au-dessus du support (centre de ses bornes) : le tracé part hors du maillage porteur, qui n'a pas de collision
+static FVector ProbeAbove(const UMeshComponent* Mesh,const AActor* Owner){
+ return Mesh?Mesh->Bounds.Origin+FVector(0,0,Mesh->Bounds.BoxExtent.Z+2.0):Owner->GetActorLocation();
+}
 
 URaiderDropSweatWeather::URaiderDropSweatWeather(){
  PrimaryComponentTick.bCanEverTick=true;
@@ -32,9 +43,7 @@ void URaiderDropSweatWeather::Apply(){
 
 void URaiderDropSweatWeather::TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction){
  Super::TickComponent(Dt,TickType,ThisTickFunction);
- if(!Weather.IsValid()){
-  for(TActorIterator<AV17Weather> It(GetWorld());It;++It){Weather=*It;break;}
- }
+ if(!Weather.IsValid())Weather=FindWeather(GetWorld());
  bWeatherFound=Weather.IsValid();
  if(!bWeatherFound)return;
  TInlineComponentArray<UDropSweatComponent*> Comps(GetOwner());
@@ -43,10 +52,7 @@ void URaiderDropSweatWeather::TickComponent(float Dt,ELevelTick TickType,FActorC
  PollClock-=Dt;
  if(PollClock<=0){
   PollClock=ShelterPollSeconds;
-  // au-dessus du support (centre de ses bornes) : le tracé part hors du maillage porteur, qui n'a pas de collision
-  const UMeshComponent* Mesh=Comps[0]->GetTargetMeshComponent();
-  const FVector P=(Mesh?Mesh->Bounds.Origin+FVector(0,0,Mesh->Bounds.BoxExtent.Z+2.0):GetOwner()->GetActorLocation())+ShelterProbeOffset;
-  bSheltered=Weather->IsSheltered(P);
+  bSheltered=Weather->IsSheltered(ProbeAbove(Comps[0]->GetTargetMeshComponent(),GetOwner())+ShelterProbeOffset);
  }
  const bool bDry=bSheltered||Rain<RainThreshold;
  const float Seconds=bDry?(bSheltered?DryUnderShelterSeconds:DryAfterRainSeconds):WetSeconds;
@@ -122,6 +128,55 @@ int32 URaiderDropSweatWeather::SetDropsVisible(UObject* WorldContext,bool bVisib
   It->SetVisibility(bVisible,false);++N;
  }
  return N;
+}
+
+URaiderMudWeather::URaiderMudWeather(){
+ PrimaryComponentTick.bCanEverTick=true;
+ PrimaryComponentTick.TickGroup=TG_PrePhysics;
+}
+
+void URaiderMudWeather::TickComponent(float Dt,ELevelTick TickType,FActorComponentTickFunction* ThisTickFunction){
+ Super::TickComponent(Dt,TickType,ThisTickFunction);
+ if(!Target)Target=GetOwner()->FindComponentByClass<UMeshComponent>();
+ if(!Weather.IsValid())Weather=FindWeather(GetWorld());
+ if(!Target||!Weather.IsValid())return;
+ const bool bPoll=(PollClock-=Dt)<=0;
+ if(bPoll){PollClock=ShelterPollSeconds;bSheltered=Weather->IsSheltered(ProbeAbove(Target,GetOwner())+ShelterProbeOffset);}
+ static const IConsoleVariable* TimeScale=IConsoleManager::Get().FindConsoleVariable(TEXT("kerg.Weather.TimeScale"));
+ const float Step=Dt/FMath::Max(TimeScale?TimeScale->GetFloat():1.f,.001f);
+ const float Rain=bSheltered?0.f:Weather->State().Rain;
+ // salir et laver en même temps : la boue tend vers l'équilibre des deux, sans saut et sans dépendre du pas de temps
+ const float Splash=Rain*Weather->State().GroundWetness/FMath::Max(SplashSeconds,.01f);
+ const float Wash=FMath::Clamp((Rain-WashRain)/FMath::Max(1.f-WashRain,.01f),0.f,1.f)/FMath::Max(WashSeconds,.01f);
+ if(Splash+Wash>0)Mud=FMath::Lerp(MaxMud*Splash/(Splash+Wash),Mud,FMath::Exp(-(Splash+Wash)*Step));
+ const bool bDry=Rain<RainThreshold;
+ Dryness=FMath::FInterpConstantTo(Dryness,bDry?1.f:0.f,Step,1.f/FMath::Max(bDry?DrySeconds:WetSeconds,.01f));
+ // au relevé d'abri aussi : le jeu a pu remplacer un matériau
+ if(bPoll||FMath::Abs(Mud-WrittenMud)>.001f||FMath::Abs(Dryness-WrittenDryness)>.002f)Write(Target);
+}
+
+void URaiderMudWeather::Write(UMeshComponent* Mesh){
+ static const FName MudName(TEXT("DropSweat_Mud")),DryName(TEXT("DropSweat_MudDryness")),ReachName(TEXT("DropSweat_MudReach")),GroundName(TEXT("DropSweat_MudGround"));
+ WrittenMud=Mud;WrittenDryness=Dryness;Materials=0;
+ const float Ground=(Mesh->CalcBounds(FTransform::Identity).GetBox().Min.Z+GroundOffsetCm)*.01f;
+ for(int32 i=0;i<Mesh->GetNumMaterials();++i){
+  UMaterialInterface* M=Mesh->GetMaterial(i);float V;
+  if(!M||!M->GetScalarParameterValue(MudName,V))continue;
+  UMaterialInstanceDynamic* D=Cast<UMaterialInstanceDynamic>(M);
+  if(!D)D=Mesh->CreateDynamicMaterialInstance(i,M);
+  D->SetScalarParameterValue(MudName,Mud);D->SetScalarParameterValue(DryName,Dryness);
+  D->SetScalarParameterValue(ReachName,ReachCm*.01f);D->SetScalarParameterValue(GroundName,Ground);
+  ++Materials;
+ }
+}
+
+URaiderMudWeather* URaiderMudWeather::AddMudTo(UMeshComponent* Mesh){
+ if(!Mesh||!Mesh->GetOwner())return nullptr;
+ URaiderMudWeather* W=NewObject<URaiderMudWeather>(Mesh->GetOwner(),NAME_None,RF_Transient);
+ W->Target=Mesh;
+ W->RegisterComponent();
+ Mesh->GetOwner()->AddInstanceComponent(W);
+ return W;
 }
 
 ARaiderDropSweatSupport::ARaiderDropSweatSupport(){
