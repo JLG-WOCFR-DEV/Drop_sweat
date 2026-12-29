@@ -266,3 +266,20 @@ describe('fond lu par les gouttes (6.5f)', () => {
     expect(references.size).toBe(1);
   });
 });
+
+describe('finesse des gouttes (lot 7.3c)', () => {
+  it('maillage fin seulement pour de grosses gouttes à l’écran, sans aller-retour au seuil', () => {
+    const f = new DropField({ maxInstances: 2, quality: 'game' }), g = f.geometry;
+    f.set(0, 0, 0, 0, 0.002, 0, 0, 1, 1, 0, -1, 0, 0, 1, 0, 0, 0);
+    const triangles = (pxPerM: number) => { f.pxPerM = pxPerM; f.commit(1); return g.drawRange.count / 3; };
+    expect(triangles(0)).toBe(96);
+    expect(triangles(2900)).toBe(96); // 5,8 pixels de rayon
+    expect(triangles(3100)).toBe(576);
+    expect(triangles(2900)).toBe(576);
+    expect(triangles(2500)).toBe(96);
+    const index = g.index!, n = g.getAttribute('aDome').count;
+    expect(index.count / 3).toBe(96 + 576);
+    expect(Math.max(...(index.array as Uint16Array))).toBe(n - 1);
+    f.dispose();
+  });
+});

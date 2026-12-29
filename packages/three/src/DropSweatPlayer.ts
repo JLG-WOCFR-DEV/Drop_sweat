@@ -701,9 +701,10 @@ export class DropSweatPlayer {
     const visible = intensity * (1 - dry), frozen = this.frostHold.frost > 0 || this.frostHold.activeCount > 0;
     let n = this.evaluator.evaluate(this.time, visible, this.sampler, this.buf, withImpacts ? prev : undefined, withImpacts ? this.impacts : undefined);
     if (!frozen) n = this.pinch.apply(this.buf, n, visible, this.sampler);
-    if (this.lod === 1 && this.stats.pxPerMm > 0) {
+    const pxPerM = this.field.pxPerM = this.stats.pxPerMm * 1e3 * this.host.matrixWorld.getMaxScaleOnAxis();
+    if (this.lod === 1 && pxPerM > 0) {
       // fondu par taille à l'écran : rayon × smoothstep(min, 2·min, diamètre en pixels) ; rayon à l'échelle de l'hôte
-      const pr = this.buf.posRadius, m = this.buf.misc, pxPerM = this.stats.pxPerMm * 1e3 * this.host.matrixWorld.getMaxScaleOnAxis(), lo = this.lodOpts.dropMinPixels;
+      const pr = this.buf.posRadius, m = this.buf.misc, lo = this.lodOpts.dropMinPixels;
       for (let i = 0; i < n; i++) {
         const x = Math.min(1, Math.max(0, (2 * pr[i * 4 + 3] * pxPerM - lo) / lo));
         m[i * 4] *= x * x * (3 - 2 * x);

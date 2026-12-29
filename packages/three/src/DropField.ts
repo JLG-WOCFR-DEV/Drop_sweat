@@ -1,8 +1,12 @@
 import { Mesh, InstancedBufferAttribute } from 'three/webgpu';
-import { createDropGeometry, INSTANCE_ATTRS } from './dropGeometry.ts';
+import { COARSE_RANGE, createDropGeometry, FINE_RANGE, INSTANCE_ATTRS } from './dropGeometry.ts';
 import { createDropMaterial, type DropMaterialOptions } from './dropMaterial.ts';
 
+/** `studio` : maillage fin pour toutes les gouttes. `game` : maillage fin seulement si une goutte est assez grosse à l'écran */
 export type DropQuality = 'studio' | 'game';
+
+/** rayon à l'écran (pixels) à partir duquel l'octogone du maillage grossier se voit : il s'écarte du cercle de 7,6 % */
+const FINE_PIXELS = 6;
 
 export interface DropFieldOptions extends DropMaterialOptions {
   maxInstances?: number;
@@ -29,12 +33,16 @@ export class DropField extends Mesh {
   /** identifiant de goutte par instance (rempli par le live et le lecteur ; sert au maintien des gouttes gelées) */
   readonly ids: Uint32Array;
   declare material: ReturnType<typeof createDropMaterial>;
+  private readonly quality: DropQuality;
+  /** pixels par mètre du support, écrit par le lecteur et le live : finesse des gouttes en `game` (0 = inconnu, grossier) */
+  pxPerM = 0;
 
   constructor(opts: DropFieldOptions = {}) {
     const max = opts.maxInstances ?? 8192;
-    const q = opts.quality ?? 'studio';
-    const geo = q === 'studio' ? createDropGeometry(6, 14, max) : createDropGeometry(3, 8, max);
+    const geo = createDropGeometry(max);
     super(geo, createDropMaterial(opts));
+    this.quality = opts.quality ?? 'studio';
+    this.useFine(this.quality === 'studio');
     this.maxInstances = max;
     this.frustumCulled = false;
     this.renderOrder = 2;
@@ -48,9 +56,21 @@ export class DropField extends Mesh {
 
   get instanceCount(): number { return (this.geometry as any).instanceCount; }
 
+  private useFine(on: boolean): void {
+    const { start, count } = on ? FINE_RANGE : COARSE_RANGE;
+    this.geometry.setDrawRange(start, count);
+  }
+
   commit(n: number): void {
     const g = this.geometry as any;
     n = Math.min(n, this.maxInstances);
+    if (this.quality === 'game') {
+      let r = 0;
+      for (let i = 0; i < n; i++) r = Math.max(r, this.posRadius[i * 4 + 3]);
+      // marge au retour, pour ne pas changer de maillage à chaque image
+      const fine = g.drawRange.start === FINE_RANGE.start;
+      this.useFine(r * this.pxPerM >= (fine ? FINE_PIXELS * 0.85 : FINE_PIXELS));
+    }
     g.instanceCount = n;
     this.visible = n > 0;
     for (const name of INSTANCE_ATTRS) {

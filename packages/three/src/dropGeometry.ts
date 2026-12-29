@@ -4,12 +4,21 @@ import { InstancedBufferGeometry, InstancedBufferAttribute, BufferAttribute, Dyn
 export const INSTANCE_ATTRS = ['iPosRadius', 'iNormalStretch', 'iDirPend', 'iMisc'] as const;
 export type InstanceAttrName = (typeof INSTANCE_ATTRS)[number];
 
+const RINGS = 6, SECTORS = 24;
+/** premier indice et nombre d'indices de chaque liste de triangles */
+export const COARSE_RANGE = { start: 0, count: 2 * RINGS * SECTORS } as const; // (2 × 6 / 2) × (24 / 3) × 6
+export const FINE_RANGE = { start: COARSE_RANGE.count, count: 12 * RINGS * SECTORS } as const;
+
 /**
  * Dôme unité paramétré : attribut `aDome = (cos az, sin az, s)`.
  * s ∈ [0, 1] : calotte, de l'apex (0) au bord (1) ; s ∈ ]1, 2] : disque de base (posée)
  * ou hémisphère inférieure (goutte en vol). La forme réelle est calculée dans le shader.
+ *
+ * Deux listes de triangles sur les mêmes sommets (lot 7.3c), choisies par `drawRange` : `COARSE_RANGE` (3 anneaux,
+ * 8 secteurs) puis `FINE_RANGE` (6 anneaux, 24 secteurs), pour les gouttes assez grosses à l'écran.
  */
-export function createDropGeometry(rings: number, sectors: number, maxInstances: number): InstancedBufferGeometry {
+export function createDropGeometry(maxInstances: number): InstancedBufferGeometry {
+  const rings = RINGS, sectors = SECTORS;
   const rowsTop = rings; // anneaux de 0 à 1
   const rowsBottom = rings; // anneaux de 1 à 2
   const rows = rowsTop + rowsBottom + 1;
@@ -29,9 +38,9 @@ export function createDropGeometry(rings: number, sectors: number, maxInstances:
     }
   }
   const idx: number[] = [];
-  for (let r = 0; r < rows - 1; r++) {
-    for (let c = 0; c < sectors; c++) {
-      const a = r * cols + c, b = a + 1, d = a + cols, e = d + 1;
+  for (const [dr, dc] of [[2, 3], [1, 1]]) for (let r = 0; r < rows - 1; r += dr) {
+    for (let c = 0; c < sectors; c += dc) {
+      const a = r * cols + c, b = a + dc, d = a + dr * cols, e = d + dc;
       // orientation : face extérieure vers +z au sommet (sens trigonométrique vu de l'extérieur)
       idx.push(a, d, b, b, d, e);
     }

@@ -606,8 +606,12 @@ export class DropSweatLive<S extends LiveSim = DropSim> {
     if (this.disposed) return;
     const st = this.stats;
     const o = this.lodOpts;
+    if (camera) {
+      st.pxPerMm = hostPxPerMm(this.host, camera, this.opts.renderer);
+      this.field.pxPerM = st.pxPerMm * 1e3 * this.host.matrixWorld.getMaxScaleOnAxis();
+    }
     if (o.force !== undefined) this.lod = o.force;
-    else if (camera) { st.pxPerMm = hostPxPerMm(this.host, camera, this.opts.renderer); this.lod = nextLod(this.lod, st.pxPerMm, o); }
+    else if (camera) this.lod = nextLod(this.lod, st.pxPerMm, o);
     st.lod = this.lod;
     const dt = Number.isFinite(deltaSeconds) ? Math.max(0, deltaSeconds) : 0;
     this.trackInertia(dt);

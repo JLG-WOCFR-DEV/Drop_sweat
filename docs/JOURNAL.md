@@ -4725,3 +4725,19 @@ Choix de l'utilisateur, sur captures à 0,3, 1,1 et 3,5 m avec les forces 0, 1 e
 Essais retirés : interpolation sur 4 texels (bords en escalier) ; relief du givre à distance normale (blocs de 2 × 2 pixels) ; relief des petites gouttelettes de buée (points blancs).
 
 Limites : les marches de la carte elle-même restent visibles sur le bord de certaines traînées en gros plan. Non mesuré : aspect dans Raider, givre et vues macro dans Unreal.
+
+## 2026-12-29 | Lot 7.3c. Facettes des gouttes sur le Web
+
+Fait : de près, une goutte Web a 6 anneaux et 24 secteurs au lieu de 3 et 8. Les deux finesses partagent les mêmes sommets : deux listes de triangles dans un seul index, choisies par `setDrawRange`, sans appel de dessin en plus (`dropGeometry.ts`, `DropField.ts`). Le maillage fin sert dès que la plus grosse goutte dépasse 6 pixels de rayon. Au-dessous, l'octogone s'écarte du cercle de moins d'un demi-pixel. Marge de 15 % au retour. Qualité `studio` : toujours fin (avant, 6 et 14). Unreal n'est pas concerné, il a déjà ses propres maillages.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Films `pointe`, `vitre`, `canette`, avant et après, WebGPU | regardé | contours ronds, reflets et pli de la goutte pendante sans cassure |
+| Films `pointe`, `vitre`, `canette`, `givre`, WebGPU et WebGL 2 | réussi | 0 erreur |
+| Film `distance`, 165 images, WebGPU | réussi | image identique dès que la caméra est loin (image 60) ; aucun saut au changement de maillage (écart de 0,08 au plus, pour un niveau de 14,9) |
+| Coût GPU, 1 600 gouttes en gros plan, 2560 × 1440, les deux maillages en alternance | mesuré | WebGPU 0,07 → 0,17 ms ; WebGL 2 0,37 → 0,49 ms. Budget : 0,5 ms |
+| Coût CPU de `commit`, 16 384 gouttes | mesuré | 0,027 ms, recherche de la plus grosse goutte comprise |
+| `pnpm test`, `typecheck`, `lint` | réussi | 217/217, un test ajouté : choix du maillage et marge |
+| `run-material.mjs`, `run-web.mjs`, `run-cycles.mjs`, `pnpm test:diagnostic`, `run-studio.mjs` | réussi | 0 erreur ; Studio 62/62 |
+
+Le choix vaut pour tout le support : une seule grosse goutte proche affine toutes les autres. Non mesuré : coût sur une carte graphique modeste.

@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d, 198 après 7.2e, 200 après 7.1a, 211 après 7.1b, 213 après 7.1c, 216 après 6.4d.3). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d, 198 après 7.2e, 200 après 7.1a, 211 après 7.1b, 213 après 7.1c, 216 après 6.4d.3, 217 après 7.3c). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -194,7 +194,8 @@ Cocher ici, détailler dans le journal.
 | 6.4d.4 Lentille des gouttes pendantes et en vol | fait le 29 décembre : le fond s'inverse dans la goutte (`lens` / `DropSweat_Lens`, 5 par défaut, 1 pour le couper). Gouttes posées inchangées. Prise de film `lentille`, option `--lens` |
 | 6.4e Buée sans quadrillage | fait le 29 décembre : centre libre dans la cellule, 4 cellules lues, mêmes gouttelettes dans les trois rendus. Mesure dans `run-material.mjs` |
 | 7.3a Relief des traînées | fait le 29 décembre : le relief n'avait jamais été visible, il suit maintenant la vraie pente (`filmHeight` / `DropSweat_FilmHeight`, 1 = 0,2 mm). Buée et givre : relief en très gros plan seulement. Options de film `--relief` et `--cam` |
-| **7.3 à 7.6** | **suites possibles :** 7.3 (image : facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 7.3c Facettes des gouttes sur le Web | fait le 29 décembre : maillage fin de près (`COARSE_RANGE` / `FINE_RANGE`, mêmes sommets), choisi par `DropField.commit`. 1 600 gouttes en gros plan : 0,07 → 0,17 ms en WebGPU |
+| **7.4 à 7.6** | **suites possibles :** 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 
