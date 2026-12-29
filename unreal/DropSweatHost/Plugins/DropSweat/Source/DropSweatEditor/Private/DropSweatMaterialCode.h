@@ -24,6 +24,13 @@ struct FDropSweatHash
 		uint W = ((S >> ((S >> 28u) + 4u)) ^ S) * 277803737u;
 		return float((W >> 22u) ^ W) * (1.0 / 4294967296.0);
 	}
+	// finalisation de MurmurHash3 (domaine public), comme `dsMix32` de wetness.ts : mêmes gouttelettes de buée
+	uint Mix(uint V)
+	{
+		V = (V ^ (V >> 16u)) * 0x85ebca6bu;
+		V = (V ^ (V >> 13u)) * 0xc2b2ae35u;
+		return V ^ (V >> 16u);
+	}
 	uint3 Pcg3(uint3 V)
 	{
 		V = V * 1664525u + 1013904223u;
@@ -120,7 +127,8 @@ Absorbed = max(Al, AbsorbMin) * KAbs;
 )HLSL" // coupure : MSVC refuse une chaîne littérale de plus de 16 Ko (C2026) ; les deux morceaux sont accolés
 R"HLSL(
 // buée (figures de souffle, PLAN §13.3) : trois octaves de cellules (1,4, 0,6 et 0,25 mm × FogScale) ; une gouttelette
-// au plus par cellule, qui grossit en √âge ; les grosses n'apparaissent qu'après un temps plus long ; zone sèche de
+// au plus par cellule, placée n'importe où dans la cellule (lot 6.4e), qui grossit en √âge ;
+// les grosses n'apparaissent qu'après un temps plus long ; zone sèche de
 // 1,3 r autour d'une gouttelette pour les octaves plus petites ; sous ~3 à 8 pixels par cellule, la gouttelette fond
 // dans le voile. Sautée intégralement quand MicroDensity, Condensation ou K vaut 0 (lot 7.2a).
 float FogH = 0, Cover = 0, Rim = 0, Veil = 0;
@@ -136,29 +144,43 @@ float FogH = 0, Cover = 0, Rim = 0, Veil = 0;
 	const float ORad[3] = { 0.34, 0.36, 0.38 };
 	const float OT0[3] = { 0.55, 0.2, 0.0 };
 	const float OT1[3] = { 1.0, 0.75, 0.4 };
-	const float OSalt[3] = { 31.7, 17.3, 5.1 };
+	// position en mètres ÷ FogScale, et taille du pixel dans la même unité
+	float2 FogM = UV * (MetersPerUV / FogScale) * float2(UVStretchU, UVStretchV);
+	float2 FogDx = ddx(FogM), FogDy = ddy(FogM);
+	float FogPixel = sqrt(max(dot(FogDx, FogDx), dot(FogDy, FogDy)));
+	const uint KX = 0x9e3779b1u, KY = 0x5f356495u; // impairs : une graine par cellule
 	[unroll] for (int O = 0; O < 3; ++O)
 	{
-		float2 Q = UV * (MetersPerUV / (FogScale * OCell[O])) * float2(UVStretchU, UVStretchV);
-		float2 Cell = floor(Q);
-		float H0 = Hs.H(Cell.x * 157.1 + Cell.y * 311.7 + OSalt[O]);
-		float H1 = Hs.H(Cell.x * 91.3 + Cell.y * 47.9 + OSalt[O] + 7.0);
-		float H2 = Hs.H(Cell.x * 13.7 + Cell.y * 171.3 + OSalt[O] + 3.3);
-		float H3 = Hs.H(Cell.x * 53.9 + Cell.y * 29.1 + OSalt[O] + 11.0);
-		float Present = step(H3, MicroDensity * ODens[O]) * Pres * Free;
-		float Gr = pow(saturate((FAge - RT * OT0[O]) / (RT * (OT1[O] - OT0[O]))), 0.5);
-		float RC = lerp(ORad[O] * 0.45, ORad[O], H2) * Gr;
-		float2 Center = float2(H0, H1) * (1.0 - 2.0 * ORad[O]) + ORad[O];
-		float D = length(frac(Q) - Center) / max(RC, 1e-4);
-		float Fw = max(length(float2(ddx(Q.x), ddx(Q.y))), length(float2(ddy(Q.x), ddy(Q.y))));
-		float Vis = (1.0 - smoothstep(0.12, 0.3, Fw)) * LodMask;
-		float Inside = step(D, 1.0) * step(1e-4, RC) * Present;
-		float Dome = saturate(1.0 - D * D) * Present * Vis;
-		FogH = max(FogH, Dome * RC * FogScale * OCell[O] * 0.7);
+		float2 Q = FogM / OCell[O];
+		float Gr = sqrt(saturate((FAge - RT * OT0[O]) / (RT * (OT1[O] - OT0[O]))));
+		// les 4 cellules les plus proches suffisent : 1,3 r reste sous une demi-cellule
+		float2 Corner = floor(Q - 0.5), Local = Q - Corner;
+		uint2 Id = asuint(int2(Corner));
+		uint Seed = Id.x * KX + Id.y * KY + uint(O + 1);
+		float Dens = MicroDensity * ODens[O];
+		float D2 = 1e6, Dome = 0, Area = 0; // D2 : (distance / rayon)²
+		[unroll] for (int C = 0; C < 4; ++C)
+		{
+			// un octet chacun : centre x et y, rayon, présence
+			uint H = Hs.Mix(Seed + uint(C & 1) * KX + uint(C >> 1) * KY);
+			float4 B = (float4(uint4(H, H >> 8u, H >> 16u, H >> 24u) & 255u) + 0.5) / 256.0;
+			float RC = (B.z * ORad[O] * 0.55 + ORad[O] * 0.45) * Gr;
+			float R2 = RC * RC * step(B.w, Dens); // 0 : pas de gouttelette
+			float2 V = Local - float2(C & 1, C >> 1) - B.xy;
+			float E2 = dot(V, V) / max(R2, 1e-8);
+			D2 = min(D2, E2);
+			Dome = max(Dome, saturate(1.0 - E2) * RC);
+			Area += R2 * (3.14 / 4.0);
+		}
+		float D = sqrt(D2);
+		float Present = Pres * Free;
+		float Vis = (1.0 - smoothstep(0.12, 0.3, FogPixel / OCell[O])) * LodMask;
+		float Inside = step(D, 1.0) * Present;
+		FogH = max(FogH, Dome * Present * Vis * FogScale * OCell[O] * 0.7);
 		Cover = max(Cover, Inside * Vis);
 		Rim = max(Rim, Inside * Vis * smoothstep(0.5, 1.0, D));
-		Unres += Present * (1.0 - Vis) * RC * RC * 3.14;
-		Free *= 1.0 - Present * step(D, 1.3) * step(1e-4, RC);
+		Unres += Present * (1.0 - Vis) * Area;
+		Free *= 1.0 - Present * step(D, 1.3);
 	}
 	// voile : gouttelettes sous le pixel ; se forme en ~0,15 T après le passage d'une goutte ; buée dense seulement
 	Veil = Pres * smoothstep(0.2, 0.5, MicroDensity) * saturate(FAge / (RT * 0.15)) * min(0.55 + Unres * 0.6, 1.0) * (1.0 - Cover) * FogVeil;

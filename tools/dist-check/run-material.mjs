@@ -37,7 +37,7 @@ try {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     await page.goto(`http://127.0.0.1:${server.address().port}/material.html${mode === 'webgl2' ? '?webgl=1' : ''}`);
     await page.waitForFunction(() => window.__ready === true, null, { timeout: 60e3 });
-    const r = await page.evaluate(async () => ({ backend: window.__material.backend, cases: await window.__material.run(), clocks: await window.__material.clocks(), reads: await window.__material.mapReads(), drops: await window.__material.drops() }));
+    const r = await page.evaluate(async () => ({ backend: window.__material.backend, cases: await window.__material.run(), clocks: await window.__material.clocks(), reads: await window.__material.mapReads(), drops: await window.__material.drops(), fog: await window.__material.fog() }));
     if (r.backend !== mode) throw new Error(`${mode} demandé, ${r.backend} obtenu`);
     const lines = Object.entries(r.cases).map(([name, c]) => {
       // écarts en 1/255 (linéaire) ; `wetMax` prouve que l'humidité agit bien quand elle n'est pas nulle
@@ -58,6 +58,10 @@ try {
     if (!floatOk) failed++;
     lines.push(`  ${scaleOk ? 'ok    ' : 'ÉCHEC '} support × 10 vu 10 fois plus loin : ${d.scaled} pixels changés sur ${d.drops}`);
     lines.push(`  ${floatOk ? 'ok    ' : 'ÉCHEC '} gravité nulle : ${d.weightless} pixels de gouttes`);
+    // lot 6.4e : gouttelettes de buée sans trame visible (31, 223 et 883 fois le bruit avant ce lot)
+    const g = r.fog, gridOk = g.lines.every((x) => x < 6);
+    if (!gridOk) failed++;
+    lines.push(`  ${gridOk ? 'ok    ' : 'ÉCHEC '} buée sans trame : ${g.lines.map((x) => x.toFixed(1)).join(', ')} fois le bruit (6 au plus) ; scintillement ${(g.shimmer * 100).toFixed(2)} %, moyenne ${g.mean.toFixed(4)}, ${g.ms.toFixed(3)} ms`);
     if (errors.length) failed++;
     console.log(`${mode}\n${lines.join('\n')}${errors.length ? `\n  erreurs : ${errors.slice(0, 3).join(' | ')}` : ''}`);
   }));

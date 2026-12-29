@@ -4669,3 +4669,29 @@ Fait : une goutte pendante ou en vol montre le fond à l'envers. Le décalage de
 - Premier banc Unreal : 0,8 puis 1,1 ms pour les gouttes, au lieu de 0,2. Le poste était chargé ; la mesure en alternance l'a montré.
 
 Limites : la goutte ne montre que ce que l'écran montre, objets proches de la caméra compris. Devant un fond noir, une partie de la goutte devient noire. Les facettes du maillage Web `game` se voient en gros plan (7.3c). Constaté : pour un même numéro d'image, le film Unreal a une image d'avance sur le film Web. Non mesuré : aspect dans Raider, coût GPU sur le Web.
+
+## 2026-12-29 | Lot 6.4e. Buée sans trame visible
+
+Fait : le centre d'une gouttelette de buée tombe n'importe où dans sa cellule, et le shader regarde les 4 cellules les plus proches (`wetness.ts`, `DropSweatMaterialCode.h`). La recherche est exacte : la zone sèche fait au plus 0,494 cellule. C'est l'étape 4 de la fiche, faite directement : le tirage uniforme efface la trame, les étapes 1 à 3 ne servent plus. Un hachage entier de 32 bits par cellule remplace quatre hachages de nombres à virgule. Rayons et densités inchangés.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Énergie de l'image à la période de la cellule, 1,4, 0,6 et 0,25 mm, en fois le bruit | réussi | avant 78, 760 et 2 770 ; après 2,1, 0,6 et 1,9. Même valeur en WebGPU et WebGL 2 |
+| Travelling lent, écart entre images décalées de 0,3 pixel | réussi | 1,18 % avant, 1,12 % après |
+| Luminosité moyenne de la buée | réussi | 0,2473 avant, 0,2475 après |
+| Coût GPU Web, buée plein écran en 2560 × 1440, trois variantes alternées dans la même page, 20 couches | réussi | WebGPU 0,078 → 0,114 ms, soit +0,036 ; WebGL 2 0,068 → 0,111 ms, soit +0,044. Limite : 0,05 |
+| Coût GPU Unreal, `ledge`, micro 0,6, buée 1, 4 paires alternées | réussi | 2,925 à 2,936 ms avant, 2,926 à 2,934 ms après |
+| Films `canette` et `vitre`, 24 images, trois rendus | regardé | plus de rangées, mêmes gouttelettes partout, traînées nettes ; vitre sans buée inchangée à l'œil |
+| `pnpm test`, `typecheck`, `lint` | réussi | 216/216 |
+| `run-material.mjs`, `run-web.mjs`, `pnpm test:diagnostic`, `run-studio.mjs` | réussi | 0 erreur ; Studio 62/62 |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47 ; seuls `MF_DropSweat_Wetness` et `M_DropSweat_DemoHost` gardés |
+
+Le contrôle de régularité reste dans `run-material.mjs` : échec au-dessus de 6 fois le bruit.
+
+Échecs en route :
+
+- Première version, `pcg3d` par cellule : +0,073 ms en WebGPU, au-dessus de la limite. Un seul mot haché par cellule, un octet par valeur, des distances au carré et la taille du pixel calculée une fois ont ramené le coût sous la limite.
+- Premier banc Unreal inutilisable : un calcul d'un autre projet tenait 11,7 Go de mémoire vidéo, 590 ms par image. Refait poste calme.
+- Un commentaire du HLSL est recopié dans l'asset : le changer impose de relancer `-Content`.
+
+Constaté, déjà présent avant ce lot : une grosse goutte prend parfois la couleur d'un seul trou de buée situé derrière elle et devient toute rouge sur la canette. Non mesuré : aspect dans Raider, ralenti complet.

@@ -32,7 +32,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
-| Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 4 lectures de la carte par pixel) |
+| Matériau de l'hôte conservé (Web) | `node tools/dist-check/run-material.mjs [--skip-build]` (20 contrôles, écart ≤ 1/255 à humidité nulle, puis shader comparé à la référence TypeScript : 144 valeurs ; 4 lectures de la carte par pixel ; buée sans trame, 6 fois le bruit au plus) |
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Détachements d'une boucle | `node --experimental-strip-types --no-warnings tools/plant/detach-stats.ts <f.dsweat>` : gouttes jetées, pendantes avec reliquat, attente avant la chute ; `--essai '{"hangRadius":1.9}'` bake la plante en mémoire |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
@@ -163,7 +163,7 @@ Cocher ici, détailler dans le journal.
 | 6.5d Unreal, pose | fait (23 décembre) : personnages évalués en même temps, en tâche de fond. Composant à 10 personnages, 3,5 → 1,2 ms ; image identique |
 | 6.5e Web, humidité | fait (23 décembre) : calcul recopié quatre fois par three, puis buée et givre calculés sans servir. 50 plantes, 1,1 → 0,12 ms de GPU en WebGPU ; image identique |
 | 6.6a Projet enregistré | fait (23 décembre) : `.dsproj.json`, Ctrl+S et Ctrl+O ; même fichier baké après réouverture, à l'octet près |
-| 6.4c à 6.4f Effets optionnels | reste de 6.4e en 7.3 ; 6.4c et 6.4f si la recette le demande |
+| 6.4c à 6.4f Effets optionnels | 6.4e fait ; 6.4c et 6.4f si la recette le demande |
 | 6.6b Annuler et rétablir | fait (23 décembre) : Ctrl+Z, Ctrl+Maj+Z, Ctrl+Y ; un geste, une entrée |
 | 6.6c Comparaison A/B | fait (23 décembre) : rideau A \| B, touche C ; A contre A nul au pixel près |
 | 6.9a Modèles et fichiers quelconques | fait (25 décembre) : os sous une armature, version 0 et nombres non finis refusés |
@@ -192,7 +192,8 @@ Cocher ici, détailler dans le journal.
 | 6.4d.2 Gouttes pendantes sous les feuilles | fait le 29 décembre : `leafRain` avec `edgeEscapeSpeed` 1 et `hangRadius` 1,9. Chutes pendantes de 3 sur 52 à 28 sur 35, attente médiane 3,1 s. Outil `tools/plant/detach-stats.ts`, prise de film `pointe` |
 | 6.4d.3 Col d'une goutte qui se détache | fait le 29 décembre : la goutte reste entière jusqu'à la chute (toujours actif), puis étirement, col et rupture (`pinchTime` / `PinchTime`, 0,04 s par défaut, 0 pour le couper). Passe sur les instances, aucun shader modifié. Liens calculés au chargement du fichier. Option `--pinch` de `film.mjs` |
 | 6.4d.4 Lentille des gouttes pendantes et en vol | fait le 29 décembre : le fond s'inverse dans la goutte (`lens` / `DropSweat_Lens`, 5 par défaut, 1 pour le couper). Gouttes posées inchangées. Prise de film `lentille`, option `--lens` |
-| **7.3 à 7.6** | **suites possibles :** 7.3 (image : buée, relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 6.4e Buée sans quadrillage | fait le 29 décembre : centre libre dans la cellule, 4 cellules lues, mêmes gouttelettes dans les trois rendus. Mesure dans `run-material.mjs` |
+| **7.3 à 7.6** | **suites possibles :** 7.3 (image : relief des traînées, facettes Web), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 

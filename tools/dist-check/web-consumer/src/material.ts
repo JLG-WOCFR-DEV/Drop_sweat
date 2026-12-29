@@ -179,4 +179,59 @@ async function drops() {
   camera.position.set(0, 0, 0.35);
   return { drops: changed(bare, one), scaled: changed(one, ten), weightless: changed(bare, afloat), finite: afloat.every(Number.isFinite) };
 }
-Object.assign(window, { __material: { backend, run, clocks, mapReads, drops }, __ready: true });
+/**
+ * Buée seule sur un plan de 40 mm vu de face (lot 6.4e). `lines` : pour chaque octave de gouttelettes, énergie de l'image à
+ * la période de la cellule, le long des axes, rapportée à celle des autres directions. Sans trame, la valeur est voisine de
+ * 1 (jusqu'à 5 par hasard). `shimmer` : écart moyen entre deux images décalées de 0,3 pixel, gouttelettes vers la limite de
+ * résolution. `ms` : temps par image, GPU occupé en continu.
+ */
+async function fog() {
+  const n = 1024, size = 0.04, cells = [1.4e-3, 0.6e-3, 0.25e-3];
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 1 }));
+  const { source } = wetSourceFromImage(new Uint8Array(4), 1, 1, 10);
+  applyWetness(mesh, source, { metersPerUV: size, microDensity: 0.6 });
+  const sc = new THREE.Scene();
+  sc.add(mesh, new THREE.AmbientLight(0xffffff, 3));
+  const cam = new THREE.OrthographicCamera(-size / 2, size / 2, size / 2, -size / 2, 0, 1);
+  cam.position.z = 0.5;
+  const target = new THREE.RenderTarget(n, n, { type: THREE.HalfFloatType });
+  const shoot = async () => {
+    renderer.setRenderTarget(target);
+    renderer.render(sc, cam);
+    renderer.setRenderTarget(null);
+    const raw = await renderer.readRenderTargetPixelsAsync(target, 0, 0, n, n) as unknown as Uint16Array;
+    return Float32Array.from({ length: n * n }, (_, i) => THREE.DataUtils.fromHalfFloat(raw[i * 4]));
+  };
+  const img = await shoot(), mean = img.reduce((a, b) => a + b, 0) / img.length;
+  const power = (fx: number, fy: number) => {
+    let re = 0, im = 0;
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const v = img[y * n + x] - mean, a = 2 * Math.PI * (fx * x + fy * y);
+      re += v * Math.cos(a); im += v * Math.sin(a);
+    }
+    return re * re + im * im;
+  };
+  const lines = cells.map((c) => {
+    const f = size / c / n;
+    let ring = 0;
+    for (let k = 0; k < 16; k++) { const a = ((k + 0.5) / 16) * Math.PI; ring += power(f * Math.cos(a), f * Math.sin(a)) / 16; }
+    return (power(f, 0) + power(0, f)) / 2 / ring;
+  });
+  // travelling : image de 60 mm, 4 à 5 pixels par cellule de 0,25 mm
+  cam.zoom = 0.7;
+  cam.updateProjectionMatrix();
+  let shimmer = 0, last = await shoot();
+  for (let i = 0; i < 6; i++) {
+    cam.position.x += (0.3 * size) / 0.7 / n;
+    const next = await shoot();
+    for (let k = 0; k < next.length; k++) shimmer += Math.abs(next[k] - last[k]) / next.length / 6;
+    last = next;
+  }
+  const t0 = performance.now();
+  for (let i = 0; i < 400; i++) { renderer.setRenderTarget(target); renderer.render(sc, cam); }
+  await renderer.readRenderTargetPixelsAsync(target, 0, 0, 1, 1);
+  renderer.setRenderTarget(null);
+  return { lines, shimmer: shimmer / mean, mean, ms: (performance.now() - t0) / 400 };
+}
+
+Object.assign(window, { __material: { backend, run, clocks, mapReads, drops, fog }, __ready: true });
