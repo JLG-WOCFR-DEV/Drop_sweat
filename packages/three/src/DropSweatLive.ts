@@ -17,7 +17,7 @@
  * ```
  */
 import { Vector3, Quaternion, Matrix4, AttachedBindMode, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
-import { DropSim, buildProxy, frostGeometryBase, frostSeedFromBase, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy, type FrostBase, type SimListener } from '@drop-sweat/core';
+import { DropSim, buildProxy, computeCornerNormals, frostGeometryBase, frostSeedFromBase, computeExposureRange, hash32, baryPos, DEAD, RUNNING, DT, PRESETS, DEFAULT_PARAMS, type DropParams, type Proxy, type FrostBase, type SimListener } from '@drop-sweat/core';
 import { WetMapRasterizer, encodeMask, metersPerUVOf, MergeBlend, MERGE_GHOST_STRETCH, type MergeBlendSim } from '@drop-sweat/bake';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, maskTextureFromImage, wetSourceFromFloat, type WetnessOptions } from './wetness.ts';
@@ -160,9 +160,19 @@ export class PosedProxy {
   }
 }
 
-/** normale unitaire interpolée au point (t, u, v) à partir des normales de sommet `N` */
-function normalAt(px: Proxy, N: ArrayLike<number>, t: number, u: number, v: number, out: number[]): void {
-  const w = 1 - u - v, a = px.tri[t * 3] * 3, b = px.tri[t * 3 + 1] * 3, c = px.tri[t * 3 + 2] * 3;
+const cornerNormalCache = new WeakMap<Proxy, Float64Array>();
+function cornerNormalsOf(px: Proxy): Float64Array {
+  let cn = cornerNormalCache.get(px);
+  if (!cn) cornerNormalCache.set(px, cn = computeCornerNormals(px));
+  return cn;
+}
+
+/** normale unitaire interpolée au point (t, u, v) : par coin au repos (pliure 60°, lot 7.1b), par sommet en pose */
+function normalAt(px: Proxy, N: ArrayLike<number>, byCorner: boolean, t: number, u: number, v: number, out: number[]): void {
+  const w = 1 - u - v;
+  const a = byCorner ? t * 9 : px.tri[t * 3] * 3;
+  const b = byCorner ? a + 3 : px.tri[t * 3 + 1] * 3;
+  const c = byCorner ? a + 6 : px.tri[t * 3 + 2] * 3;
   const x = w * N[a] + u * N[b] + v * N[c], y = w * N[a + 1] + u * N[b + 1] + v * N[c + 1], z = w * N[a + 2] + u * N[b + 2] + v * N[c + 2];
   const l = Math.hypot(x, y, z) || 1;
   out[0] = x / l; out[1] = y / l; out[2] = z / l;
@@ -179,7 +189,7 @@ export interface LiveAnchorBuffers {
   uv: Float32Array;
 }
 
-function fillGhosts(sim: LiveSim, blend: MergeBlend, field: DropField, n: number, intensity: number, posed: PosedProxy | null, N: ArrayLike<number>, anchors?: LiveAnchorBuffers): number {
+function fillGhosts(sim: LiveSim, blend: MergeBlend, field: DropField, n: number, intensity: number, posed: PosedProxy | null, N: ArrayLike<number>, byCorner: boolean, anchors?: LiveAnchorBuffers): number {
   const px = sim.px, max = field.maxInstances;
   for (const g of blend.ghosts) {
     const f = Math.max(0, blend.progress(g));
@@ -190,7 +200,7 @@ function fillGhosts(sim: LiveSim, blend: MergeBlend, field: DropField, n: number
       posed.offset(g.tri, g.u, g.v, D_); P_[0] += D_[0]; P_[1] += D_[1]; P_[2] += D_[2];
       posed.offset(g.tt, g.tu, g.tv, D_); Q_[0] += D_[0]; Q_[1] += D_[1]; Q_[2] += D_[2];
     }
-    normalAt(px, N, g.tri, g.u, g.v, A_); normalAt(px, N, g.tt, g.tu, g.tv, D_);
+    normalAt(px, N, byCorner, g.tri, g.u, g.v, A_); normalAt(px, N, byCorner, g.tt, g.tu, g.tv, D_);
     let nx = A_[0] + (D_[0] - A_[0]) * f, ny = A_[1] + (D_[1] - A_[1]) * f, nz = A_[2] + (D_[2] - A_[2]) * f;
     const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
     let dx = Q_[0] - P_[0], dy = Q_[1] - P_[1], dz = Q_[2] - P_[2];
@@ -211,7 +221,7 @@ function fillGhosts(sim: LiveSim, blend: MergeBlend, field: DropField, n: number
  * Renvoie le nombre d'instances.
  */
 export function fillFromSim(sim: LiveSim, field: DropField, intensity: number, posed: PosedProxy | null = null, blend: MergeBlend | null = null, anchors?: LiveAnchorBuffers): number {
-  const px = sim.px, N = posed ? posed.vn : sim.vertexNormal;
+  const px = sim.px, byCorner = !posed, N = posed ? posed.vn : cornerNormalsOf(px);
   const posP: ArrayLike<number> = posed ? posed.pos : px.pos;
   const pxTri = px.tri, pxE1 = px.e1, pxE2 = px.e2;
   const pE1 = posed ? posed.e1 : null, pE2 = posed ? posed.e2 : null;
@@ -236,7 +246,8 @@ export function fillFromSim(sim: LiveSim, field: DropField, intensity: number, p
     const px0 = w * posP[a3] + u * posP[b3] + v * posP[c3];
     const py0 = w * posP[a3 + 1] + u * posP[b3 + 1] + v * posP[c3 + 1];
     const pz0 = w * posP[a3 + 2] + u * posP[b3 + 2] + v * posP[c3 + 2];
-    let nx = w * N[a3] + u * N[b3] + v * N[c3], ny = w * N[a3 + 1] + u * N[b3 + 1] + v * N[c3 + 1], nz = w * N[a3 + 2] + u * N[b3 + 2] + v * N[c3 + 2];
+    const na = byCorner ? t * 9 : a3, nb = byCorner ? na + 3 : b3, nc = byCorner ? na + 6 : c3;
+    let nx = w * N[na] + u * N[nb] + v * N[nc], ny = w * N[na + 1] + u * N[nb + 1] + v * N[nc + 1], nz = w * N[na + 2] + u * N[nb + 2] + v * N[nc + 2];
     const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
     const i3 = i * 3;
     let vx = velA[i3], vy = velA[i3 + 1], vz = velA[i3 + 2];
@@ -269,7 +280,7 @@ export function fillFromSim(sim: LiveSim, field: DropField, intensity: number, p
     ms[o] = fade; ms[o + 1] = 0; ms[o + 2] = seed; ms[o + 3] = running ? Math.min(0.45, sp * 3) : 0;
     n++;
   }
-  if (blend && blend.ghosts.length) n = fillGhosts(sim, blend, field, n, intensity, posed, N, anchors);
+  if (blend && blend.ghosts.length) n = fillGhosts(sim, blend, field, n, intensity, posed, N, byCorner, anchors);
   const arcUsed = sim.arcUsed;
   if (arcUsed > 0) {
     const arcAlive = sim.arcAlive, arcRank = sim.arcRank, arcVol = sim.arcVol, arcTri = sim.arcTri, arcId = sim.arcId, tick = sim.tick;

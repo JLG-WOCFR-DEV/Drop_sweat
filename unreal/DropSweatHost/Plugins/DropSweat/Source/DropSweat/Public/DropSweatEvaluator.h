@@ -40,6 +40,8 @@ private:
 	TArray<FVector3f> Positions;
 	TArray<uint32> Indices;
 	TArray<double> VertexNormals;
+	/** normales par coin de triangle (3 par triangle, 9 doubles, lot 7.1b : pliure 60°, dot > 0,5) */
+	TArray<double> CornerNormals;
 };
 
 struct FDropSweatSpace;

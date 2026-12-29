@@ -197,6 +197,20 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
 
   let recording = true; // accepte de nouvelles naissances
   const raster = opts.wetRes && px.cornerUV ? new WetMapRasterizer(px, opts.wetRes, opts.wetRes, 0.002) : null;
+  // en boucle approchée, les dépôts sont mis en tampon par blocs puis rastérisés uniquement sur la fenêtre gardée de
+  // chaque piste (lot 7.1b piste 6a : aucun dépôt fantôme issu d'une période supprimée)
+  const DEP_CHUNK = 65536;
+  interface DepChunk { tr: Int32Array; rel: Int32Array; x: Float64Array; y: Float64Array; z: Float64Array; r: Float64Array; len: number; }
+  const depChunks: DepChunk[] = [];
+  const pushDep = (tr: number, rel: number, x: number, y: number, z: number, r: number) => {
+    let ch = depChunks[depChunks.length - 1];
+    if (!ch || ch.len === DEP_CHUNK) {
+      ch = { tr: new Int32Array(DEP_CHUNK), rel: new Int32Array(DEP_CHUNK), x: new Float64Array(DEP_CHUNK), y: new Float64Array(DEP_CHUNK), z: new Float64Array(DEP_CHUNK), r: new Float64Array(DEP_CHUNK), len: 0 };
+      depChunks.push(ch);
+    }
+    const i = ch.len++;
+    ch.tr[i] = tr; ch.rel[i] = rel; ch.x[i] = x; ch.y[i] = y; ch.z[i] = z; ch.r[i] = r;
+  };
 
   const pushKey = (tr: number) => {
     kTrack.push(tr); kTick.push(sTick[tr] - trT0[tr]); kRad.push(sRad[tr]); kTri.push(sTri[tr]); kU.push(sU[tr]); kV.push(sV[tr]);
@@ -309,13 +323,15 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
       openArcs--;
     },
     onDeposit(x, y, z, r, tick, drop) {
-      // dépôts des seules gouttes enregistrées, sur toute leur piste : la carte montre exactement les traînées des
-      // gouttes du fichier (une piste raccordée au-delà de T laisse sa traînée à τ = t mod T, une goutte héritée
-      // absente du fichier n'en laisse pas)
-      if (!raster || trackOf[drop] < 0) return;
+      // dépôts des seules gouttes enregistrées : en boucle exacte, rastérisés au fil de l'eau ; en boucle approchée,
+      // mis en tampon et rejoués seulement sur la fenêtre conservée [pl.t0, pl.t1[ de chaque piste (lot 7.1b piste 6a)
+      if (!raster) return;
+      const tr = trackOf[drop];
+      if (tr < 0) return;
       const rel = tick + 1 - start;
       if (rel < 1) return;
-      raster.deposit(x, y, z, r, rel / TICK_RATE); // instants croissants ; ramenés modulo T à l'encodage
+      if (exact) raster.deposit(x, y, z, r, rel / TICK_RATE);
+      else pushDep(tr, rel, x, y, z, r);
     },
   };
   sim.listener = listener;
@@ -511,6 +527,20 @@ export function bakeLoop(px: Proxy, params: Partial<DropParams>, opts: BakeOptio
   // carte d'humidité
   let wetMap: DsweatFile['wetMap'] = null, wetMean = 0;
   if (raster) {
+    if (!exact && depChunks.length) {
+      const keepT0 = new Int32Array(trT0.length).fill(-1);
+      const keepT1 = new Int32Array(trT0.length).fill(-1);
+      for (const pl of plan) { keepT0[pl.tr] = pl.t0; keepT1[pl.tr] = pl.t1; }
+      for (const ch of depChunks) {
+        for (let i = 0; i < ch.len; i++) {
+          const tr = ch.tr[i], rel = ch.rel[i];
+          if (keepT0[tr] >= 0 && rel >= keepT0[tr] && rel < keepT1[tr]) {
+            raster.deposit(ch.x[i], ch.y[i], ch.z[i], ch.r[i], rel / TICK_RATE);
+          }
+        }
+      }
+      depChunks.length = 0;
+    }
     raster.applyDilation();
     const { image, mean } = encodeWetMap(raster, T / TICK_RATE, p.dryTime);
     wetMap = image; wetMean = mean;

@@ -10,16 +10,16 @@ Rien ici ne bloque la livraison B. Chaque lot s'ouvre après la décision 6.7, d
 
 **7.1a, sans changer d'empreinte.** fait le 29 décembre : direction nulle traitée à part dans `raycast` (`packages/core/src/mesh/bvh.ts` et `crates/drop-sweat-sim/src/proxy.rs`, module WASM reconstruit) pour éviter `0 × Infinity = NaN` sur les bords des boîtes alignées aux axes, et sortie rapide sur direction `(0, 0, 0)`. Toutes les empreintes `golden` (5 cas + 2 `.dsweat`) et les boucles de démonstration (`ledge-storm`, `glass-rain`, `can-condensation`) restent identiques à l'octet ; parité TS / WASM exacte vérifiée sur pluie verticale et plans alignés. Livré seul.
 
-**7.1b, avec changement.** Pour chaque ligne : un test qui échoue d'abord, puis l'effet compté sur la plante, le rebord et le personnage. Une ligne sans effet mesurable est abandonnée.
+**7.1b, avec changement.** fait le 29 décembre (accord Q8, anciennes boucles archivées dans `tools/archive/7f2af59/`). Les 6 pistes sont prouvées par un test qui échoue d'abord, implémentées en TypeScript, Rust/WASM (`136,8 Ko`) et Unreal C++, puis vérifiées par `pnpm validate:physics` (41/41, parité TS / WASM exacte), `pnpm verify` (211 tests), `unreal/build.ps1 -Build -Content -Test` (46/46) et `run-web.mjs` (WebGPU et WebGL 2, 0 erreur).
 
 | Piste | État |
 |---|---|
-| Goutte qui tombe d'un bord libre : l'arc part le long de la normale du triangle, pas vers l'extérieur du bord (`sim.ts:738`) | lu ; conséquence non prouvée |
-| Détachement partiel : le reliquat garde le rayon, `D` et `pend` d'avant jusqu'à la fin du tick (`sim.ts:480-505`) | lu ; un tick de retard, effet sans doute faible |
-| Goutte retenue au bord d'un surplomb : elle reste « en glisse » et oscille sans avancer (464 des 847 gouttes en glisse de la plante). Le dessin le cache depuis 6.4d.1, la position tremble encore d'environ 1 mm | mesuré le 25 décembre |
-| Normales lissées à travers les deux faces d'une feuille mince | non contrôlé |
-| `parent[b]` après réutilisation d'un indice, `buildSites` trop dense sous un masque étroit, `merge()` avec `mergeFactor > 1` | non contrôlé |
-| Boucle approchée : dépôts des périodes supprimées restés dans la carte ; frôlements qui chassent une vraie traînée (`WetMapRasterizer.ts`) ; direction au raccord | non contrôlé, sauf la règle des frôlements, lue |
+| Goutte qui tombe d'un bord libre : décalage initial de l'arc le long de `edgeOut` plutôt que `n` quand `g·edgeOut > g·n` (`sim.ts`, `sim.rs`) | fait (test `sim.test.ts`) |
+| Détachement partiel : recalcul immédiat de `a`, `D` et `pend` avant l'hystérésis du même tick (`sim.ts`, `sim.rs`) | fait (`character` : 45 → 0 faux ticks `RUNNING`) |
+| Goutte retenue sur une arête vive ou une pointe : projection de la composante bloquée hors de `t`, blocage sur la face la plus descendante sans aller-retour, arrêt net sur pointe en V (`blocked >= 2`) et passage en `HANGING` / `PINNED` d'après la nouvelle face (`sim.ts`, `sim.rs`) | fait (`plant-leafrain.dsweat` : pistes ping-pong `46 → 0`, clés ping-pong `40 677 (64,4 %) → 0`, bascules dessus/dessous `17 204 → 64`, clés totales `63 147 → 8 663` (-86,3 %), pistes `4 151 → 568`, poids `5 824 → 4 887 Ko` ; `plant × 50` UE : `written 1 594 → 394` (-75 %), `runs 500 → 183` (-63 %), `update_ms 0,244 → 0,14 ms` (-44 %)) |
+| Normales de coin avec seuil de pli à 60° (`dot > 0,5`) sur les feuilles minces (`ProxySampler`, `DropSweatLive`, `FDropSweatProxySurface`) | fait (`plant` : 534 sommets à faces opposées, 2 267 / 15 534 triangles redressés) |
+| `parent[b]` vidé dans `kill()`, `buildSites` calé sur la surface masquée `acc`, `merge()` à pas `2 · rRef · max(1, mergeFactor)` (`sim.ts`, `sim.rs`) | fait (`parent` périmé/réutilisé `21/39` plante, `50/77` corniche, `14/24` personnage → `0/0` ; masque 10 % : densité `1,50× → 1,00×` ; `character-sweat-mask` `-718 Ko`, `sphere-sweat-mask` `-152 Ko`) |
+| Boucle approchée : dépôts des périodes supprimées filtrés avant rastérisation (`loop.ts`), règle des frôlements conservant les vraies traînées (`WetMapRasterizer.ts`), `lastDir` et `segTag` indexés par emplacement stable au raccord (`evaluator.ts`, `DropSweatEvaluator.cpp`) | fait (sauts de direction au raccord : `plant 4 → 0`, `character-sweat-mask 1 → 0`, `glass-rain 1 → 0`) |
 
 **7.1c, vitre.** Constat de 6.7 : coulures presque droites, gouttes fixes trop rondes, trace à peine visible. Ajouter une déviation lente, à grande longueur d'onde, réglée par preset et nulle par défaut. Comparer à une vraie vidéo de vitre. Comme le défaut vaut 0, seules les boucles de pluie sur vitre changent.
 

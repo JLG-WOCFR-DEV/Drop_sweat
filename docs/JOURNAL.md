@@ -4490,3 +4490,44 @@ Constaté :
 | Boucles `ledge-storm`, `glass-rain`, `can-condensation` | réussi | SHA-256 identiques à l'octet avant et après |
 
 Reste ouvert : lot suivant dans l'ordre, **7.1b** (prouver un à un les défauts du solveur avant toute régénération unique de `golden`, sous réserve de l'accord Q8).
+
+## 2026-12-29 | Lot 7.1b. Corrections groupées du solveur, du bake et des évaluateurs, nouvelle référence unique
+
+Fait : après audit chiffré de chaque piste et accord Q8 de l'utilisateur, les 6 pistes de `docs/etape6/7-suite.md` ont été prouvées par 10 tests qui échouaient d'abord, puis corrigées en TypeScript, Rust/WASM (`packages/sim-wasm/wasm/drop_sweat_sim.wasm`, 136,8 Ko), bake, évaluateurs Web et Unreal C++. Les 16 anciennes boucles et références ont été archivées dans `tools/archive/7f2af59/` avant l'unique régénération de `pnpm golden`, `pnpm assets` et `unreal/build.ps1 -Build -Content -Test`.
+
+Corrections appliquées :
+- **Piste 1 (bord libre)** : dans `detach()` (`sim.ts`, `sim.rs`), le décalage initial `arcP0` suit `edgeOut * h` au lieu de `n * h` quand `edgeOut != 0` et `g·edgeOut > g·n`.
+- **Piste 2 (détachement partiel)** : dans `move()` (`sim.ts`, `sim.rs`), le rayon `a`, `D` et `pend` du reliquat sont recalculés tout de suite avant le test d'hystérésis (`character` : `45 → 0` faux ticks `RUNNING`).
+- **Piste 3 (arête vive et pointe de feuille)** : dans `move()` et `walk()` (`sim.ts`, `sim.rs`), la composante bloquée le long de `edgeOut` est retirée de la force tangente `t` ; une arête vive convexe sous `edgeEscapeSpeed` dont `g_nb · q <= 0` retient la goutte sur la face la plus descendante sans aller-retour dessus/dessous ; deux arêtes bloquantes dans un même pas (`blocked >= 2`, pointe en V) annulent la vitesse ; quand la vitesse restante après `walk()` tombe sous `5 %`, la goutte passe en `HANGING` ou `PINNED` d'après la normale et le `edgeOut` de sa nouvelle face.
+- **Piste 4 (feuilles minces)** : normales de coin calculées avec un seuil de pli à 60° (`dot > 0,5`) dans `ProxySampler` (`packages/format/src/evaluator.ts`), `DropSweatLive` (`computeCornerNormals` dans `sim.ts` / `DropSweatLive.ts`) et `FDropSweatProxySurface` (`DropSweatEvaluator.h/.cpp`), sans modifier `SkinnedSampler` ni les maillages lisses (`plant` : 534 sommets à faces opposées, 2 267 / 15 534 triangles redressés).
+- **Piste 5 (`parent`, `buildSites`, `merge`)** : `kill()` vide `parent[b] = -1` pour les perles filles (`21/39` plante, `50/77` corniche, `14/24` personnage → `0/0`) ; `buildSites()` calcule `want` sur l'aire masquée `acc` (masque 10 % : densité `1,50× → 1,00×`) ; `merge()` utilise `cell = 2 · rRef · max(1, mergeFactor)`.
+- **Piste 6 (boucle approchée et raccord)** : `bakeLoop` (`loop.ts`) ne rastérise que les dépôts des périodes conservées ; `WetMapRasterizer` n'évince pas une vraie traînée par un frôlement plus faible ; `lastDir` et `segTag` (`evaluator.ts`) ainsi que `LastDir` (`DropSweatEvaluator.cpp`) sont indexés par emplacement stable de copie au raccord.
+
+Explication de chaque empreinte `pnpm golden` (2 400 ticks) :
+- `sphere-sweat` (`fdcd11f0 → edeba028`) : sphère fermée sans arête vive ni masque (`edgeStop = 0`), modifiée par la piste 2 (143 détachements partiels) et la piste 5a (`parent[b]` vidé à la mort).
+- `sphere-condensation` (`777ca1c0 → 0c852565`) : même cause (576 détachements partiels, piste 2, et nettoyage `parent[b]`, piste 5a).
+- `sphere-viscous` (`5496644b → 298562b6`) : même cause (56 détachements partiels, piste 2, et nettoyage `parent[b]`, piste 5a).
+- `wall-lightRain` (`714da6d7 → 855d7e34`) : mur vertical à bords libres, modifié par les pistes 1, 2, 3 et 5a (26 détachements en bord libre, projection et arrêt sur le bord bas, nettoyage `parent[b]`).
+- `wall-storm` (`3db68176 → 0e0bc227`) : même cause sur mur à bords libres (164 détachements en bord libre, pistes 1, 2, 3 et 5a).
+- `sphere-sweat.dsweat` (`1 817 044 → 1 900 308` octets) et `sphere-sweat.eval.json` : pistes 2, 5a, 6b (carte) et 6c (raccord).
+- `sphere-sweat-mask.dsweat` (`1 488 328 → 1 332 380` octets, -10,5 %) : mêmes pistes plus piste 5b (densité de sites corrigée sur la zone masquée).
+
+Constaté :
+- **Plante (`plant-leafrain.dsweat`)** : pistes ping-pong `46 → 0`, clés ping-pong `40 677 (64,4 %) → 0`, bascules dessus/dessous `17 204 → 64` (-99,6 %), clés totales `63 147 → 8 663` (-86,3 %), pistes `4 151 → 568` (-86,3 %, les 3 583 perles parasites des oscillations disparaissent), taille `5 824 → 4 887 Ko` (-16,1 %), sauts de direction au raccord `4 → 0`.
+- **Autres boucles** : `character-sweat-mask` passe de `34 235` à `30 399` pistes (`16 235 → 15 517 Ko`, sauts au raccord `1 → 0`) ; `glass-rain` passe de `79 917` à `70 949` clés (sauts au raccord `1 → 0`).
+- **Captures Unreal `plant` gros plan (`ue-plant-close-a/b.png`)** : gouttes bien posées sur les faces supérieures (normales redressées près des bords) et gouttes pendantes propres sous les pointes et pétioles (`296` et `304` gouttes visibles).
+- **Charge Unreal `plant × 50` (`load-ue-plant-50-20261229-144444.csv`, comparé à 7.2b `142521.csv`)** : les envois d'instances chutent nettement (`written` `1 594 → 394` soit -75 %, `runs` `500 → 183` soit -63 %, `update_ms` `0,244 → 0,14 ms` sur paires 1 et 3 soit -44 %, `drops` `13 038 → 8 786`). En revanche, 5 passages sur 9 ont été perturbés par une charge GPU externe (`nvidia-smi` à 38 % sur le poste), donc le verdict `full − bare` du fil de jeu (`+1,681 ms` moy., `+2,820 ms` p95) reste `indéterminé` et devra être remesuré machine au calme.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| 10 tests 7.1b avant / après (`sim.test.ts`, `dsweat.test.ts`, `wetmap.test.ts`, `DropSweatEvaluatorTests.cpp`) | réussi | 10/10 en échec avant correction, 10/10 verts après |
+| `pnpm build:wasm` | réussi | `packages/sim-wasm/wasm/drop_sweat_sim.wasm` : 136,8 Ko |
+| `pnpm validate:physics` | réussi | 41/41 contrôles physiques, parité TS / WASM exacte (0 écart) |
+| `pnpm verify` | réussi | `typecheck`, `lint`, `verify:rattle` (948 519 comparaisons), Rust clippy + 8 tests, 211/211 tests TS (dont parité WASM 7.1b) |
+| `unreal/build.ps1 -Build -Content -Test` | réussi | 46/46 tests Unreal dont `DropSweat.Evaluator.Parity` et `DropSweat.Evaluator.ThinCreaseAndSeam` |
+| `node tools/dist-check/run-web.mjs` | réussi | WebGPU et WebGL 2 : 0 erreur, compteurs identiques (`plant` 294 à 306, `ledge` 712 à 788, `char` 2 905 à 3 022) |
+| `unreal/build.ps1 -Shots -Scene plant -Close` | réussi | captures `ue-plant-close-a/b.png` contrôlées à l'œil |
+| `unreal/build.ps1 -Load plant -Count 50 -Pairs 3 -LoadFrames 2000` | partiel (5/9 perturbés) | `written 1 594 → 394` (-75 %), `runs 500 → 183` (-63 %), `update_ms 0,244 → 0,14 ms` ; `full − bare` fil de jeu indéterminé (charge GPU externe) |
+| Archive `tools/archive/7f2af59/` | réussi | 16 fichiers + `MANIFEST.json` |
+
+Reste ouvert : remesurer `plant × 50` machine au calme si l'utilisateur veut trancher le seuil de 1,0 ms ; suites possibles : **7.1c** (vitre), **7.3** (image), **7.4** (poids Web) ou **7.6** (boue).

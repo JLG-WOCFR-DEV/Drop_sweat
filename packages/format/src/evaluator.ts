@@ -21,21 +21,31 @@ const samplers = new WeakMap<DsweatFile, ProxySampler>();
 
 /**
  * Échantillonneur au repos sur le proxy du fichier. Normales de sommets = somme des normales de faces pondérées
- * par l'aire, normalisée (comme le solveur), interpolées puis normalisées.
+ * par l'aire (`vn`, pour le skinning) ; normales par coin (`cn`, lot 7.1b) filtrées par angle de pliure (`dot > 0,5`,
+ * 60°) pour ne pas lisser à travers les deux faces d'une feuille mince.
  */
 export class ProxySampler implements SurfaceSampler {
   readonly pos: Float32Array;
   readonly idx: Uint32Array;
   readonly vn: Float64Array;
+  readonly cn: Float64Array;
   constructor(positions: Float32Array, indices: Uint32Array) {
     this.pos = positions; this.idx = indices;
-    const nV = positions.length / 3, N = new Float64Array(nV * 3);
-    for (let t = 0; t < indices.length / 3; t++) {
-      const a = indices[t * 3] * 3, b = indices[t * 3 + 1] * 3, c = indices[t * 3 + 2] * 3;
+    const nV = positions.length / 3, nT = indices.length / 3;
+    const N = new Float64Array(nV * 3);
+    const fn = new Float64Array(nT * 3), fw = new Float64Array(nT * 3);
+    const start = new Int32Array(nV + 1);
+    for (let t = 0; t < nT; t++) {
+      const i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+      start[i0 + 1]++; start[i1 + 1]++; start[i2 + 1]++;
+      const a = i0 * 3, b = i1 * 3, c = i2 * 3;
       const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
       const vx = positions[c] - positions[a], vy = positions[c + 1] - positions[a + 1], vz = positions[c + 2] - positions[a + 2];
       // produit vectoriel = normale × 2·aire
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      fw[t * 3] = nx; fw[t * 3 + 1] = ny; fw[t * 3 + 2] = nz;
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      fn[t * 3] = nx / l; fn[t * 3 + 1] = ny / l; fn[t * 3 + 2] = nz / l;
       for (const o of [a, b, c]) { N[o] += nx; N[o + 1] += ny; N[o + 2] += nz; }
     }
     for (let v = 0; v < nV; v++) {
@@ -43,6 +53,32 @@ export class ProxySampler implements SurfaceSampler {
       N[v * 3] /= l; N[v * 3 + 1] /= l; N[v * 3 + 2] /= l;
     }
     this.vn = N;
+    for (let v = 0; v < nV; v++) start[v + 1] += start[v];
+    const list = new Int32Array(nT * 3);
+    const cur = start.slice();
+    for (let t = 0; t < nT; t++) {
+      list[cur[indices[t * 3]]++] = t;
+      list[cur[indices[t * 3 + 1]]++] = t;
+      list[cur[indices[t * 3 + 2]]++] = t;
+    }
+    const cn = new Float64Array(nT * 9);
+    for (let t = 0; t < nT; t++) {
+      const t3 = t * 3, fnx = fn[t3], fny = fn[t3 + 1], fnz = fn[t3 + 2];
+      for (let k = 0; k < 3; k++) {
+        const v = indices[t3 + k];
+        let sx = 0, sy = 0, sz = 0;
+        for (let p = start[v], pe = start[v + 1]; p < pe; p++) {
+          const o = list[p], o3 = o * 3;
+          if (fnx * fn[o3] + fny * fn[o3 + 1] + fnz * fn[o3 + 2] > 0.5) {
+            sx += fw[o3]; sy += fw[o3 + 1]; sz += fw[o3 + 2];
+          }
+        }
+        const l = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1;
+        const c = (t3 + k) * 3;
+        cn[c] = sx / l; cn[c + 1] = sy / l; cn[c + 2] = sz / l;
+      }
+    }
+    this.cn = cn;
   }
   /** Un seul échantillonneur par fichier, partagé par ses lecteurs : ses tableaux ne changent jamais. */
   static fromFile(f: DsweatFile): ProxySampler {
@@ -55,7 +91,7 @@ export class ProxySampler implements SurfaceSampler {
     out[0] = w * P[a] + u * P[b] + v * P[c]; out[1] = w * P[a + 1] + u * P[b + 1] + v * P[c + 1]; out[2] = w * P[a + 2] + u * P[b + 2] + v * P[c + 2];
   }
   normal(tri: number, u: number, v: number, out: Float64Array): void {
-    const N = this.vn, a = this.idx[tri * 3] * 3, b = this.idx[tri * 3 + 1] * 3, c = this.idx[tri * 3 + 2] * 3, w = 1 - u - v;
+    const N = this.cn, a = tri * 9, b = a + 3, c = a + 6, w = 1 - u - v;
     let x = w * N[a] + u * N[b] + v * N[c], y = w * N[a + 1] + u * N[b + 1] + v * N[c + 1], z = w * N[a + 2] + u * N[b + 2] + v * N[c + 2];
     const l = Math.sqrt(x * x + y * y + z * z) || 1;
     x /= l; y /= l; z /= l;
@@ -332,15 +368,17 @@ export class TrackEvaluator {
       let c = tt >= t0 ? 0 : Math.ceil((t0 - tt) / L);
       for (let tk = tt + c * L; tk < t1 && n < cap; c++, tk += L) {
         const rel = tk - t0, slot = j * copies + c, e = seat[slot], o = e * SEG;
-        if (tag[e] !== slot || rel < S[o + 17] || rel >= S[o + 18]) {
-          key[e] = this.keyAt(j, key[e], rel); tag[e] = slot;
+        // emplacement stable au raccord pour l'identité et lastDir (lot 7.1b piste 6c)
+        const stableSlot = j * copies + this.stableCopySlot(c);
+        if (tag[e] !== stableSlot || rel < S[o + 17] || rel >= S[o + 18]) {
+          key[e] = this.keyAt(j, key[e], rel); tag[e] = stableSlot;
           this.loadKeys(j, key[e], e);
-          if (fixed) this.loadSurface(key[e], slot, e, sampler);
+          if (fixed) this.loadSurface(key[e], stableSlot, e, sampler);
         }
         const ka = S[o + 17], f = (rel - ka) / (S[o + 18] - ka);
         const rank = (S[o + 9] + S[o + 10] * f) / 255;
         if (rank >= intensity) continue;
-        if (!fixed) this.loadSurface(key[e], slot, e, sampler);
+        if (!fixed) this.loadSurface(key[e], stableSlot, e, sampler);
         let radius = ((S[o + 11] + S[o + 12] * f) * 1e-6);
         const stretch = 1 + (S[o + 13] + S[o + 14] * f) / 64;
         const pend = (S[o + 15] + S[o + 16] * f) / 255;
@@ -356,7 +394,7 @@ export class TrackEvaluator {
           let nx = V[m + 6] + V[m + 9] * f, ny = V[m + 7] + V[m + 10] * f, nz = V[m + 8] + V[m + 11] * f;
           const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
           // direction : du point de la clé vers celui de la suivante, dans le plan tangent ; sinon la précédente
-          const ds = slot * 3, dn = ex * nx + ey * ny + ez * nz;
+          const ds = stableSlot * 3, dn = ex * nx + ey * ny + ez * nz;
           let dx = ex - dn * nx, dy = ey - dn * ny, dz = ez - dn * nz;
           const dl = Math.sqrt(dx * dx + dy * dy + dz * dz);
           if (dl > 1e-9) { dx /= dl; dy /= dl; dz /= dl; D[ds] = dx; D[ds + 1] = dy; D[ds + 2] = dz; }
@@ -381,7 +419,7 @@ export class TrackEvaluator {
         M[w] = Math.min(1, (intensity - rank) / RANK_FADE); M[w + 1] = 0; M[w + 2] = S[o + 19];
         M[w + 3] = S[o + 20] === 0 ? 0 : Math.min(0.45, 0.24 * (stretch - 1));
         ids[i] = trackId[j]; kind[i] = 0; time[i] = tk;
-        if (source) source[i] = j * copies + this.stableCopySlot(c);
+        if (source) source[i] = stableSlot;
       }
     }
     return n;

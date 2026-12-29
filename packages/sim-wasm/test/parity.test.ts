@@ -163,4 +163,36 @@ describe('sim-wasm : parité avec DropSim', () => {
     expect(b.ledger).toEqual(a.ledger);
     b.dispose();
   });
+
+  it('arête vive, masque étroit, détachement partiel et fusion (lot 7.1b) : parité TS/WASM exacte', () => {
+    // feuille mince en pointe V (pli 180°, face dessous vers -y) avec masque partiel et mergeFactor > 1
+    const pos = new Float32Array([
+      -0.025, 0.03, 0.0,   0.025, 0.03, 0.0,   0.0, -0.02, 0.02,
+      -0.025, 0.03, 0.0,   0.025, 0.03, 0.0,   0.0, -0.02, 0.02,
+    ]);
+    const idx = new Uint32Array([0, 2, 1, 3, 4, 5]);
+    const mask = new Float32Array([1, 1, 1, 0.2, 0.2, 0.2]);
+    const px = buildProxy({ positions: pos, indices: idx, mask });
+    const params: Partial<DropParams> = {
+      ...PRESETS.leafRain,
+      mode: 'both',
+      seed: 13,
+      gravity: [0, -9.81, 0],
+      mergeFactor: 1.6,
+      detachFraction: 0.7,
+      growthRate: 6e-9,
+      siteDelayMax: 0.2,
+    };
+    const a = new DropSim(px, params);
+    const b = new WasmDropSim(px, params);
+    expect(b.siteCount).toBe(a.siteCount);
+    for (let k = 0; k < 360; k++) {
+      a.step(); b.step();
+      if (k % 60 === 59) expect(b.stateHash(true)).toBe(a.stateHash(true));
+    }
+    expect(a.stats.emitted).toBeGreaterThan(0);
+    expect(b.stats).toEqual(a.stats);
+    expect(b.ledger).toEqual(a.ledger);
+    b.dispose();
+  });
 });

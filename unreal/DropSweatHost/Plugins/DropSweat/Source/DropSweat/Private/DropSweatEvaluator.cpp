@@ -49,17 +49,29 @@ FDropSweatProxySurface::FDropSweatProxySurface(const FDropSweatFile& File)
 	: Positions(File.Positions), Indices(File.Indices)
 {
 	const int32 NV = Positions.Num();
+	const int32 NT = Indices.Num() / 3;
 	VertexNormals.SetNumZeroed(NV * 3);
 	double* N = VertexNormals.GetData();
-	for (int32 T = 0; T < Indices.Num() / 3; ++T)
+	TArray<double> FaceN, FaceW;
+	FaceN.SetNumUninitialized(NT * 3);
+	FaceW.SetNumUninitialized(NT * 3);
+	TArray<int32> Start;
+	Start.SetNumZeroed(NV + 1);
+	for (int32 T = 0; T < NT; ++T)
 	{
-		const FVector3f& A = Positions[Indices[T * 3]];
-		const FVector3f& B = Positions[Indices[T * 3 + 1]];
-		const FVector3f& C = Positions[Indices[T * 3 + 2]];
+		const uint32 I0 = Indices[T * 3], I1 = Indices[T * 3 + 1], I2 = Indices[T * 3 + 2];
+		++Start[I0 + 1]; ++Start[I1 + 1]; ++Start[I2 + 1];
+		const FVector3f& A = Positions[I0];
+		const FVector3f& B = Positions[I1];
+		const FVector3f& C = Positions[I2];
 		const double Ux = double(B.X) - double(A.X), Uy = double(B.Y) - double(A.Y), Uz = double(B.Z) - double(A.Z);
 		const double Vx = double(C.X) - double(A.X), Vy = double(C.Y) - double(A.Y), Vz = double(C.Z) - double(A.Z);
 		// produit vectoriel = normale × 2·aire
 		const double Nx = Uy * Vz - Uz * Vy, Ny = Uz * Vx - Ux * Vz, Nz = Ux * Vy - Uy * Vx;
+		FaceW[T * 3] = Nx; FaceW[T * 3 + 1] = Ny; FaceW[T * 3 + 2] = Nz;
+		double L = Len3(Nx, Ny, Nz);
+		if (L == 0) L = 1;
+		FaceN[T * 3] = Nx / L; FaceN[T * 3 + 1] = Ny / L; FaceN[T * 3 + 2] = Nz / L;
 		for (int32 K = 0; K < 3; ++K)
 		{
 			const int64 O = int64(Indices[T * 3 + K]) * 3;
@@ -71,6 +83,40 @@ FDropSweatProxySurface::FDropSweatProxySurface(const FDropSweatFile& File)
 		double L = Len3(N[V * 3], N[V * 3 + 1], N[V * 3 + 2]);
 		if (L == 0) L = 1;
 		N[V * 3] /= L; N[V * 3 + 1] /= L; N[V * 3 + 2] /= L;
+	}
+	// normales par coin filtrées par angle de pliure (dot > 0,5, lot 7.1b piste 4 : feuille mince)
+	for (int32 V = 0; V < NV; ++V) Start[V + 1] += Start[V];
+	TArray<int32> List, Cur = Start;
+	List.SetNumUninitialized(NT * 3);
+	for (int32 T = 0; T < NT; ++T)
+	{
+		List[Cur[Indices[T * 3]]++] = T;
+		List[Cur[Indices[T * 3 + 1]]++] = T;
+		List[Cur[Indices[T * 3 + 2]]++] = T;
+	}
+	CornerNormals.SetNumUninitialized(NT * 9);
+	double* CN = CornerNormals.GetData();
+	for (int32 T = 0; T < NT; ++T)
+	{
+		const int32 T3 = T * 3;
+		const double Fnx = FaceN[T3], Fny = FaceN[T3 + 1], Fnz = FaceN[T3 + 2];
+		for (int32 K = 0; K < 3; ++K)
+		{
+			const uint32 V = Indices[T3 + K];
+			double Sx = 0, Sy = 0, Sz = 0;
+			for (int32 P = Start[V], Pe = Start[V + 1]; P < Pe; ++P)
+			{
+				const int32 O3 = List[P] * 3;
+				if (Fnx * FaceN[O3] + Fny * FaceN[O3 + 1] + Fnz * FaceN[O3 + 2] > 0.5)
+				{
+					Sx += FaceW[O3]; Sy += FaceW[O3 + 1]; Sz += FaceW[O3 + 2];
+				}
+			}
+			double L = Len3(Sx, Sy, Sz);
+			if (L == 0) L = 1;
+			const int64 C = int64(T3 + K) * 3;
+			CN[C] = Sx / L; CN[C + 1] = Sy / L; CN[C + 2] = Sz / L;
+		}
 	}
 }
 
@@ -87,8 +133,8 @@ void FDropSweatProxySurface::Position(uint32 Tri, double U, double V, double Out
 
 void FDropSweatProxySurface::Normal(uint32 Tri, double U, double V, double Out[3]) const
 {
-	const double* N = VertexNormals.GetData();
-	const int64 A = int64(Indices[Tri * 3]) * 3, B = int64(Indices[Tri * 3 + 1]) * 3, C = int64(Indices[Tri * 3 + 2]) * 3;
+	const double* N = CornerNormals.GetData();
+	const int64 A = int64(Tri) * 9, B = A + 3, C = A + 6;
 	const double W = 1 - U - V;
 	double X = W * N[A] + U * N[B] + V * N[C], Y = W * N[A + 1] + U * N[B + 1] + V * N[C + 1], Z = W * N[A + 2] + U * N[B + 2] + V * N[C + 2];
 	double L = Len3(X, Y, Z);
@@ -455,7 +501,9 @@ int32 FDropSweatEvaluator::EvalTrack(int32 J, double Tt, double Intensity, const
 			const double Pend = (A.Pend + (double(B.Pend) - A.Pend) * F) / 255;
 			const uint8 State = A.State;
 			// direction : du point de la clé vers celui de la suivante, dans le plan tangent ; sinon la précédente
-			const int32 Ds = J * Copies * 3 + C * 3;
+			// emplacement stable au raccord (lot 7.1b piste 6c)
+			const int32 Source = J * Copies + StableCopySlot(C);
+			const int32 Ds = Source * 3;
 			double Dx = P2[0] - P1[0], Dy = P2[1] - P1[1], Dz = P2[2] - P1[2];
 			const double Dn = Dx * Nx + Dy * Ny + Dz * Nz;
 			Dx -= Dn * Nx; Dy -= Dn * Ny; Dz -= Dn * Nz;
@@ -483,7 +531,6 @@ int32 FDropSweatEvaluator::EvalTrack(int32 J, double Tt, double Intensity, const
 			const int32 ATri = (bSameTri || F < 0.5) ? int32(A.Tri) : int32(B.Tri);
 			const float AU = float(bSameTri ? (U1 + (U2 - U1) * F) : (F < 0.5 ? U1 : U2));
 			const float AV = float(bSameTri ? (V1 + (V2 - V1) * F) : (F < 0.5 ? V1 : V2));
-			const int32 Source = J * Copies + StableCopySlot(C);
 			Write(Out, N++, Space, X, Y, Z, Radius, Nx, Ny, Nz, Stretch, Dx, Dy, Dz, Pend, Fade, 0, ShapeSeed(T.Id), Asym, T.Id, 0, Tk, Source, ATri, AU, AV);
 		}
 	}

@@ -160,4 +160,59 @@ bool FDropSweatEvaluatorSpaceTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDropSweatEvaluatorThinCreaseAndSeamTest, "DropSweat.Evaluator.ThinCreaseAndSeam", TestFlags)
+bool FDropSweatEvaluatorThinCreaseAndSeamTest::RunTest(const FString& Parameters)
+{
+	// Lot 7.1b pistes 4 et 6c :
+	// 1. Feuille mince (deux faces opposées partageant une arête à 180°) : la normale ne s'annule pas au bord.
+	FDropSweatFile File;
+	File.Meta.TickRate = 120.0;
+	File.Meta.LoopTicks = 120;
+	File.Meta.LoopDuration = 1.0;
+	File.Positions = { FVector3f(0.f, 0.001f, 0.f), FVector3f(1.f, 0.f, 0.f), FVector3f(0.f, 0.f, 1.f), FVector3f(0.f, -0.001f, 0.f) };
+	File.Indices = { 0, 2, 1, 3, 1, 2 };
+	const FDropSweatProxySurface Surface(File);
+	double NTop[3], NBot[3];
+	Surface.Normal(0, 0.49, 0.49, NTop);
+	Surface.Normal(1, 0.49, 0.49, NBot);
+	TestTrue(FString::Printf(TEXT("normale dessus +Y (%.3f)"), NTop[1]), NTop[1] > 0.95);
+	TestTrue(FString::Printf(TEXT("normale dessous -Y (%.3f)"), NBot[1]), NBot[1] < -0.95);
+
+	// 2. Continuité de direction au raccord de boucle (LastDir indexé par StableCopySlot).
+	FDropSweatFile SeamFile;
+	SeamFile.Meta.TickRate = 120.0;
+	SeamFile.Meta.LoopTicks = 120;
+	SeamFile.Meta.LoopDuration = 1.0;
+	SeamFile.Positions = { FVector3f(0.f, 0.f, 0.f), FVector3f(1.f, 0.f, 0.f), FVector3f(0.f, 1.f, 0.f) };
+	SeamFile.Indices = { 0, 1, 2 };
+	FDropSweatTrack Tr{};
+	Tr.T0 = 0; Tr.T1 = 200; Tr.KeyStart = 0; Tr.KeyCount = 3; Tr.Id = 1;
+	SeamFile.Tracks.Add(Tr);
+	auto MakeKey = [](uint16 Tick, double U, double V, uint8 State)
+	{
+		FDropSweatKey K{};
+		K.Tick = Tick; K.Radius = 1000; K.Tri = 0;
+		K.U = uint16(FMath::RoundToInt(U * 65535.0));
+		K.V = uint16(FMath::RoundToInt(V * 65535.0));
+		K.Stretch = 32; K.State = State; K.Rank = 0; K.Pend = 0;
+		return K;
+	};
+	SeamFile.Keys = { MakeKey(0, 0.1, 0.1, 2), MakeKey(115, 0.6, 0.1, 1), MakeKey(199, 0.6, 0.1, 1) };
+	FDropSweatEvaluator Ev(SeamFile);
+	const FDropSweatProxySurface SeamSurf(SeamFile);
+	FDropSweatFrame Frame;
+	Frame.SetCapacity(8);
+	Ev.Evaluate(100.0 / 120.0, 1.0, SeamSurf, Frame);
+	TestTrue(TEXT("glisse +X avant raccord"), Frame.Num == 1 && Frame.DirPend[0].X > 0.99f);
+	Ev.Evaluate(119.0 / 120.0, 1.0, SeamSurf, Frame);
+	TestTrue(TEXT("arrêtée +X juste avant raccord"), Frame.Num == 1 && Frame.DirPend[0].X > 0.99f);
+	Ev.Evaluate(0.0, 1.0, SeamSurf, Frame);
+	if (TestEqual(TEXT("2 copies à τ = 0"), Frame.Num, 2))
+	{
+		const int32 C1 = Frame.Time[0] >= 120.0 ? 0 : 1;
+		TestTrue(FString::Printf(TEXT("copie 1 garde +X au raccord (%.3f)"), Frame.DirPend[C1].X), Frame.DirPend[C1].X > 0.99f);
+	}
+	return true;
+}
+
 #endif

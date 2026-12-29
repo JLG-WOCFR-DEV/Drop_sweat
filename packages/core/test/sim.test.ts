@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildProxy, DropSim, PINNED, RUNNING, DEAD, DT, STATIC_PHASE, baryPos } from '../src/index.ts';
+import { buildProxy, DropSim, PINNED, RUNNING, HANGING, DEAD, DT, STATIC_PHASE, baryPos } from '../src/index.ts';
 import { icosphere, grid, uvSphere } from './meshes.ts';
 
 const noise = { wanderAmp: 0, wetAttract: 0, evaporation: 0, filmThickness: 0, siteDensity: 0, mode: 'sweat' as const };
@@ -211,6 +211,128 @@ describe('solveur', () => {
       }
       expect(sim.stats.detached).toBe(1);
     }
+  });
+
+  it('7.1b piste 1 : détachement par bord libre décale l\'arc vers l\'extérieur du bord, pas vers le haut', () => {
+    // feuillet ouvert incliné à 30° : normale vers le haut (+Y/+Z), bord inférieur libre (edgeOut vers -Y/+Z)
+    const c = Math.cos(Math.PI / 6), s = Math.sin(Math.PI / 6);
+    const px = buildProxy({
+      positions: [0, s * 0.1, 0, 0.1, s * 0.1, 0, 0.1, 0, c * 0.1, 0, 0, c * 0.1],
+      indices: [0, 2, 1, 0, 3, 2],
+    });
+    const sim = new DropSim(px, { ...noise, gravity: [0, -9.81, 0], hangRadius: 2.0, pinRadius: 1.0, detachFraction: 1 });
+    const v0 = sim.volumeOf(3.2e-3);
+    const i = sim.spawn(0, 0.4, 0.4, v0, 0, RUNNING);
+    let arcDy = 0, detached = 0;
+    sim.listener = {
+      onArcStart(a, from) {
+        const p = pos(sim, from);
+        arcDy = sim.arcP0[a * 3 + 1] - p[1];
+        detached++;
+      },
+    };
+    for (let k = 0; k < 240 && !detached; k++) sim.step();
+    expect(detached).toBe(1);
+    expect(arcDy).toBeLessThan(0); // part vers le bas (edgeOut), jamais vers le haut (+n)
+    void i;
+  });
+
+  it('7.1b piste 2 : reliquat après détachement partiel garde HANGING si le nouveau rayon ne suffit plus à glisser', () => {
+    // plafond incliné à 40° (normale vers le bas : cosB = cos 40° ≈ 0.766, slope = sin 40° ≈ 0.643)
+    const a40 = (40 * Math.PI) / 180, c = Math.cos(a40), s = Math.sin(a40);
+    const px = buildProxy({
+      positions: [0, 0, 0, 0.1, 0, 0, 0.1, -s * 0.1, c * 0.1, 0, -s * 0.1, c * 0.1],
+      indices: [0, 1, 2, 0, 2, 3], // normale (0, -c, -s)
+    });
+    // a0 = 3.2 mm : a0²·cosB = 7.84 > hangR² (2.2² = 4.84) ; après detach 0.8, a1 = 3.2·0.2^(1/3) = 1.87 mm :
+    // oldD = 10.24 * 0.643 = 6.58 > pinR² (2.0² = 4.0), mais newD = 3.50 * 0.643 = 2.25 < 4.0 !
+    const sim = new DropSim(px, { ...noise, gravity: [0, -9.81, 0], pinRadius: 2.0, hangRadius: 2.2, detachFraction: 0.8 });
+    const i = sim.spawn(0, 0.4, 0.4, sim.volumeOf(3.2e-3), 0, HANGING);
+    // force l'évaluation dès le tick 0 (i = 0, tick = 0 → phase 0)
+    sim.step();
+    expect(sim.stats.detached).toBe(1);
+    expect(sim.state[i]).toBe(HANGING);
+    expect(sim.pend[i]).toBeLessThan(0.5);
+  });
+
+  it('7.1b piste 3 : arête vive de feuille mince sans ping-pong dessus/dessous', () => {
+    // feuille mince fermée à deux faces opposées inclinées à 35°, arête vive horizontale en bas (y = 0)
+    const a35 = (35 * Math.PI) / 180, c = Math.cos(a35), s = Math.sin(a35);
+    const L = 0.04, W = 0.04, H = 0.0005;
+    // dessus : y = H + s*(L - z) ; dessous : y = -H + s*(L - z) ; reliés sur le bord inférieur z = L (y = 0)
+    const px = buildProxy({
+      positions: [
+        0, H + s * L, 0,   W, H + s * L, 0,   W, 0, c * L,   0, 0, c * L,
+        0, -H + s * L, 0,  W, -H + s * L, 0,
+      ],
+      indices: [
+        0, 2, 1,  0, 3, 2, // dessus (normale vers +Y)
+        4, 5, 2,  4, 2, 3, // dessous (normale vers -Y), partageant l'arête vive 2-3
+      ],
+    });
+    const sim = new DropSim(px, { ...noise, wanderAmp: 0.35, gravity: [0, -9.81, 0], pinRadius: 1.2, hangRadius: 2.8, edgeAngle: 50, edgeEscapeSpeed: 0.25 });
+    // goutte assez grosse pour glisser sur la pente de 35° (sin 35° = 0.57, a = 1.7 mm → D = 1.66 > 1.44), mais sous hangR
+    const i = sim.spawn(0, 0.4, 0.2, sim.volumeOf(1.7e-3), 0, PINNED);
+    let flips = 0, prevSign = 0, runTicksLate = 0;
+    for (let k = 0; k < 240; k++) {
+      sim.step();
+      if (sim.state[i] === DEAD) break;
+      const ny = px.n[sim.tri[i] * 3 + 1];
+      const sg = ny > 0 ? 1 : -1;
+      if (prevSign !== 0 && sg !== prevSign) flips++;
+      prevSign = sg;
+      if (k >= 120 && sim.state[i] === RUNNING) runTicksLate++;
+    }
+    expect(flips).toBeLessThanOrEqual(2);
+    expect(runTicksLate).toBe(0);
+    expect(sim.state[i]).toBe(HANGING);
+  });
+
+  it('7.1b piste 5a : parent[b] vidé quand la goutte mère meurt ou que sa case est réutilisée', () => {
+    const px = buildProxy(grid(0.2, 4));
+    const sim = new DropSim(px, { ...noise, gravity: [0, 0, 0], evaporation: 0 });
+    const mom = sim.spawn(0, 0.2, 0.2, sim.volumeOf(1e-3), 0, PINNED);
+    const bead = sim.spawn(0, 0.2001, 0.2, sim.volumeOf(0.5e-3), 0, PINNED);
+    sim.parent[bead] = mom;
+    // la mère disparaît par évaporation (cleanup) ; sa case `mom` est réutilisée par une goutte neuve au même endroit
+    sim.vol[mom] = sim.p.volMin * 0.1;
+    sim.step();
+    const newcomer = sim.spawn(0, 0.2, 0.2, sim.volumeOf(1e-3), 0, PINNED);
+    expect(newcomer).toBe(mom);
+    // la perle ne doit pas bloquer sa fusion avec la nouvelle venue qui a repris la case de sa mère
+    for (let k = 0; k < STATIC_PHASE * 2; k++) sim.step();
+    expect(sim.alive).toBe(1);
+    expect(sim.stats.merged).toBe(1);
+  });
+
+  it('7.1b piste 5b : buildSites respecte siteDensity sur un masque étroit', () => {
+    const m = uvSphere(0.1, 48, 32);
+    const nV = m.positions.length / 3;
+    const mask = new Float32Array(nV);
+    for (let v = 0; v < nV; v++) mask[v] = m.positions[v * 3 + 1] > 0.08 ? 1 : 0;
+    const px = buildProxy({ ...m, mask });
+    let maskedArea = 0;
+    for (let t = 0; t < px.nTris; t++) {
+      maskedArea += px.area[t] * ((px.mask[px.tri[t * 3]] + px.mask[px.tri[t * 3 + 1]] + px.mask[px.tri[t * 3 + 2]]) / 3);
+    }
+    const sim = new DropSim(px, { mode: 'sweat', siteDensity: 15000, seed: 1 });
+    expect(sim.siteCount / maskedArea).toBeLessThan(15500);
+    expect(sim.siteCount / maskedArea).toBeGreaterThan(10000);
+  });
+
+  it('7.1b piste 5c : merge() avec mergeFactor > 1 ne manque pas les paires de la grille A', () => {
+    const px = buildProxy({
+      positions: [0, 0, 0, 0.1, 0, 0, 0.1, 0.1, 0, 0, 0.1, 0],
+      indices: [0, 1, 2, 0, 2, 3],
+    });
+    const sim = new DropSim(px, { ...noise, gravity: [0, 0, 0], mergeFactor: 1.8, pinRadius: 1.6 });
+    const vol = sim.volumeOf(1.5e-3);
+    // dist = 3,40 mm < lim = 5,40 mm, séparées de 2 cellules si gridA ignore mergeFactor
+    sim.spawn(0, 0.021, 0.01, vol, 0.5, PINNED);
+    sim.spawn(0, 0.055, 0.01, vol, 0.5, PINNED);
+    for (let k = 0; k < STATIC_PHASE * 2; k++) sim.step();
+    expect(sim.alive).toBe(1);
+    expect(sim.stats.merged).toBe(1);
   });
 });
 void DT;

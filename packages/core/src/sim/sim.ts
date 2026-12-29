@@ -221,18 +221,18 @@ export class DropSim {
   // =====================================================================
   buildSites(): void {
     const p = this.p, px = this.px;
-    const want = p.mode === 'rain' ? 0 : Math.floor(px.totalArea * p.siteDensity + 0.5);
-    if (want <= 0 || px.nTris === 0) { this.siteCount = 0; return; }
-    const rng = new Rng(p.seed, 10);
-    const r = 0.7 / Math.sqrt(p.siteDensity);
-    // table cumulée aire × masque moyen
+    if (p.mode === 'rain' || px.nTris === 0) { this.siteCount = 0; return; }
+    // table cumulée aire × masque moyen ; l'effectif voulu suit la surface réellement masquée (lot 7.1b)
     const cdf = new Float64Array(px.nTris);
     let acc = 0;
     for (let t = 0; t < px.nTris; t++) {
       const m = (px.mask[px.tri[t * 3]] + px.mask[px.tri[t * 3 + 1]] + px.mask[px.tri[t * 3 + 2]]) / 3;
       acc += px.area[t] * m; cdf[t] = acc;
     }
-    if (acc <= 0) { this.siteCount = 0; return; }
+    const want = Math.floor(acc * p.siteDensity + 0.5);
+    if (want <= 0 || acc <= 0) { this.siteCount = 0; return; }
+    const rng = new Rng(p.seed, 10);
+    const r = 0.7 / Math.sqrt(p.siteDensity);
     const tris: number[] = [], us: number[] = [], vs: number[] = [], xs: number[] = [];
     const grid = new Map<number, number[]>();
     const cellKey = (x: number, y: number, z: number) => hash32(x, y, z);
@@ -351,6 +351,8 @@ export class DropSim {
     if (this.state[i] === DEAD) return;
     this.listener?.onDeath?.(i, cause, into);
     this.state[i] = DEAD;
+    // libère le lien mère-perle : aucune perle ne garde l'indice d'une case morte ou réutilisée (lot 7.1b)
+    for (let b = 0; b < this.used; b++) if (this.parent[b] === i) this.parent[b] = -1;
     const s = this.site[i];
     if (s >= 0 && this.siteDrop[s] === i) this.releaseSite(s);
     this.site[i] = -1;
@@ -480,27 +482,40 @@ export class DropSim {
       const fx = g[0] + wx, fy = g[1] + wy, fz = g[2] + wz;
       const fn = fx * nx + fy * ny + fz * nz;
       let tx = fx - fn * nx, ty = fy - fn * ny, tz = fz - fn * nz;
+      // bord libre ou arête de surplomb : la composante qui pousse hors du bord est bloquée et ne fait plus glisser (lot 7.1b)
+      const eo = i * 3;
+      const hasEo = this.edgeOut[eo] !== 0 || this.edgeOut[eo + 1] !== 0 || this.edgeOut[eo + 2] !== 0;
+      if (hasEo) {
+        const fe = tx * this.edgeOut[eo] + ty * this.edgeOut[eo + 1] + tz * this.edgeOut[eo + 2];
+        if (fe > 0) {
+          tx -= fe * this.edgeOut[eo];
+          ty -= fe * this.edgeOut[eo + 1];
+          tz -= fe * this.edgeOut[eo + 2];
+        }
+      }
       const tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
       const slope = tl / gl;
       let cosB = (g[0] * nx + g[1] * ny + g[2] * nz) / gl;
-      // bord libre : la goutte peut tomber par la tranche
-      const eo = i * 3;
-      if (this.edgeOut[eo] !== 0 || this.edgeOut[eo + 1] !== 0 || this.edgeOut[eo + 2] !== 0) {
+      if (hasEo) {
         const ge = (g[0] * this.edgeOut[eo] + g[1] * this.edgeOut[eo + 1] + g[2] * this.edgeOut[eo + 2]) / gl;
         if (ge > cosB) cosB = ge;
       }
       if (cosB < 0) cosB = 0;
       this.position(i, P);
-      const a = this.rad[i];
+      let a = this.rad[i];
       const w = wet.sample(P[0], P[1], P[2], this.tick);
       const Dc = pinR2 * (1 + (p.wetPinScale - 1) * w);
-      const D = a * a * slope;
+      let D = a * a * slope;
       this.pend[i] = cosB * Math.min(1, (a * a * cosB) / hangR2);
 
       // --- détachement sous un surplomb ou par un bord
       if (a * a * cosB > hangR2) {
         this.detach(i, P, a, p.detachFraction);
         if (this.state[i] === DEAD) continue;
+        // reliquat : recalculer rayon, D et pendance avant l'accrochage du même tick (lot 7.1b)
+        a = this.rad[i];
+        D = a * a * slope;
+        this.pend[i] = cosB * Math.min(1, (a * a * cosB) / hangR2);
       }
 
       // --- accrochage (hystérésis)
@@ -561,6 +576,17 @@ export class DropSim {
       const sx = P[0], sy = P[1], sz = P[2];
       const moved = this.walk(i, this.vel[vo] * DT, this.vel[vo + 1] * DT, this.vel[vo + 2] * DT, a);
       if (this.state[i] === DEAD) continue;
+      // arrêté net sur un bord ou une pointe (vitesse annulée par le bord bloquant) : bascule en HANGING / PINNED (lot 7.1b)
+      if ((this.edgeOut[eo] !== 0 || this.edgeOut[eo + 1] !== 0 || this.edgeOut[eo + 2] !== 0)
+        && sq(this.vel[vo]) + sq(this.vel[vo + 1]) + sq(this.vel[vo + 2]) <= sq(0.05 * speed)) {
+        const no2 = this.tri[i] * 3;
+        let cosB2 = (g[0] * px.n[no2] + g[1] * px.n[no2 + 1] + g[2] * px.n[no2 + 2]) / gl;
+        const ge2 = (g[0] * this.edgeOut[eo] + g[1] * this.edgeOut[eo + 1] + g[2] * this.edgeOut[eo + 2]) / gl;
+        if (ge2 > cosB2) cosB2 = ge2;
+        this.state[i] = cosB2 > 0.5 ? HANGING : PINNED;
+        this.vel[vo] = this.vel[vo + 1] = this.vel[vo + 2] = 0;
+        continue;
+      }
 
       // --- perte de volume (film) et dépôt d'humidité
       let loss = p.filmThickness * (2 * a * p.trailWidth) * moved * (1 - p.wetLossReduce * w);
@@ -609,6 +635,8 @@ export class DropSim {
    */
   private readonly wA = [0, 0, 0];
   private readonly wD = [0, 0, 0];
+  private readonly wGNb = [0, 0, 0];
+  private readonly wGT = [0, 0, 0];
   walk(i: number, dx: number, dy: number, dz: number, a: number): number {
     const px = this.px, p = this.p;
     let t = this.tri[i];
@@ -620,6 +648,7 @@ export class DropSim {
     this.edgeOut[eo] = this.edgeOut[eo + 1] = this.edgeOut[eo + 2] = 0;
     let crossings = 0;
     let boundJ = -1; // sommet opposé au bord libre que l'on longe (ignoré tant qu'on reste dans ce triangle)
+    let blocked = 0; // nombre de bords bloquants touchés dans ce pas (2 = pointe / coin)
     for (; crossings < 32; crossings++) {
       const o = t * 3;
       const ddx = rx * px.e1[o] + ry * px.e1[o + 1] + rz * px.e1[o + 2];
@@ -682,14 +711,15 @@ export class DropSim {
           }
         }
         this.edgeOut[eo] = mx; this.edgeOut[eo + 1] = my; this.edgeOut[eo + 2] = mz;
+        // rentre de ε
+        const eps = 1e-9;
+        if (j === 0) { u -= eps / 2; v -= eps / 2; } else if (j === 1) u += eps; else v += eps;
+        if (++blocked >= 2) { this.vel[vo] = this.vel[vo + 1] = this.vel[vo + 2] = 0; break; }
         // ne garde que la composante le long du bord
         const rv = rx * Ex + ry * Ey + rz * Ez;
         rx = rv * Ex; ry = rv * Ey; rz = rv * Ez;
         const vv = this.vel[vo] * Ex + this.vel[vo + 1] * Ey + this.vel[vo + 2] * Ez;
         this.vel[vo] = vv * Ex; this.vel[vo + 1] = vv * Ey; this.vel[vo + 2] = vv * Ez;
-        // rentre de ε
-        const eps = 1e-9;
-        if (j === 0) { u -= eps / 2; v -= eps / 2; } else if (j === 1) u += eps; else v += eps;
         boundJ = j;
         continue;
       }
@@ -717,6 +747,32 @@ export class DropSim {
       let qx = px.n[no + 1] * Ez - px.n[no + 2] * Ey, qy = px.n[no + 2] * Ex - px.n[no] * Ez, qz = px.n[no] * Ey - px.n[no + 1] * Ex;
       const vopp = px.tri[no + kopp] * 3;
       if ((px.pos[vopp] - px.pos[va * 3]) * qx + (px.pos[vopp + 1] - px.pos[va * 3 + 1]) * qy + (px.pos[vopp + 2] - px.pos[va * 3 + 2]) * qz < 0) { qx = -qx; qy = -qy; qz = -qz; }
+      // arête vive convexe sous edgeEscapeSpeed (bord de feuille mince ou surplomb, lot 7.1b) : si la gravité sur le
+      // voisin repousse vers la même arête (g_nb · q <= 0), la goutte resterait en ping-pong entre les deux faces ;
+      // elle se cale au bord sur la face la plus tournée vers la gravité et ne glisse plus que le long de l'arête.
+      if (px.edgeConvex[o + k] && px.edgeCos[o + k] < this.cosEdge) {
+        this.gravityAt(nb, this.wGNb);
+        if (this.wGNb[0] * qx + this.wGNb[1] * qy + this.wGNb[2] * qz <= 0) {
+          this.gravityAt(t, this.wGT);
+          const gnNb = this.wGNb[0] * px.n[no] + this.wGNb[1] * px.n[no + 1] + this.wGNb[2] * px.n[no + 2];
+          const gnT = this.wGT[0] * px.n[o] + this.wGT[1] * px.n[o + 1] + this.wGT[2] * px.n[o + 2];
+          if (gnNb > gnT) {
+            t = nb; u = Wn[1]; v = Wn[2];
+            this.edgeOut[eo] = -qx; this.edgeOut[eo + 1] = -qy; this.edgeOut[eo + 2] = -qz;
+            boundJ = kopp;
+          } else {
+            this.edgeOut[eo] = mx; this.edgeOut[eo + 1] = my; this.edgeOut[eo + 2] = mz;
+            if (j === 0) { u -= eps / 2; v -= eps / 2; } else if (j === 1) u += eps; else v += eps;
+            boundJ = j;
+          }
+          if (++blocked >= 2) { this.vel[vo] = this.vel[vo + 1] = this.vel[vo + 2] = 0; break; }
+          const rv = rx * Ex + ry * Ey + rz * Ez;
+          rx = rv * Ex; ry = rv * Ey; rz = rv * Ez;
+          const vv = this.vel[vo] * Ex + this.vel[vo + 1] * Ey + this.vel[vo + 2] * Ez;
+          this.vel[vo] = vv * Ex; this.vel[vo + 1] = vv * Ey; this.vel[vo + 2] = vv * Ez;
+          continue;
+        }
+      }
       // rotation autour de l'arête : composante le long de E conservée, composante sortante reportée sur l'entrante
       const rE = rx * Ex + ry * Ey + rz * Ez, rM = rx * mx + ry * my + rz * mz;
       rx = rE * Ex + rM * qx; ry = rE * Ey + rM * qy; rz = rE * Ez + rM * qz;
@@ -746,8 +802,17 @@ export class DropSim {
     const arcV = fullDetach ? this.vol[i] : fv;
     const o = ai * 3;
     const h = a * 0.6;
-    // départ légèrement hors de la surface (côté de la normale), sans toucher le triangle d'origine au premier pas
-    this.arcP0[o] = P[0] + px.n[t * 3] * h; this.arcP0[o + 1] = P[1] + px.n[t * 3 + 1] * h; this.arcP0[o + 2] = P[2] + px.n[t * 3 + 2] * h;
+    // départ légèrement hors de la surface : côté de la normale, ou vers l'extérieur du bord libre s'il porte la chute (lot 7.1b)
+    const eo = i * 3;
+    const ex = this.edgeOut[eo], ey = this.edgeOut[eo + 1], ez = this.edgeOut[eo + 2];
+    let ox = px.n[t * 3], oy = px.n[t * 3 + 1], oz = px.n[t * 3 + 2];
+    if (ex !== 0 || ey !== 0 || ez !== 0) {
+      this.gravityAt(t, this.wGT);
+      if (this.wGT[0] * ex + this.wGT[1] * ey + this.wGT[2] * ez > this.wGT[0] * ox + this.wGT[1] * oy + this.wGT[2] * oz) {
+        ox = ex; oy = ey; oz = ez;
+      }
+    }
+    this.arcP0[o] = P[0] + ox * h; this.arcP0[o + 1] = P[1] + oy * h; this.arcP0[o + 2] = P[2] + oz * h;
     this.arcV0[o] = this.vel[vo]; this.arcV0[o + 1] = this.vel[vo + 1]; this.arcV0[o + 2] = this.vel[vo + 2];
     this.arcPrev[o] = this.arcP0[o]; this.arcPrev[o + 1] = this.arcP0[o + 1]; this.arcPrev[o + 2] = this.arcP0[o + 2];
     this.arcVol[ai] = arcV; this.arcRank[ai] = this.rank[i]; this.arcTick0[ai] = this.tick; this.arcTri[ai] = t;
@@ -1039,8 +1104,8 @@ export class DropSim {
 
     let hsize = 1; while (hsize < n * 2) hsize <<= 1;
     const mask = hsize - 1;
-    // grille A : petites gouttes seulement
-    const cell = 2 * rRef;
+    // grille A : petites gouttes seulement (taille de cellule élargie si mergeFactor > 1, lot 7.1b)
+    const cell = 2 * rRef * Math.max(1, mf);
     const K = this.mergeKeys, HS = this.mergeHash;
     const A = this.gridA;
     A.begin(hsize, this.cap);
@@ -1354,6 +1419,43 @@ export function computeVertexNormals(px: Proxy): Float64Array {
     N[v * 3] /= l; N[v * 3 + 1] /= l; N[v * 3 + 2] /= l;
   }
   return N;
+}
+
+/**
+ * Normales par coin de triangle (3 par triangle, 9 flottants, lot 7.1b) : n'additionne les faces incidentes que
+ * lorsque leur normale est à moins de 60° (dot > 0,5), pour ne pas lisser à travers les deux faces d'une feuille mince.
+ */
+export function computeCornerNormals(px: Proxy): Float64Array {
+  const nV = px.nVerts, nT = px.nTris, tri = px.tri, fn = px.n, area = px.area;
+  const start = new Int32Array(nV + 1);
+  for (let i = 0; i < nT * 3; i++) start[tri[i] + 1]++;
+  for (let v = 0; v < nV; v++) start[v + 1] += start[v];
+  const list = new Int32Array(nT * 3);
+  const cur = start.slice();
+  for (let t = 0; t < nT; t++) {
+    list[cur[tri[t * 3]]++] = t;
+    list[cur[tri[t * 3 + 1]]++] = t;
+    list[cur[tri[t * 3 + 2]]++] = t;
+  }
+  const out = new Float64Array(nT * 9);
+  for (let t = 0; t < nT; t++) {
+    const t3 = t * 3, fnx = fn[t3], fny = fn[t3 + 1], fnz = fn[t3 + 2];
+    for (let k = 0; k < 3; k++) {
+      const v = tri[t3 + k];
+      let sx = 0, sy = 0, sz = 0;
+      for (let p = start[v], pe = start[v + 1]; p < pe; p++) {
+        const o = list[p], o3 = o * 3;
+        if (fnx * fn[o3] + fny * fn[o3 + 1] + fnz * fn[o3 + 2] > 0.5) {
+          const w = area[o];
+          sx += fn[o3] * w; sy += fn[o3 + 1] * w; sz += fn[o3 + 2] * w;
+        }
+      }
+      const l = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1;
+      const c = (t3 + k) * 3;
+      out[c] = sx / l; out[c + 1] = sy / l; out[c + 2] = sz / l;
+    }
+  }
+  return out;
 }
 
 /** Exposition à la pluie par triangle (PLAN §4.2.6) : fraction de 4 rayons qui ne touchent rien. */

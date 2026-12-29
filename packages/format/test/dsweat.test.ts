@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   encodeDsweat, decodeDsweat, createTrackTable, createKeyTable, createArcTable, DsweatError, parseMeta,
-  quantRadius, dequantRadius, quantBary, dequantBary, quantStretch, dequantStretch, type DsweatFile,
+  quantRadius, dequantRadius, quantBary, dequantBary, quantStretch, dequantStretch,
+  ProxySampler, TrackEvaluator, createInstanceBuffers, type DsweatFile,
 } from '../src/index.ts';
 
 /** générateur reproductible (le test ne dépend pas de Math.random) */
@@ -128,5 +129,55 @@ describe('format .dsweat', () => {
     expect(Math.abs(dequantBary(quantBary(0.3333)) - 0.3333)).toBeLessThanOrEqual(0.5 / 65535);
     expect(dequantStretch(quantStretch(1.5))).toBe(1.5);
     expect(quantStretch(0.5)).toBe(0);
+  });
+
+  it('7.1b piste 4 : ProxySampler ne lisse pas la normale à travers les deux faces d\'une feuille mince', () => {
+    // deux triangles partageant une arête vive à 180° (dessus +Y et dessous -Y)
+    const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0]);
+    // même sommets partagés (0, 1, 2) sur les deux faces : normale dessus (0, 1, 0), dessous (0, -1, 0)
+    const p2 = new Float32Array([0, 0.001, 0, 1, 0, 0, 0, 0, 1, 0, -0.001, 0]);
+    const indices = new Uint32Array([0, 2, 1, 3, 1, 2]);
+    const s = new ProxySampler(p2, indices);
+    const nTop = new Float64Array(3), nBot = new Float64Array(3);
+    s.normal(0, 0.49, 0.49, nTop); // au bord partagé (sommets 1 et 2)
+    s.normal(1, 0.49, 0.49, nBot);
+    expect(nTop[1]).toBeGreaterThan(0.95);
+    expect(nBot[1]).toBeLessThan(-0.95);
+    void positions;
+  });
+
+  it('7.1b piste 6c : direction conservée au raccord de boucle (stableCopySlot)', () => {
+    // une piste de 200 ticks sur une boucle de 120 ticks : glisse en +X de 0 à 115, puis s'arrête de 115 à 200
+    // (traverse le raccord 119 -> 0 en étant arrêtée : la copie c passe de 0 à 1)
+    const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const indices = new Uint32Array([0, 1, 2]);
+    const tracks = createTrackTable(1);
+    tracks.t0[0] = 0; tracks.t1[0] = 200; tracks.keyStart[0] = 0; tracks.keyCount[0] = 3;
+    tracks.id[0] = 1; tracks.flags[0] = 0; tracks.rank0[0] = 0;
+    const keys = createKeyTable(3);
+    keys.tick.set([0, 115, 199]);
+    keys.radius.set([1000, 1000, 1000]);
+    keys.tri.set([0, 0, 0]);
+    keys.u.set([quantBary(0.1), quantBary(0.6), quantBary(0.6)]);
+    keys.v.set([quantBary(0.1), quantBary(0.1), quantBary(0.1)]);
+    keys.stretch.set([quantStretch(1.5), quantStretch(1.5), quantStretch(1.5)]);
+    keys.state.set([2, 1, 1]); keys.rank.set([0, 0, 0]); keys.pend.set([0, 0, 0]);
+    const file: DsweatFile = {
+      version: 1, metaJson: JSON.stringify({ format: 1, tickRate: 120, loopDuration: 1, loopTicks: 120, keyRate: 30 }),
+      positions, indices, cornerUV: null, tracks, keys, arcs: createArcTable(0), wetMap: null, mask: null, extra: [],
+    };
+    const ev = new TrackEvaluator(file);
+    const sampler = ProxySampler.fromFile(file);
+    const out = createInstanceBuffers(8);
+    // passe sur le segment en glisse (+X) puis juste avant et juste après le raccord (τ = 119/120 -> 0)
+    ev.evaluate(0.5, 1, sampler, out);
+    expect(out.dirPend[0]).toBeGreaterThan(0.99);
+    ev.evaluate(119 / 120, 1, sampler, out);
+    expect(out.dirPend[0]).toBeGreaterThan(0.99);
+    const n = ev.evaluate(0, 1, sampler, out);
+    // deux copies visibles à τ = 0 (c = 0 neuve et c = 1 qui vient de passer le raccord) : c = 1 garde +X !
+    expect(n).toBe(2);
+    const c1 = out.time[0] >= 120 ? 0 : 1;
+    expect(out.dirPend[c1 * 4]).toBeGreaterThan(0.99);
   });
 });

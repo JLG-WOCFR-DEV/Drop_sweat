@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { buildProxy } from '@drop-sweat/core';
-import { uvSphere } from '../../core/test/meshes.ts';
-import { WetMapRasterizer } from '../src/index.ts';
+import { buildProxy, DropSim, PRESETS } from '@drop-sweat/core';
+import { uvSphere, grid } from '../../core/test/meshes.ts';
+import { WetMapRasterizer, bakeLoop } from '../src/index.ts';
 
 // Sphère UV (UV natifs, comme SphereGeometry) : couture sur le méridien φ = 0 (u = 0 ≡ 1, côté −X), pôles en v = 0 et 1.
 const R = 0.08, W = 2048;
@@ -80,5 +80,57 @@ describe('carte d\'humidité', () => {
       expect(Math.min(...vals)).toBeGreaterThan(0.95);
       expect(Math.max(...vals) - Math.min(...vals)).toBeLessThan(0.05);
     }
+  });
+
+  it('7.1b piste 6b : un frôlement faible ne chasse pas deux vraies traînées de la carte', () => {
+    const r = new WetMapRasterizer(px, 256, 256, 0.002);
+    const p = pt(0.5, Math.PI / 2);
+    // deux vraies traînées pleines (f = 1) espacées de plus de minSeparation
+    r.deposit(p[0], p[1], p[2], 3e-3, 1.0, 1.0);
+    r.deposit(p[0], p[1], p[2], 3e-3, 3.0, 1.0);
+    // deux frôlements faibles (bord extérieur, f = 0.05) qui ne doivent ni évincer ni affaiblir les vraies traînées
+    r.deposit(p[0], p[1], p[2], 3e-3, 5.0, 0.05);
+    r.deposit(p[0], p[1], p[2], 3e-3, 7.0, 0.05);
+    const [u, v] = uvOf(0.5, Math.PI / 2);
+    const ti = Math.floor(v * 256) * 256 + Math.floor(u * 256);
+    expect(r.data[ti * 4 + 2]).toBeGreaterThan(0.95);
+    expect(r.data[ti * 4 + 3]).toBeGreaterThan(0.95);
+  });
+
+  it('7.1b piste 6a : boucle approchée sans dépôts des périodes supprimées', () => {
+    // une goutte glisse et dépose en période 1, puis reste immobile jusqu'à la fin de l'enregistrement (4T) :
+    // sa piste est réduite à sa dernière période (TRACK_LOOPED), donc la carte ne doit garder aucun dépôt de la période 1
+    const g = grid(0.2, 10);
+    const nV = g.positions.length / 3;
+    const uvs = new Float32Array(nV * 2);
+    for (let i = 0; i < nV; i++) {
+      uvs[i * 2] = (g.positions[i * 3] + 0.1) / 0.2;
+      uvs[i * 2 + 1] = (g.positions[i * 3 + 1] + 0.1) / 0.2;
+    }
+    const pxG = buildProxy({ positions: g.positions, indices: g.indices, uvs });
+    const res = bakeLoop(pxG, { ...PRESETS.sweat, loopDuration: 1, maxPeriods: 1, siteDensity: 0, evaporation: 0, filmThickness: 0, seed: 1 }, {
+      wetRes: 64,
+      createSim(p, params) {
+        // utilise un vrai DropSim : fait naître une goutte au début de l'enregistrement, dépose en période 1 seulement
+        const real = new DropSim(p, { ...params, siteDensity: 0, evaporation: 0, filmThickness: 0 });
+        let spawned = -1;
+        const origStep = real.step.bind(real);
+        real.step = () => {
+          origStep();
+          // après la période de chauffe (120 ticks), naît au tick 122, dépose en période 1 (tick 130), reste immobile ensuite
+          if (real.tick === 122) spawned = real.spawn(0, 0.3, 0.3, real.volumeOf(1e-3), 0.1, 1);
+          if (real.tick === 130 && spawned >= 0) {
+            const pt0 = [0, 0, 0];
+            real.position(spawned, pt0);
+            real.listener?.onDeposit?.(pt0[0], pt0[1], pt0[2], 3e-3, real.tick - 1, spawned);
+          }
+        };
+        return real;
+      },
+    });
+    expect(res.report.kind).toBe('approx');
+    expect(res.report.looped).toBe(1);
+    const meta = JSON.parse(res.file.metaJson) as { wetMean: number };
+    expect(meta.wetMean).toBe(0);
   });
 });

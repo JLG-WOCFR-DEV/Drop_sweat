@@ -150,9 +150,17 @@ export class WetMapRasterizer {
             if (xr > inner) { const t = (xr - inner) / (1 - inner); f *= 1 - t * t * (3 - 2 * t); }
             if (f <= 0) continue;
             const o = texIndex[k] * 4;
-            if (d[o + 2] <= 0 || time - d[o] > minSep) {
-              d[o + 1] = d[o]; d[o + 3] = d[o + 2]; d[o] = time; d[o + 2] = f;
-            } else { d[o] = time; if (f > d[o + 2]) d[o + 2] = f; }
+            const f1 = d[o + 2], f2 = d[o + 3];
+            // un frôlement faible ne chasse pas deux vraies traînées (lot 7.1b piste 6b)
+            if (f1 <= 0) {
+              d[o] = time; d[o + 2] = f;
+            } else if (time - d[o] <= minSep) {
+              d[o] = time; if (f > f1) d[o + 2] = f;
+            } else if (f2 <= 0 || (f >= f2 && f2 <= f1)) {
+              d[o + 1] = d[o]; d[o + 3] = f1; d[o] = time; d[o + 2] = f;
+            } else if (f >= f1) {
+              d[o] = time; d[o + 2] = f;
+            }
           }
         }
       }

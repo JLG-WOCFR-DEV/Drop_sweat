@@ -28,7 +28,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 
 | But | Commande |
 |---|---|
-| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d, 198 après 7.2e, 200 après 7.1a). Avant un envoi : `pnpm verify` |
+| Types, tests | `pnpm typecheck` puis `pnpm test` (94 tests à `f71168b`, 104 après 6.3d, 106 après 6.3e, 115 après 6.3f, 123 après 6.4a, 163 au 22 décembre, 171 après 6.4b, 172 après 6.5h, 173 après 6.5f, 178 après 6.6a, 181 après 6.6b, 189 après 6.9a, 191 après 6.4d.1, 192 après 6.4e.0, 195 après 6.9d, 196 après 6.9f, 197 après 7.2d, 198 après 7.2e, 200 après 7.1a, 211 après 7.1b). Avant un envoi : `pnpm verify` |
 | Physique, parité TS / WASM | `pnpm validate:physics` (41 contrôles) ; `pnpm build:wasm` après tout changement dans `crates/` |
 | Captures du Studio | `pnpm shots tools/shots/<liste>.json --out tools/shots/out/<lot>` |
 | Consommateur Web isolé | `node tools/dist-check/run-web.mjs` |
@@ -36,7 +36,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
-| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d, 45 après 7.2b) |
+| Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d, 45 après 7.2b, 46 après 7.1b) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7`, `-DropSweatHaze=0.6` (brume plein écran, éditeur seulement), `-DropSweatDof=1.4,300` |
 | Banc UE | `unreal/build.ps1 -Bench -NoTrace -BenchFrames 2000 -Scene static -Intensity 0.3` |
 | Paquet et témoin | `unreal/build.ps1 -Package -Witness -Config Shipping` |
@@ -185,7 +185,8 @@ Cocher ici, détailler dans le journal.
 | 7.2e Mode live Web (passe unique et WASM) | fait le 26 décembre : passe unique sur les triangles (`PosedProxy.update` + `setPoseGravity`), `fillFromSim` / `MergeBlend` / `WetMapRasterizer` accélérés sans changer un bit, solveur WASM optionnel (`createSim`). `Lee skinné (2 os)` : `7,68` → `4,81 ms` TS et **`3,37 ms`** WASM (< 4 ms) |
 | 7.2c Niveau 1 à mi-cadence | refusé le 26 décembre (code retiré) : saccade visible à 1,1 m en 60 Hz 1440p (gouttes en glisse/chute figées une image puis saut ~55 px sur `ledge`, divergence TSR sur `plant` jusqu'à `206/255`) et gain insuffisant sur `plant × 50` (`full` `2,62` → `2,37 ms`, `full - bare` p95 `+1,72 ms` sur paires propres, toujours > 1,0 ms) |
 | 7.1a Rayons parallèles à un axe | fait le 29 décembre : direction nulle traitée à part dans `raycast` (`bvh.ts` et `proxy.rs`, WASM reconstruit). Empreintes `golden` et boucles `ledge`/`glass`/`can` identiques à l'octet, parité TS / WASM exacte, 200 tests |
-| **7.1b, 7.1c, 7.3 à 7.6** | **suites possibles :** 7.1b (défauts du solveur : bords libres, reliquat, gouttes oscillantes sur feuilles, normales minces, `parent[b]` / `buildSites` / `merge`, boucle approchée), 7.1c (vitre), 7.3 (image), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
+| 7.1b Défauts du solveur et nouvelle référence unique | fait le 29 décembre : 6 pistes prouvées et corrigées en TS, Rust/WASM (`136,8 Ko`) et Unreal C++ (bord libre, reliquat, arêtes vives de feuilles sans ping-pong, normales de coin 60°, `parent`/`buildSites`/`merge`, boucle approchée et raccord). Anciennes boucles archivées dans `tools/archive/7f2af59/`. `plant-leafrain` : clés `-86,3 %` (`63 147 → 8 663`), ping-pong `46 → 0` ; `plant × 50` UE : `written 1 594 → 394` (-75 %), `runs 500 → 183` (-63 %), `update_ms 0,244 → 0,14 ms` (-44 %, GPU machine chargée 5/9). 211 tests TS, 41/41 physique, 46/46 UE, WebGPU et WebGL 2 sans erreur |
+| **7.1c, 7.3 à 7.6** | **suites possibles :** 7.1c (vitre : coulures sinueuses), 7.3 (image), 7.4 (poids Web), 7.6 (boue). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 
@@ -291,6 +292,7 @@ Chacun vient d'un défaut réel et possède un test. Un lot qui en touche un rel
 | Tolérance d'envoi des instances : erreur écran ≤ 0,25 px et vecteurs de mouvement exacts (0 vitesse résiduelle sur instance immobile) | `DropSweat.Upload.PixelTolerance` |
 | Mode live : passe unique `setPoseGravity` et solveur WASM optionnel identiques au bit près à `DropSim.setPose` sur support skinné et pluie | `live.test.ts` (7.2e) |
 | Rayons parallèles à un axe sur plans alignés : aucun `NaN` sur bord de boîte AABB en TS et en Rust | `mesh.test.ts`, `proxy::tests::raycast_axis_aligned_on_bounds`, `parity.test.ts` (7.1a) |
+| Arêtes vives de feuille mince sans ping-pong dessus/dessous, reliquat après détachement, `parent[b]` vidé, densité sous masque étroit, `mergeFactor > 1`, normales de coin 60°, dépôts filtrés et direction continue au raccord | `sim.test.ts`, `dsweat.test.ts`, `wetmap.test.ts`, `parity.test.ts`, `DropSweat.Evaluator.ThinCreaseAndSeam` (7.1b) |
 | Un réimport remplace le contenu, même pour un nom identique | `DropSweat.Robust.AssetChange` |
 | Pause et pas à pas du givre, mêmes compteurs sur les deux moteurs Web, retour au rendu normal des deux côtés du rideau | `pnpm test:diagnostic`, `run-studio.mjs` |
 | Un fichier refusé n'arrête rien ; un autre support efface l'ancien fichier du panneau | `run-studio.mjs --reprises` |

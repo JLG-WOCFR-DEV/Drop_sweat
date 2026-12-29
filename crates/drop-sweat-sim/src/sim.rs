@@ -386,10 +386,7 @@ impl Sim {
     // ------------------------------------------------------------------ sites et pluie
     fn build_sites(&mut self) {
         let px = &self.px; let p = &self.p;
-        let want = if p.mode == MODE_RAIN { 0.0 } else { (px.total_area * p.site_density + 0.5).floor() };
-        if want <= 0.0 || px.n_tris == 0 { self.site_count = 0; return; }
-        let mut rng = Rng::new(self.seed, 10);
-        let r = 0.7 / p.site_density.sqrt();
+        if p.mode == MODE_RAIN || px.n_tris == 0 { self.site_count = 0; return; }
         let nt = px.n_tris;
         let mut cdf = vec![0.0; nt];
         let mut acc = 0.0;
@@ -397,7 +394,10 @@ impl Sim {
             let m = (px.mask[px.tri[t * 3] as usize] as f64 + px.mask[px.tri[t * 3 + 1] as usize] as f64 + px.mask[px.tri[t * 3 + 2] as usize] as f64) / 3.0;
             acc += px.area[t] * m; cdf[t] = acc;
         }
-        if acc <= 0.0 { self.site_count = 0; return; }
+        let want = (acc * p.site_density + 0.5).floor();
+        if want <= 0.0 || acc <= 0.0 { self.site_count = 0; return; }
+        let mut rng = Rng::new(self.seed, 10);
+        let r = 0.7 / p.site_density.sqrt();
         let mut tris: Vec<i32> = Vec::new(); let mut us: Vec<f64> = Vec::new(); let mut vs: Vec<f64> = Vec::new(); let mut xs: Vec<f64> = Vec::new();
         let mut grid: HashMap<u32, Vec<usize>> = HashMap::new();
         let darts = want * 4.0;
@@ -515,10 +515,11 @@ impl Sim {
         if self.state[i] == DEAD { return; }
         if self.listen & L_DEATH != 0 { hooks::death(self.handle, i as i32, cause, into); }
         self.state[i] = DEAD;
-        let s = self.site[i];
-        if s >= 0 && self.site_drop[s as usize] == i as i32 { self.release_site(s as usize); }
-        self.site[i] = -1;
         let ii = i as i32;
+        for p in &mut self.parent[..self.used] { if *p == ii { *p = -1; } }
+        let s = self.site[i];
+        if s >= 0 && self.site_drop[s as usize] == ii { self.release_site(s as usize); }
+        self.site[i] = -1;
         let mut k = self.free_top;
         self.free_top += 1;
         let h = &mut self.free;
@@ -658,28 +659,40 @@ impl Sim {
             let gl = or(or((g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt(), self.g_len), 9.81);
             let fx = g[0] + wx; let fy = g[1] + wy; let fz = g[2] + wz;
             let fnn = fx * nx + fy * ny + fz * nz;
-            let tx = fx - fnn * nx; let ty = fy - fnn * ny; let tz = fz - fnn * nz;
+            let mut tx = fx - fnn * nx; let mut ty = fy - fnn * ny; let mut tz = fz - fnn * nz;
+            let eo = i * 3;
+            let has_eo = self.edge_out[eo] != 0.0 || self.edge_out[eo + 1] != 0.0 || self.edge_out[eo + 2] != 0.0;
+            if has_eo {
+                let fe = tx * self.edge_out[eo] + ty * self.edge_out[eo + 1] + tz * self.edge_out[eo + 2];
+                if fe > 0.0 {
+                    tx -= fe * self.edge_out[eo];
+                    ty -= fe * self.edge_out[eo + 1];
+                    tz -= fe * self.edge_out[eo + 2];
+                }
+            }
             let tl = (tx * tx + ty * ty + tz * tz).sqrt();
             let slope = tl / gl;
             let mut cos_b = (g[0] * nx + g[1] * ny + g[2] * nz) / gl;
-            let eo = i * 3;
-            if self.edge_out[eo] != 0.0 || self.edge_out[eo + 1] != 0.0 || self.edge_out[eo + 2] != 0.0 {
+            if has_eo {
                 let ge = (g[0] * self.edge_out[eo] + g[1] * self.edge_out[eo + 1] + g[2] * self.edge_out[eo + 2]) / gl;
                 if ge > cos_b { cos_b = ge; }
             }
             if cos_b < 0.0 { cos_b = 0.0; }
             let pp = self.position(i);
-            let a = self.rad[i];
+            let mut a = self.rad[i];
             let tick = self.tick;
             let w = self.wet.sample(pp[0], pp[1], pp[2], tick);
             let dc = pin_r2 * (1.0 + (self.p.wet_pin_scale - 1.0) * w);
-            let d = a * a * slope;
+            let mut d = a * a * slope;
             self.pend[i] = cos_b * jmin(1.0, (a * a * cos_b) / hang_r2);
 
             if a * a * cos_b > hang_r2 {
                 let frac = self.p.detach_fraction;
                 self.detach(i, pp, a, frac);
                 if self.state[i] == DEAD { continue; }
+                a = self.rad[i];
+                d = a * a * slope;
+                self.pend[i] = cos_b * jmin(1.0, (a * a * cos_b) / hang_r2);
             }
 
             let mut st = self.state[i];
@@ -738,6 +751,17 @@ impl Sim {
             let (sx, sy, sz) = (pp[0], pp[1], pp[2]);
             let moved = self.walk(i, self.vel[vo] * DT, self.vel[vo + 1] * DT, self.vel[vo + 2] * DT, a);
             if self.state[i] == DEAD { continue; }
+            if (self.edge_out[eo] != 0.0 || self.edge_out[eo + 1] != 0.0 || self.edge_out[eo + 2] != 0.0)
+                && sq(self.vel[vo]) + sq(self.vel[vo + 1]) + sq(self.vel[vo + 2]) <= sq(0.05 * speed)
+            {
+                let no2 = self.tri[i] as usize * 3;
+                let mut cos_b2 = (g[0] * self.px.n[no2] + g[1] * self.px.n[no2 + 1] + g[2] * self.px.n[no2 + 2]) / gl;
+                let ge2 = (g[0] * self.edge_out[eo] + g[1] * self.edge_out[eo + 1] + g[2] * self.edge_out[eo + 2]) / gl;
+                if ge2 > cos_b2 { cos_b2 = ge2; }
+                self.state[i] = if cos_b2 > 0.5 { HANGING } else { PINNED };
+                self.vel[vo] = 0.0; self.vel[vo + 1] = 0.0; self.vel[vo + 2] = 0.0;
+                continue;
+            }
 
             let p = &self.p;
             let mut loss = p.film_thickness * (2.0 * a * p.trail_width) * moved * (1.0 - p.wet_loss_reduce * w);
@@ -788,6 +812,7 @@ impl Sim {
         self.edge_out[eo] = 0.0; self.edge_out[eo + 1] = 0.0; self.edge_out[eo + 2] = 0.0;
         let mut crossings = 0;
         let mut bound_j: i32 = -1;
+        let mut blocked = 0;
         while crossings < 32 {
             let px = &self.px;
             let o = t * 3;
@@ -846,12 +871,14 @@ impl Sim {
                     }
                 }
                 self.edge_out[eo] = mx; self.edge_out[eo + 1] = my; self.edge_out[eo + 2] = mz;
+                let eps = 1e-9;
+                if ju == 0 { u -= eps / 2.0; v -= eps / 2.0; } else if ju == 1 { u += eps; } else { v += eps; }
+                blocked += 1;
+                if blocked >= 2 { self.vel[vo] = 0.0; self.vel[vo + 1] = 0.0; self.vel[vo + 2] = 0.0; break; }
                 let rv = rx * ex + ry * ey + rz * ez;
                 rx = rv * ex; ry = rv * ey; rz = rv * ez;
                 let vv = self.vel[vo] * ex + self.vel[vo + 1] * ey + self.vel[vo + 2] * ez;
                 self.vel[vo] = vv * ex; self.vel[vo + 1] = vv * ey; self.vel[vo + 2] = vv * ez;
-                let eps = 1e-9;
-                if ju == 0 { u -= eps / 2.0; v -= eps / 2.0; } else if ju == 1 { u += eps; } else { v += eps; }
                 bound_j = j;
                 crossings += 1;
                 continue;
@@ -878,6 +905,31 @@ impl Sim {
             let mut qx = px.n[no + 1] * ez - px.n[no + 2] * ey; let mut qy = px.n[no + 2] * ex - px.n[no] * ez; let mut qz = px.n[no] * ey - px.n[no + 1] * ex;
             let vopp = px.tri[no + kopp] as usize * 3;
             if (pos[vopp] - pos[va * 3]) * qx + (pos[vopp + 1] - pos[va * 3 + 1]) * qy + (pos[vopp + 2] - pos[va * 3 + 2]) * qz < 0.0 { qx = -qx; qy = -qy; qz = -qz; }
+            if px.edge_convex[o + k] != 0 && px.edge_cos[o + k] < self.cos_edge {
+                let g_nb = self.gravity_at(nbu);
+                if g_nb[0] * qx + g_nb[1] * qy + g_nb[2] * qz <= 0.0 {
+                    let g_t = self.gravity_at(t);
+                    let gn_nb = g_nb[0] * self.px.n[no] + g_nb[1] * self.px.n[no + 1] + g_nb[2] * self.px.n[no + 2];
+                    let gn_t = g_t[0] * self.px.n[o] + g_t[1] * self.px.n[o + 1] + g_t[2] * self.px.n[o + 2];
+                    if gn_nb > gn_t {
+                        t = nbu; u = wn[1]; v = wn[2];
+                        self.edge_out[eo] = -qx; self.edge_out[eo + 1] = -qy; self.edge_out[eo + 2] = -qz;
+                        bound_j = kopp as i32;
+                    } else {
+                        self.edge_out[eo] = mx; self.edge_out[eo + 1] = my; self.edge_out[eo + 2] = mz;
+                        if ju == 0 { u -= eps / 2.0; v -= eps / 2.0; } else if ju == 1 { u += eps; } else { v += eps; }
+                        bound_j = j;
+                    }
+                    blocked += 1;
+                    if blocked >= 2 { self.vel[vo] = 0.0; self.vel[vo + 1] = 0.0; self.vel[vo + 2] = 0.0; break; }
+                    let rv = rx * ex + ry * ey + rz * ez;
+                    rx = rv * ex; ry = rv * ey; rz = rv * ez;
+                    let vv = self.vel[vo] * ex + self.vel[vo + 1] * ey + self.vel[vo + 2] * ez;
+                    self.vel[vo] = vv * ex; self.vel[vo + 1] = vv * ey; self.vel[vo + 2] = vv * ez;
+                    crossings += 1;
+                    continue;
+                }
+            }
             let r_e = rx * ex + ry * ey + rz * ez; let r_m = rx * mx + ry * my + rz * mz;
             rx = r_e * ex + r_m * qx; ry = r_e * ey + r_m * qy; rz = r_e * ez + r_m * qz;
             let v_e = self.vel[vo] * ex + self.vel[vo + 1] * ey + self.vel[vo + 2] * ez;
@@ -907,8 +959,16 @@ impl Sim {
         let aiu = ai as usize;
         let o = aiu * 3;
         let h = a * 0.6;
-        let n = &self.px.n;
-        self.arc_p0[o] = pp[0] + n[t * 3] * h; self.arc_p0[o + 1] = pp[1] + n[t * 3 + 1] * h; self.arc_p0[o + 2] = pp[2] + n[t * 3 + 2] * h;
+        let eo = i * 3;
+        let (ex, ey, ez) = (self.edge_out[eo], self.edge_out[eo + 1], self.edge_out[eo + 2]);
+        let (mut ox, mut oy, mut oz) = (self.px.n[t * 3], self.px.n[t * 3 + 1], self.px.n[t * 3 + 2]);
+        if ex != 0.0 || ey != 0.0 || ez != 0.0 {
+            let gt = self.gravity_at(t);
+            if gt[0] * ex + gt[1] * ey + gt[2] * ez > gt[0] * ox + gt[1] * oy + gt[2] * oz {
+                ox = ex; oy = ey; oz = ez;
+            }
+        }
+        self.arc_p0[o] = pp[0] + ox * h; self.arc_p0[o + 1] = pp[1] + oy * h; self.arc_p0[o + 2] = pp[2] + oz * h;
         self.arc_v0[o] = self.vel[vo]; self.arc_v0[o + 1] = self.vel[vo + 1]; self.arc_v0[o + 2] = self.vel[vo + 2];
         self.arc_prev[o] = self.arc_p0[o]; self.arc_prev[o + 1] = self.arc_p0[o + 1]; self.arc_prev[o + 2] = self.arc_p0[o + 2];
         self.arc_vol[aiu] = arc_v; self.arc_rank[aiu] = self.rank[i]; self.arc_tick0[aiu] = self.tick; self.arc_tri[aiu] = t as i32;
@@ -1175,7 +1235,7 @@ impl Sim {
 
         let mut hsize = 1usize; while hsize < n * 2 { hsize <<= 1; }
         let mask = (hsize - 1) as u32;
-        let cell = 2.0 * r_ref;
+        let cell = 2.0 * r_ref * jmax(1.0, mf);
         ga.begin(hsize, self.cap);
         for i in 0..n {
             if self.state[i] == DEAD || (cc[i] & CAT_BIG) != 0 { hs[i] = -1; continue; }
