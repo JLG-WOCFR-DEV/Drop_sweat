@@ -136,7 +136,9 @@ export function applyMud(mesh: Mesh, map: Texture, opts: MudOptions = {}) {
     const P = useUV ? mapUV.mul(u.metersPerUV) : restP;
     const dx = P.dFdx(), dy = P.dFdy();
     const lod = max(dot(dx, dx), dot(dy, dy)).max(1e-16).sqrt().mul(SIZE).div(u.scale).log2().toVar();
-    const cover = saturate(ly.x.div(max(ly.x.fwidth(), max(smoothstep(0.8, 6, lod), 1 / 255))).add(0.5)).toVar();
+    // Un saut entre deux taches, ou autour d'une tache pas encore déposée, n'est pas un bord : la pente se mesure sur l'écart borné.
+    const soft = max(smoothstep(0.8, 6, lod), 1 / 255).toVar(), bound = max(soft, 0.06);
+    const cover = saturate(ly.x.div(max(TSL.clamp(ly.x, bound.negate(), bound).fwidth(), soft)).add(0.5)).toVar();
     // la boue fine sèche avant l'épaisse
     const dry = saturate(u.dryness.mul(1.6).sub(saturate(ly.y.div(1.5e-3)).mul(0.6))).toVar();
     const open = saturate(dry.sub(0.35).div(0.65)).mul(saturate(ly.y.div(5e-4))).mul(0.24);

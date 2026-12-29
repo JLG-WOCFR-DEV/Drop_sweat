@@ -4834,3 +4834,30 @@ Relevés à chaque image, temps de la météo accéléré 20 fois :
 Limites : les morceaux de façade portent aussi des murs intérieurs, donc la boue demande un maillage à part ou un masque. Personnage non fait (bottes, bas de robe). Non mesuré : coût GPU dans Raider, durées réelles jouées sans accélération. Rien n'a été écrit dans le vrai projet.
 
 Tests gardés : aucun, l'essai `--mode boue` sert de contrôle.
+
+## 2026-12-29 | Correction de 7.6b. Filets autour des taches de boue
+
+Défaut trouvé sur la robe claire de Raider (essai 7.6d) : des filets sombres d'un pixel dessinaient le contour de taches pas encore déposées, les limites entre zones et la limite de hauteur. Il touchait les deux moteurs, mais ne se voyait pas sur la pierre ni sur le cuir sombre. Cause : le lissage du bord divise l'écart au contour par sa variation d'un pixel à l'autre. Un saut de la carte loin de tout contour donne une grande variation, donc une couverture partielle.
+
+Fait : la variation se mesure sur l'écart borné à ± 0,06 (ou à la largeur de lissage au loin, si elle est plus grande). Même formule dans `mud.ts` et `DropSweatMaterialCode.h`.
+
+Formules comparées sur la vraie carte, face à 144 échantillons par pixel, pour 10, 30 et 60 % de boue :
+
+| Texels par pixel | Pixels propres salis à tort, avant | après | Erreur moyenne, avant | après |
+| --- | --- | --- | --- | --- |
+| 0,3 | 0,12 à 0,47 % | 0,07 à 0,42 % | 0,11 à 0,37 % | 0,09 à 0,35 % |
+| 0,6 | 0,41 à 0,60 % | 0,08 à 0,33 % | 0,31 à 0,64 % | 0,23 à 0,76 % |
+| 1 | 1,19 à 1,46 % | 0,18 à 0,56 % | 0,63 à 1,25 % | 0,39 à 1,65 % |
+| 2 | 1,84 à 3,24 % | 0,22 à 1,23 % | 1,85 à 3,45 % | 1,75 à 4,42 % |
+
+Contrepartie : à un texel par pixel et plus, les bords sont un peu plus nets, d'où une erreur moyenne plus haute sur un support très sale. Essai écarté : mettre tout le lissage à l'intérieur de la tache. Les filets disparaissent, mais l'erreur est multipliée par 1,7 à 6 de près et des trous s'ouvrent entre les taches qui se touchent.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Chaussure recolorée en clair, avant et après, WebGPU et WebGL2 | réussi | filets disparus, mêmes taches, aucune erreur de console |
+| `Mud` 0 sur le Web, mur et chaussure, deux moteurs de rendu | réussi | identique au pixel |
+| Films Unreal `mur` et `chaussure`, 15 vues, avant et après | réussi | sans boue : bruit entre deux passages (0,20/255). Avec boue : écart moyen de 1,5/255 au plus, à 3,5 m |
+| `pnpm test`, `typecheck`, `lint` | réussi | 217/217 |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47, aucune erreur de compilation |
+
+Non mesuré : coût GPU (deux opérations de plus, aucune lecture). Test gardé : aucun.

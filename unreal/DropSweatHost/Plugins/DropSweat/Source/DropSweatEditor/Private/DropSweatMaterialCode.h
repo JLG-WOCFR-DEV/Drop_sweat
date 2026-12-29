@@ -78,7 +78,9 @@ float Thickness = MudThickness * 2.4e-3;
 // Bord : net de près, plus large quand la carte est réduite. L'ordre est réparti également entre 0 et 1 : sa moyenne
 // lointaine redonne la bonne part salie.
 float Lod = log2(sqrt(max(max(dot(DX, DX), dot(DY, DY)), 1e-16)) * 1024.0);
-float Cover = saturate(Ly.x / max(fwidth(Ly.x), max(smoothstep(0.8, 6.0, Lod), 1.0 / 255.0)) + 0.5);
+// Un saut entre deux taches, ou autour d'une tache pas encore déposée, n'est pas un bord : la pente se mesure sur l'écart borné.
+float Soft = max(smoothstep(0.8, 6.0, Lod), 1.0 / 255.0), Bound = max(Soft, 0.06);
+float Cover = saturate(Ly.x / max(fwidth(clamp(Ly.x, -Bound, Bound)), Soft) + 0.5);
 // la boue fine sèche avant l'épaisse
 float Dry = saturate(MudDryness * 1.6 - saturate(Ly.y / 1.5e-3) * 0.6);
 float Open = saturate((Dry - 0.35) / 0.65) * saturate(Ly.y / 5e-4) * 0.24;
