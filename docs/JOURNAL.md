@@ -4763,3 +4763,33 @@ Calcul en `+ − × ÷ √` seulement, avec le générateur aléatoire de `packa
 Essai retiré : additionner toutes les épaisseurs. Moyenne de 3,7 mm et 40 % de la carte écrêtée, donc des taches plates aux bords en falaise. Avec 22 %, moyenne de 1,4 mm et 0,5 % écrêtée.
 
 Tests gardés : aucun, l'outil ne sert à aucun code livré pour l'instant. Reste pour 7.6b : cacher la répétition à 3,5 m, et choisir où ranger la carte (2,85 Mo en PNG).
+
+## 2026-12-29 | Lot 7.6b. Matériau de boue
+
+Fait : `applyMud` sur le Web et `MF_DropSweat_Mud` dans Unreal, avec les mêmes formules. Un curseur `Mud` (0 à 1) ajoute les taches une à une, `Dryness` les éclaircit puis les fissure. La couche se pose avant l'humidité : la pluie mouille la boue. Projection en trois axes ou UV, hauteur limite au-dessus du sol, masque facultatif.
+
+- Répétition cachée : plusieurs lancers superposés, un par axe et deux décalages de la carte par zone d'un demi-mètre. Un lancer de poids w reçoit le réglage `1 − (1 − m)^w`, donc leur réunion salit toujours la part demandée.
+- Relief : vraie pente, adoucie à 45° au plus, éteinte à trois texels par pixel et sur le dernier pixel avant le contour.
+- Carte rangée dans le paquet (`@drop-sweat/three/mud.png`, 2,91 Mo) et importée dans le plugin (`T_DropSweat_Mud`). Générateur ajusté depuis 7.6a : une tache qui grandit part de son centre.
+- Films `mur` et `chaussure`, options `--mud`, `--muddry` et `--campath`.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Captures 0, 25, 50, 100 % et sèche, à 0,3, 1,1 et 3,5 m, mur et chaussure, Web et Unreal | regardé | mêmes taches, coulures et fissures dans les deux moteurs ; aucun motif répété visible à 3,5 m (`tools/film/out/76b/planche-*.png`) |
+| `Mud` à 0 contre un maillage sans `applyMud`, WebGPU et WebGL 2, mur et chaussure | réussi | identique au pixel |
+| Films Unreal `peau` et `canette` sans boue, contre 7.3a | réussi | même part de pixels changés qu'entre deux passages (21 et 16 %, bruit de Lumen). Mesuré avant la dernière retouche du relief, qui ne touche que la branche `Mud` > 0 |
+| Carte finale | réussi | même graine, même fichier (`ce5ed2d68bac9107`) ; part salie 0,251, 0,502, 0,753 pour 0,25, 0,5, 0,75 ; raccord au plus 1,4 écart-type |
+| Coût GPU Web, plein écran 2560 × 1440 | mesuré | WebGPU 0,06 → 0,14 ms de face, 0,19 ms en coin (trois axes) ; WebGL 2 0,05 → 0,17 et 0,24 ms |
+| Coût GPU Unreal, mur plein écran 2560 × 1440, trois essais alternés | mesuré | 3,26 → 3,39 ms, soit +0,13 ms |
+| `pnpm test`, `typecheck`, `lint`, `run-material.mjs` | réussi | 217/217 |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47 ; seul `M_DropSweat_DemoHost` modifié, deux fichiers ajoutés |
+
+Échecs corrigés en route :
+
+- Relief à distance : scintillement dû aux pentes calculées par blocs de 2 × 2 pixels. Résidu en mouvement 7,01 avec relief, 5,33 sans, 5,35 une fois éteint avec la distance.
+- Petites taches au bord noir et blanc sur le Web à 1,1 m : même cause. Pondérer par la couverture ne suffisait pas (pixels noirs restants à l'intérieur) ; éteindre le relief près du contour suffit.
+- Trop de boue dans Unreal : l'import du PNG convertissait la carte de sRGB en linéaire.
+
+Limites : `applyMud` avec `Mud` à 0 coûte encore 0,04 ms plein écran, donc ne pas l'appeler sur un objet propre. À 100 %, la boue fraîche brille moins dans Unreal que sur le Web : l'éclairage des deux scènes diffère. Non mesuré : carte graphique modeste, maillage animé, aspect dans Raider (7.6c).
+
+Tests gardés : aucun. Les captures et la comparaison au pixel ont servi de preuve.

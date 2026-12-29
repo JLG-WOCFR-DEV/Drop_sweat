@@ -1,4 +1,5 @@
-// Écrit la carte de boue tools/mud/out/mud.png (1024 × 1024, RVB 8 bits, un mètre de côté).
+// Écrit la carte de boue packages/three/assets/mud.png (1024 × 1024, RVB 8 bits, un mètre de côté), lue par applyMud et
+// importée dans le plugin Unreal (T_DropSweat_Mud) par unreal/build.ps1 -Content.
 // Usage : pnpm mud [--seed n] [--size n] [--out fichier.png]
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -8,7 +9,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { makeMud, mudPixels } from './mud.ts';
 
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1]; };
-const out = resolve(arg('out') ?? join(dirname(fileURLToPath(import.meta.url)), 'out', 'mud.png'));
+const out = resolve(arg('out') ?? join(dirname(fileURLToPath(import.meta.url)), '../../packages/three/assets/mud.png'));
 
 function png(size: number, rgb: Uint8Array): Buffer {
   const rows = Buffer.alloc(size * (size * 3 + 1)); // un octet de filtre (0) devant chaque ligne

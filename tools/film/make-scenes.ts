@@ -1,12 +1,18 @@
 // Paires de démonstration supplémentaires pour les films de recette (lot 6.7d) :
 //   - can.glb + can-condensation.dsweat : canette fermée avec buée balayée (preset condensation)
 //   - glass.glb + glass-rain.dsweat     : vitre verticale sous pluie oblique (preset lightRain)
-// Sorties déterministes dans tools/film/out/assets/. Usage : pnpm film:assets
+//   - wall.glb + wall-rain.dsweat       : mur de 4 × 2,5 m et un mètre de sol à son pied, en y = 0 (boue, lot 7.6b)
+//   - shoe.glb + shoe-rain.dsweat       : chaussure montante sous la pluie (boue, lot 7.6b)
+// Sorties déterministes dans tools/film/out/assets/. Usage : pnpm film:assets [can,glass,wall,shoe]
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildProxy, boxAtlas, PRESETS } from '../../packages/core/src/index.ts';
 import { bakeLoop } from '../../packages/bake/src/index.ts';
+import { makeShoe } from './shoe.ts';
+
+const only = process.argv[2]?.split(',');
+const wanted = (name: string) => !only || only.includes(name);
 
 const out = join(dirname(fileURLToPath(import.meta.url)), 'out', 'assets');
 mkdirSync(out, { recursive: true });
@@ -149,7 +155,7 @@ function makePlane(w: number, h: number, segX: number, segY: number): { pos: Flo
 }
 
 // 1. Canette (cylindre fermé, atlas de boîte sans étirement, preset condensation)
-{
+if (wanted('can')) {
   const { pos, nor } = makeCylinder(0.033, 0.12, 72, 36);
   const atlas = boxAtlas(pos, 1024);
   const m = weldForGlb(pos, nor, atlas.uvs, atlas.metersPerUV);
@@ -163,7 +169,7 @@ function makePlane(w: number, h: number, segX: number, segY: number): { pos: Flo
 }
 
 // 2. Vitre verticale (0,30 × 0,30 m face +Z, preset glassRain à méandres lents, lot 7.1c)
-{
+if (wanted('glass')) {
   const { pos, nor, uv } = makePlane(0.3, 0.3, 30, 30);
   const m = weldForGlb(pos, nor, uv, 0.3);
   const glb = writeGlb('glass', m, { baseColorFactor: [0.9, 0.94, 0.98, 1], metallicFactor: 0, roughnessFactor: 0.03 });
@@ -177,4 +183,32 @@ function makePlane(w: number, h: number, segX: number, segY: number): { pos: Flo
   const { bytes, report } = bakeLoop(px, params, { wetRes: 1024, metersPerUV: m.metersPerUV });
   writeFileSync(join(out, 'glass-rain.dsweat'), bytes);
   console.log(`vitre : ${(glb.length / 1024).toFixed(0)} Ko glb, ${(bytes.length / 1024).toFixed(0)} Ko dsweat, boucle ${report.kind}, ${report.tracks} pistes, ${m.metersPerUV.toFixed(3)} m/UV`);
+}
+
+// 3. Mur et chaussure (lot 7.6b) : supports de la boue, sous une pluie fine
+for (const [name, label] of [['wall', 'mur'], ['shoe', 'chaussure']] as const) {
+  if (!wanted(name)) continue;
+  let m: MeshData;
+  if (name === 'wall') {
+    // le sol donne du volume : sur un support plat, le repère de la liaison Unreal a deux solutions
+    const w = makePlane(4, 2.5, 80, 50), f = makePlane(4, 1, 80, 20), n = w.pos.length / 3;
+    const pos = new Float32Array([...w.pos, ...f.pos]), nor = new Float32Array([...w.nor, ...f.nor]), uv = new Float32Array([...w.uv, ...f.uv]);
+    for (let i = 0; i < pos.length / 3; i++) {
+      const y = pos[i * 3 + 1];
+      if (i < n) { pos[i * 3 + 1] = y + 1.25; uv[i * 2 + 1] *= 0.625; }
+      else { pos.set([0, 0.5 - y], i * 3 + 1); nor.set([0, 1, 0], i * 3); uv[i * 2 + 1] = 0.7 + 0.25 * uv[i * 2 + 1]; }
+    }
+    m = weldForGlb(pos, nor, uv, 4);
+  } else {
+    const { pos, nor } = makeShoe();
+    const atlas = boxAtlas(pos, 1024);
+    m = weldForGlb(pos, nor, atlas.uvs, atlas.metersPerUV);
+  }
+  const glb = writeGlb(name, m, { baseColorFactor: [0.11, 0.12, 0.13, 1], metallicFactor: 0, roughnessFactor: 0.8 });
+  writeFileSync(join(out, `${name}.glb`), glb);
+  const px = buildProxy({ positions: m.positions, indices: m.indices, uvs: m.uvs });
+  const params = { ...PRESETS.lightRain, rainRate: name === 'wall' ? 0.05 : 14, seed: 1, gravity: [0, -9.81, 0] as [number, number, number] };
+  const { bytes, report } = bakeLoop(px, params, { wetRes: 1024, metersPerUV: m.metersPerUV });
+  writeFileSync(join(out, `${name}-rain.dsweat`), bytes);
+  console.log(`${label} : ${m.indices.length / 3} triangles, ${(glb.length / 1024).toFixed(0)} Ko glb, ${(bytes.length / 1024).toFixed(0)} Ko dsweat, boucle ${report.kind}, ${report.tracks} pistes, ${m.metersPerUV.toFixed(3)} m/UV`);
 }

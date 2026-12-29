@@ -33,6 +33,8 @@ const PLATE = 0.034, SUBPLATE = 0.014;
 const CRACK_RANGE = 5e-3;
 /** part de l'épaisseur ajoutée par un paquet qui tombe sur de la boue déjà posée */
 const LATER = 0.22;
+/** retard du bord d'une tache sur son centre, en part de l'ordre qui reste */
+const GROW = 0.07;
 const G = 9.81;
 
 const smooth = (t: number) => { const x = t < 0 ? 0 : t > 1 ? 1 : t; return x * x * (3 - 2 * x); };
@@ -54,9 +56,11 @@ export function makeMud(o: MudOptions = {}): MudMap {
   let touched = 0;
 
   /**
-   * Dépose une tache : `shape` donne la distance signée au bord (m, négative dedans) et l'épaisseur au point (x, y),
+   * Dépose une tache : `shape` donne la distance signée au bord (m, négative dedans), l'épaisseur et l'avance (0 à
+   * l'endroit sali en premier, 1 au dernier) au point (x, y),
    * relatif au centre, y vers le haut. `now` est la part déjà salie : l'ordre monte de `now` à 1 en travers du bord, sur
-   * deux texels, donc le contour reste lisse quel que soit le réglage.
+   * deux texels, donc le contour reste lisse quel que soit le réglage. À l'intérieur, l'ordre monte un peu avec
+   * l'avance : là où le réglage varie dans l'espace (masque de hauteur), la tache rétrécit au lieu d'être coupée net.
    */
   const splat = (cx: number, cy: number, x0: number, x1: number, y0: number, y1: number, now: number, shape: (x: number, y: number) => void) => {
     const i0 = Math.floor((cx + x0) / texel) - 1, i1 = Math.ceil((cx + x1) / texel) + 1;
@@ -66,7 +70,8 @@ export function makeMud(o: MudOptions = {}): MudMap {
       const t = edge / texel;
       if (t >= 1) continue;
       const k = wrap(j, size) * size + wrap(i, size);
-      const v = now + (1 - now) * Math.max(0, (t + 1) / 2);
+      const inside = now + (1 - now) * GROW * late;
+      const v = inside + (1 - inside) * Math.max(0, (t + 1) / 2);
       if (v < order[k]) order[k] = v;
       if (t >= 0) continue;
       // le premier paquet donne la forme ; les suivants s'étalent sur de la boue encore molle et épaississent moins
@@ -74,7 +79,7 @@ export function makeMud(o: MudOptions = {}): MudMap {
       if (!hit[k]) { hit[k] = 1; touched++; }
     }
   };
-  let edge = 0, height = 0;
+  let edge = 0, height = 0, late = 0;
 
   for (let p = 0; p < packets; p++) {
     const now = touched / n;
@@ -101,6 +106,7 @@ export function makeMud(o: MudOptions = {}): MudMap {
       const rim = 1 + fingers * (0.65 * noise(a * q * lobes + 40, b * q * lobes + 40, 4096, id) + 0.35 * noise(a * q * lobes * 2.7, b * q * lobes * 2.7, 4096, id + 1)) - 0.12 * (a * q < 0 ? 0 : 1) * (b * q) * (b * q);
       const r = s / rim;
       edge = (r - 1) * rim * s * q * (s > 1e-6 ? Math.sqrt(x * x + y * y) / s : rb);
+      late = r * r;
       // creux au centre, bourrelet près du bord, bord arrondi
       height = mean * (0.75 + 0.75 * smooth((r - 0.35) / 0.4)) * Math.sqrt(Math.max(0, 1 - r * r * r * r));
     });
@@ -115,6 +121,7 @@ export function makeMud(o: MudOptions = {}): MudMap {
       splat(cx + dx * dist, cy + dy * dist, -long, long, -long, long, now, (x, y) => {
         const a = (x * dx + y * dy) / long, b = (y * dx - x * dy) / r0, s = Math.sqrt(a * a + b * b);
         edge = (s - 1) * r0;
+        late = s * s;
         height = 0.7 * r0 * Math.max(0, 1 - s * s);
       });
     }
@@ -131,13 +138,14 @@ export function makeMud(o: MudOptions = {}): MudMap {
         const d = Math.sqrt(x1 * x1 + over * over);
         edge = y > 0 ? texel * 2 : d - half;
         const q = d / half;
+        late = 1 + 1.5 * t; // la coulure descend après l'impact
         height = 0.55 * w * Math.max(0, 1 - q * q) * (0.6 + 0.5 * smooth((t - 0.7) * 4));
       });
     }
   }
 
   // grain : sable et mottes pris dans la boue
-  const grain = [[256, 0.10e-3], [128, 0.09e-3], [48, 0.12e-3]] as const;
+  const grain = [[160, 0.06e-3], [90, 0.10e-3], [40, 0.12e-3]] as const;
   for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
     let h = 0;
     for (const [c, a] of grain) h += a * noise((i + 0.5) * c / size, (j + 0.5) * c / size, c, seed + c);
@@ -145,8 +153,18 @@ export function makeMud(o: MudOptions = {}): MudMap {
     // jamais moins qu'un voile : au réglage 1, le support ne transparaît plus
     thickness[k] = Math.max(0.15e-3, thickness[k] + h);
   }
+  soften(thickness, size);
   equalize(order);
   return { size, order, thickness, crack: cracks(size, meters, seed), covered: touched / n };
+}
+
+/** Moyenne 1 2 1 dans les deux sens : sans elle, le relief montre les texels en gros plan. */
+function soften(v: Float32Array, size: number): void {
+  const t = new Float32Array(v.length);
+  for (const [a, b] of [[1, size], [size, 1]] as const) {
+    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) t[j * b + i * a] = (v[wrap(j - 1, size) * b + i * a] + 2 * v[j * b + i * a] + v[wrap(j + 1, size) * b + i * a]) / 4;
+    v.set(t);
+  }
 }
 
 /** Remplace chaque valeur par son rang : la part salie devient égale au réglage. L'ordre des taches ne change pas. */

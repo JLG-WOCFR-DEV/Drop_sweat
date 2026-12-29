@@ -227,6 +227,17 @@ renderer.setAnimationLoop(() => {
   pointe à l'apex), celles nées après le front sont cachées, et tout dégèle quand `frost` redescend. Dans le matériau du
   support : givre en plumes ajouré, scintillement, buée gelée en grains, traînées mouillées en verglas. Sans live ni
   lecteur, `wet.uniforms.frost` pilote le matériau seul. En live, le solveur s'arrête à `frost` = 1.
+- Boue (lot 7.6b) : couche à part, à poser avant le lecteur pour que la pluie mouille la boue. Le jeu pilote `mud` (part
+  salie, 0 à 1 : les taches s'ajoutent une à une) et `dryness` (0 à 1 : elle s'éclaircit puis se fissure). `reach` la
+  limite à une hauteur au-dessus de `ground`. Sans boue sur un objet, ne pas appeler `applyMud`.
+
+  ```ts
+  const map = await new THREE.TextureLoader().loadAsync(mudUrl); // fichier '@drop-sweat/three/mud.png'
+  const mud = applyMud(mesh, map, { reach: 0.24 });
+  mud.uniforms.mud.value = 0.5;
+  ```
+
+  La carte est produite par `pnpm mud`. Même couche dans Unreal : `MF_DropSweat_Mud`.
 - Unreal (jalon 5.6) : même forme selon la taille (nœud Custom `DropWPO`, décalage de sommet des calottes), même buée
   et même givre (`MF_DropSweat_Wetness`), gel des gouttes sur le composant (`Frost`, `Condensation`, `FogAge`) ;
   voir `unreal/DropSweatHost/Plugins/DropSweat/README.md`. `pnpm plant` exporte la plante pour l'hôte.

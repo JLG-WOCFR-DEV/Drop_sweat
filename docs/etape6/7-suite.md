@@ -79,7 +79,7 @@ Demande de l'utilisateur du 25 décembre. Référence : [vidéo](https://x.com/i
 | Lot | Changement | Preuve |
 |---|---|---|
 | 7.6a Générateur (fait le 29 décembre, `pnpm mud`) | `tools/mud` : lancers à graine fixe, trajectoire, tache étalée selon la vitesse et l'angle, coulure courte, éclats autour. Texture répétable sans raccord | même graine, même fichier à l'octet ; part couverte croissante avec l'ordre ; image répétée 2 × 2 sans couture |
-| 7.6b Matériau | Fonction `Mud` en TSL et en HLSL : couverture, couleur, rugosité, relief, séchage. Projection en trois axes ou UV, au choix. Masque : hauteur au-dessus du sol, plus une texture facultative | captures à 0, 25, 50 et 100 %, à 0,3, 1,1 et 3,5 m ; `Mud` à 0 identique au pixel ; coût GPU mesuré |
+| 7.6b Matériau (fait le 29 décembre, `applyMud` et `MF_DropSweat_Mud`) | Fonction `Mud` en TSL et en HLSL : couverture, couleur, rugosité, relief, séchage. Projection en trois axes ou UV, au choix. Masque : hauteur au-dessus du sol, plus une texture facultative | captures à 0, 25, 50 et 100 %, à 0,3, 1,1 et 3,5 m ; `Mud` à 0 identique au pixel ; coût GPU mesuré |
 | 7.6c Jeu | Réglage par support dans le pont météo : monte sous la pluie près d'un sol mouillé, sèche ensuite, se lave sous une pluie forte | essai dans la copie de Raider, valeurs qui montent et descendent sans saut |
 
 **Limites choisies.** Pas de solveur ni de format `.dsweat` modifiés : la boue est une couche à part. Pas de boue qui coule en temps réel ni de sol déformé. Les gouttes ne transportent pas de boue dans une première version. Avec un maillage animé, la projection suit la pose de repos, sinon la boue glisse sur la peau.

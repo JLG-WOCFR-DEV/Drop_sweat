@@ -36,7 +36,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Studio : fichiers, panneau, clavier | `node tools/dist-check/run-studio.mjs` (62 contrôles, `--reprises` pour les seuls contrôles de 6.9e, à lancer seul, délais dépassés si Unreal charge le GPU) ; bakes : `node tools/dist-check/test-studio-61a.mjs`, à lancer seul |
 | Détachements d'une boucle | `node --experimental-strip-types --no-warnings tools/plant/detach-stats.ts <f.dsweat>` : gouttes jetées, pendantes avec reliquat, attente avant la chute ; `--essai '{"hangRadius":1.9}'` bake la plante en mémoire |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
-| Carte de boue | `pnpm mud [--seed 1] [--size 1024] [--out f.png]` : `tools/mud/out/mud.png`, 7 s ; rouge = ordre du premier impact, vert = épaisseur (255 = 4 mm), bleu = distance à la fissure |
+| Carte de boue | `pnpm mud [--seed 1] [--size 1024] [--out f.png]` : `packages/three/assets/mud.png`, 7 s ; relancer ensuite `unreal/build.ps1 -Content` ; rouge = ordre du premier impact, vert = épaisseur (255 = 4 mm), bleu = distance à la fissure |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
 | Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d, 45 après 7.2b, 46 après 7.1b, 47 après 6.4d.3) |
 | Captures UE | `unreal/build.ps1 -Shots -Scene ledge\|character\|static\|plant\|map [-Close] [-Frost 0.5] [-Condensation 1] [-Times 7.3]` ; options de l'exécutable : `-DropSweatHostScalars=Porosity:0.85,Darken:0.55,Absorb:4,FilmCoat:0.15`, `-DropSweatDryness=0.7`, `-DropSweatHaze=0.6` (brume plein écran, éditeur seulement), `-DropSweatDof=1.4,300` |
@@ -197,7 +197,8 @@ Cocher ici, détailler dans le journal.
 | 7.3a Relief des traînées | fait le 29 décembre : le relief n'avait jamais été visible, il suit maintenant la vraie pente (`filmHeight` / `DropSweat_FilmHeight`, 1 = 0,2 mm). Buée et givre : relief en très gros plan seulement. Options de film `--relief` et `--cam` |
 | 7.3c Facettes des gouttes sur le Web | fait le 29 décembre : maillage fin de près (`COARSE_RANGE` / `FINE_RANGE`, mêmes sommets), choisi par `DropField.commit`. 1 600 gouttes en gros plan : 0,07 → 0,17 ms en WebGPU |
 | 7.6a Générateur de boue | fait le 29 décembre : `pnpm mud`, 40 000 paquets, carte 1024 × 1024 répétable d'un mètre ; la part salie vaut exactement le réglage |
-| **7.4 à 7.6** | **en cours :** 7.6b (matériau de boue). **Suite possible :** 7.4 (poids Web). Voir [7-suite.md](7-suite.md) |
+| 7.6b Matériau de boue | fait le 29 décembre : `applyMud` (Web) et `MF_DropSweat_Mud` (Unreal), à poser avant l'humidité. Films `mur` et `chaussure` (`pnpm film:assets wall,shoe`), options `--mud`, `--muddry`, `--campath` |
+| **7.4 à 7.6** | **en cours :** 7.6c (boue dans le jeu), après l'avis de l'utilisateur sur les captures de 7.6b. **Suite possible :** 7.4 (poids Web). Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal
 

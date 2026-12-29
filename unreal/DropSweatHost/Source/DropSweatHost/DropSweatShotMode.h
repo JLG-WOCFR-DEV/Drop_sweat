@@ -19,7 +19,8 @@
 //     choisi par le composant ; à chaque palier px/mm, niveau, gouttes et paramètres d'humidité du support au journal,
 //     une capture à l'entrée de chaque niveau)
 //     [-DropSweatFilm=images -benchmark -fps=N] (jalon 6.7 : une capture par image à pas fixe, f0000.png…, depuis le
-//     premier instant ; [-DropSweatFilmFrost=t:v,…] et [-DropSweatFilmDryness=t:v,…] : valeurs selon le temps du film ;
+//     premier instant ; [-DropSweatFilmFrost=t:v,…], [-DropSweatFilmDryness=t:v,…], [-DropSweatFilmMud=t:v,…] et
+//     [-DropSweatFilmMudDryness=t:v,…] : valeurs selon le temps du film ;
 //     [-DropSweatCamera=ex,ey,ez,tx,ty,tz] : œil et cible en mètres, repère du glTF ; lancé par tools/film/film.mjs)
 // Hors -DropSweatLodSweep, le niveau 0 est imposé : les captures de comparaison gardent toutes les gouttes.
 // La capture attend la fin des compilations de shaders à la demande, puis 90 images de convergence (TSR, Lumen).
@@ -106,6 +107,10 @@ private:
 	int32 FilmFrames = 0;
 	TArray<FVector2f> FilmFrost;
 	TArray<FVector2f> FilmDryness;
+	/** boue du support (lot 7.6b) */
+	TArray<FVector2f> FilmMud;
+	TArray<FVector2f> FilmMudDryness;
+	void ApplyFilmMud(float T);
 	struct FFilmCamKey { float T = 0.f; FVector Eye = FVector::ZeroVector; FVector Target = FVector::ZeroVector; };
 	TArray<FFilmCamKey> FilmCamPath;
 	TArray<FString> FilmLog;

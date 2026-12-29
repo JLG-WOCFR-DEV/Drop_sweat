@@ -1,10 +1,10 @@
 // Film image par image du paquet @drop-sweat/three (jalon 6.7, piloté par tools/film/film.mjs) : mêmes modèle, boucle,
 // caméra, lumière et instants que l'option -DropSweatFilm de l'hôte Unreal (DropSweatShotMode).
-// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&pinch=0.04][&lens=5][&relief=1][&fond=1][&autolod=1][&wetlod2=1][&webgl=1]
+// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&pinch=0.04][&lens=5][&relief=1][&mud=1&reach=0.6][&rain=0][&fond=1][&autolod=1][&wetlod2=1][&webgl=1]
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { loadDropSweat, DropSweatPlayer } from '@drop-sweat/three';
+import { applyMud, loadDropSweat, DropSweatPlayer } from '@drop-sweat/three';
 
 const Q = new URLSearchParams(location.search);
 const [glbUrl, dsUrl] = (Q.get('pair') ?? '').split(',');
@@ -54,6 +54,7 @@ const MATERIALS = {
   leaf: { porosity: 0.12, darken: 0.6, absorb: 1, filmCoat: 0.4, make: () => new THREE.MeshPhysicalMaterial({ color: 0x3b6e34, roughness: 0.48, clearcoat: 0.3, clearcoatRoughness: 0.35 }) },
   skin: { porosity: 0.35, darken: 0.75, absorb: 1, filmCoat: 0.5, make: () => new THREE.MeshStandardMaterial({ color: 0xc08a6c, roughness: 0.55 }) },
   can: { porosity: 0.1, darken: 0.8, absorb: 1, filmCoat: 0.4, make: () => new THREE.MeshStandardMaterial({ color: 0xb83030, roughness: 0.35, metalness: 0.5 }) },
+  cuir: { porosity: 0.5, darken: 0.6, absorb: 2, filmCoat: 0.3, make: () => new THREE.MeshStandardMaterial({ color: 0x2a3040, roughness: 0.6 }) },
   glass: { porosity: 0, darken: 1, absorb: 1, filmCoat: 0.5, make: () => new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.06, transmission: 0.98, thickness: 0.002, ior: 1.5, envMapIntensity: 0.05, specularIntensity: 0.08 }) },
 };
 const matKey = (Q.get('mat') ?? 'stone') as keyof typeof MATERIALS;
@@ -71,6 +72,8 @@ let host: THREE.Mesh | undefined;
 gltf.scene.traverse((o) => { if (!host && (o as THREE.Mesh).isMesh) host = o as THREE.Mesh; });
 if (!host) throw new Error(`${glbUrl} : aucun maillage`);
 host.material = M.make();
+// boue (lot 7.6b), avant le lecteur : la pluie mouille la boue
+const mud = Q.has('mud') ? applyMud(host, await new THREE.TextureLoader().loadAsync('./mud.png'), { reach: Number(Q.get('reach') ?? 0) }) : null;
 
 const mixer = new THREE.AnimationMixer(gltf.scene);
 if (gltf.animations[0]) { mixer.clipAction(gltf.animations[0]).play(); mixer.setTime(0.5); } // pose de départ de DropSweatShotMode (StillPose)
@@ -92,7 +95,7 @@ const player = new DropSweatPlayer(asset, host, {
 if (player.wet) player.wet.uniforms.fogAge.value = fogAge;
 if (player.wet && Q.has('relief')) player.wet.uniforms.filmHeight.value = Number(Q.get('relief'));
 player.setLightDirection(sun.position);
-player.intensity = 1;
+player.intensity = Number(Q.get('rain') ?? 1);
 await player.prepareFrost();
 player.seek(Number(Q.get('t') ?? 0));
 
@@ -120,9 +123,11 @@ if (Q.get('fond') === '1') {
 const w = window as unknown as Record<string, unknown>;
 w.__film = {
   backend: (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'webgpu' : 'webgl2',
-  async frame(dt: number, values: { frost?: number; dryness?: number; cam?: number[] }) {
+  async frame(dt: number, values: { frost?: number; dryness?: number; mud?: number; muddry?: number; cam?: number[] }) {
     if (values.frost !== undefined) player.frost = values.frost;
     if (values.dryness !== undefined) player.dryness = values.dryness;
+    if (mud && values.mud !== undefined) mud.uniforms.mud.value = values.mud;
+    if (mud && values.muddry !== undefined) mud.uniforms.dryness.value = values.muddry;
     if (values.cam && values.cam.length === 6) {
       camera.position.set(values.cam[0], values.cam[1], values.cam[2]);
       target.set(values.cam[3], values.cam[4], values.cam[5]);

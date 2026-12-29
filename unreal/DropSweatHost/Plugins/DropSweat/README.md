@@ -14,11 +14,13 @@ Tout est généré par le commandlet (`unreal/build.ps1 -Content`), rien n'est f
 | `Meshes/SM_DropSphere` | gouttes en vol |
 | `Materials/M_DropSweat_Drop` | matériau des gouttes (défaut de `UDropSweatComponent::DropMaterial`) |
 | `Materials/MF_DropSweat_Wetness` | fonction d'humidité à insérer dans le matériau du support |
+| `Materials/MF_DropSweat_Mud` | boue en taches, à insérer avant `MF_DropSweat_Wetness` (lot 7.6b) |
 | `Materials/M_DropSweat_DemoHost` | exemple de matériau de support utilisant la fonction |
 | `Materials/MI_DropSweat_DropFalling` | instance de `M_DropSweat_Drop` pour les gouttes en vol (`DropSweat_Falling` = 1) |
 | `Textures/T_DropSweat_Dry` | carte d'humidité nulle, défaut du paramètre `DropSweat_WetMap` |
 | `Textures/T_DropSweat_FullMask` | masque d'émission plein (G8 255), défaut du paramètre `DropSweat_MaskMap` |
 | `Textures/T_DropSweat_FrostSeed` | seuil de gel neutre (G8 128), défaut de `DropSweat_FrostSeed` avant le premier givre |
+| `Textures/T_DropSweat_Mud` | carte de boue répétable (1024, RGBA8), importée de `packages/three/assets/mud.png` |
 | `Niagara/NS_DropSweat_Drops` | système d'exemple : gouttes dessinées par Niagara (mode Niagara seul) |
 | `Niagara/NS_DropSweat_Splash` | système d'exemple : éclaboussures sur les impacts (mode hybride) |
 
@@ -469,6 +471,25 @@ de s'éclaircir. Points de départ, les mêmes que `HOST_MATERIALS` côté Three
 `FilmCoat` est le vernis ajouté par le film : sans effet si la sortie `ClearCoat` n'est pas branchée. L'âge d'un passage est
 compté modulo la boucle : au-delà de sa durée, augmenter `Absorb` ne fait que relever le minimum. Pour un support qui ne
 sèche jamais tout à fait, utiliser `AbsorbMin`.
+
+## Boue : `MF_DropSweat_Mud`
+
+Brancher la couleur, la rugosité et la normale tangente du support sur `MF_DropSweat_Mud`, puis ses sorties sur
+`MF_DropSweat_Wetness` : l'eau mouille alors la boue. L'entrée `Mask` (1 par défaut) reçoit une texture qui dit où la boue
+peut tenir. La sortie `Cover` (0 à 1) sert à éteindre le métal ou le vernis du support sous la boue. Aucun composant n'est
+nécessaire : le jeu écrit les paramètres dans l'instance de matériau.
+
+| Paramètre | Défaut | Effet |
+| --- | --- | --- |
+| `DropSweat_Mud` | 0 | part salie, 0 à 1. À 0, le support est rendu tel quel |
+| `DropSweat_MudDryness` | 0 | séchage : la boue s'éclaircit, puis se fissure |
+| `DropSweat_MudReach`, `DropSweat_MudGround` | 0, 0 | hauteur où la boue s'arrête au-dessus du sol, et hauteur du sol, en mètres, dans le repère du maillage au repos. `Reach` 0 : pas de limite |
+| `DropSweat_MudScale` | 1 | côté de la carte sur l'objet, en mètres |
+| `DropSweat_MudThickness` | 1 | relief : 0,8 mm en moyenne, 2,4 mm au plus |
+| `DropSweat_MudColor` | brun | couleur de la boue sèche ; fraîche, elle est trois fois plus sombre |
+| `DropSweat_MudUV` | 0 | 1 : projection par l'entrée `UV` et `DropSweat_MetersPerUV`, au lieu des trois axes |
+
+La projection suit la pose de repos : la boue ne glisse pas sur un maillage animé. Le relief s'éteint avec la distance.
 
 ## Matériau des gouttes
 

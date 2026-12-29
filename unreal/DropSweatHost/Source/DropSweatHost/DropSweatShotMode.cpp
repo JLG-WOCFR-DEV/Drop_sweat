@@ -185,6 +185,9 @@ void ADropSweatShotMode::StartPlay()
 	// can / glass (lot 6.7d) : canette avec buée balayée, vitre verticale devant fond contrasté
 	const bool bCan = Scene == TEXT("can");
 	const bool bGlass = Scene == TEXT("glass");
+	// wall / shoe (lot 7.6b) : supports de la boue
+	const bool bWall = Scene == TEXT("wall");
+	const bool bShoe = Scene == TEXT("shoe");
 	// -DropSweatBinding=/Game/…/DSB_X (lot 6.3b) : n'importe quelle liaison, cadrée sur son maillage ; instants par défaut
 	// à 45 et 85 % de la boucle
 	FString BindingArg;
@@ -195,7 +198,7 @@ void ADropSweatShotMode::StartPlay()
 	TimesArg.ParseIntoArray(Parts, TEXT(","));
 	for (const FString& P : Parts) Times.Add(FCString::Atof(*P));
 	bAnim = FParse::Param(FCommandLine::Get(), TEXT("DropSweatAnim"));
-	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : bPlant ? TEXT("ue-plant") : bCan ? TEXT("ue-can") : bGlass ? TEXT("ue-glass") : TEXT("ue");
+	Prefix = bCharacter ? TEXT("ue-char") : bStaticChar ? TEXT("ue-static") : bPlant ? TEXT("ue-plant") : bCan ? TEXT("ue-can") : bGlass ? TEXT("ue-glass") : bWall ? TEXT("ue-wall") : bShoe ? TEXT("ue-shoe") : TEXT("ue");
 	if (bBindingScene) Prefix = TEXT("ue-bind-") + FPackageName::GetShortName(FPackageName::ObjectPathToPackageName(BindingArg));
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatBench="), BenchFrames);
 	if (FParse::Param(FCommandLine::Get(), TEXT("DropSweatBench")) && BenchFrames <= 0) BenchFrames = 600;
@@ -257,6 +260,8 @@ void ADropSweatShotMode::StartPlay()
 		: bPlant ? TEXT("/Game/DropSweatDemo/Plant/DSB_PlantLeafRain.DSB_PlantLeafRain")
 		: bCan ? TEXT("/Game/DropSweatDemo/Can/DSB_CanCondensation.DSB_CanCondensation")
 		: bGlass ? TEXT("/Game/DropSweatDemo/Glass/DSB_GlassRain.DSB_GlassRain")
+		: bWall ? TEXT("/Game/DropSweatDemo/Wall/DSB_WallRain.DSB_WallRain")
+		: bShoe ? TEXT("/Game/DropSweatDemo/Shoe/DSB_ShoeRain.DSB_ShoeRain")
 		: TEXT("/Game/DropSweatDemo/DSB_LedgeStorm.DSB_LedgeStorm"));
 	UObject* MeshObject = Binding ? Binding->Mesh.LoadSynchronous() : nullptr;
 	// liaison quelconque : squelettique si son maillage l'est, clip <maillage>_Anim facultatif (nom donné par Interchange)
@@ -319,7 +324,8 @@ void ADropSweatShotMode::StartPlay()
 		// personnage : instance à la couleur de peau ; plante : matériau à nervures ; canette : rouge métallique
 		UMaterialInterface* Skin = bCharLook ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Character/MI_DropSweat_Skin.MI_DropSweat_Skin"), nullptr, LOAD_NoWarn)
 			: bPlant ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Plant/M_DropSweat_Leaf.M_DropSweat_Leaf"), nullptr, LOAD_NoWarn)
-			: bCan ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Can/MI_DropSweat_Can.MI_DropSweat_Can"), nullptr, LOAD_NoWarn) : nullptr;
+			: bCan ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Can/MI_DropSweat_Can.MI_DropSweat_Can"), nullptr, LOAD_NoWarn)
+			: bShoe ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Shoe/MI_DropSweat_Shoe.MI_DropSweat_Shoe"), nullptr, LOAD_NoWarn) : nullptr;
 		HostMesh->SetMaterial(0, Skin ? Skin : Host);
 	}
 	if (bCan)
@@ -1091,6 +1097,8 @@ void ADropSweatShotMode::StartFilm()
 	};
 	Read(TEXT("DropSweatFilmFrost="), FilmFrost);
 	Read(TEXT("DropSweatFilmDryness="), FilmDryness);
+	Read(TEXT("DropSweatFilmMud="), FilmMud);
+	Read(TEXT("DropSweatFilmMudDryness="), FilmMudDryness);
 	GNearClippingPlane = 0.5f; // les gros plans passent sous les 10 cm du réglage par défaut
 	Drops->ForcedLod = bFilmAutoLod ? -1 : 0;
 	Drops->bWetMapAtLod2 = bFilmWetLod2;
@@ -1100,8 +1108,18 @@ void ADropSweatShotMode::StartFilm()
 	if (Body && Drops->GetClipTime() >= 0.f) Body->SetPosition(Drops->GetClipTime(), false);
 	if (FilmFrost.Num()) Drops->Frost = FilmValue(FilmFrost, 0.f);
 	if (FilmDryness.Num()) Drops->Dryness = FilmValue(FilmDryness, 0.f);
+	ApplyFilmMud(0.f);
 	ApplyFilmCam(0.f);
 	FilmLog.Reset();
+}
+
+void ADropSweatShotMode::ApplyFilmMud(float T)
+{
+	if (!FilmMud.Num() && !FilmMudDryness.Num()) return;
+	UMaterialInstanceDynamic* Mid = HostMeshComponent ? HostMeshComponent->CreateAndSetMaterialInstanceDynamic(0) : nullptr;
+	if (!Mid) return;
+	if (FilmMud.Num()) Mid->SetScalarParameterValue(TEXT("DropSweat_Mud"), FilmValue(FilmMud, T));
+	if (FilmMudDryness.Num()) Mid->SetScalarParameterValue(TEXT("DropSweat_MudDryness"), FilmValue(FilmMudDryness, T));
 }
 
 void ADropSweatShotMode::TickFilm(float DeltaSeconds)
@@ -1129,6 +1147,7 @@ void ADropSweatShotMode::TickFilm(float DeltaSeconds)
 	const float T = Index * DeltaSeconds;
 	if (FilmFrost.Num()) Drops->Frost = FilmValue(FilmFrost, T);
 	if (FilmDryness.Num()) Drops->Dryness = FilmValue(FilmDryness, T);
+	ApplyFilmMud(T);
 	ApplyFilmCam(T);
 	const double DistM = CameraActor.IsValid() ? FVector::Dist(CameraActor->GetActorLocation(), FilmTarget) * 0.01 : 0.0;
 	FilmLog.Add(FString::Printf(TEXT("  {\"i\":%d,\"t\":%.4f,\"tau\":%.4f,\"drops\":%d,\"lod\":%d,\"pxPerMm\":%.3f,\"dist\":%.3f}"),

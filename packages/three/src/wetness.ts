@@ -1,6 +1,7 @@
 import { DataTexture, Vector2, FloatType, UnsignedByteType, RGBAFormat, RedFormat, NearestFilter, LinearFilter, ClampToEdgeWrapping, NoColorSpace, MeshPhysicalNodeMaterial, type Texture, type Mesh, type Material } from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
 import { uvStretchOf } from '@drop-sweat/bake';
+import { copyMaterial } from './hostMaterial.ts';
 // Les typages TSL de @types/three r187 rejettent des combinaisons valides à l'exécution :
 // on les désactive ici, les shaders sont vérifiés par les captures.
 const TSL: any = TSLTyped;
@@ -140,24 +141,6 @@ function meshUVStretch(mesh: Mesh, channel: number, metersPerUV: number): [numbe
   for (let i = 0; i < p.count; i++) { P[i * 3] = p.getX(i); P[i * 3 + 1] = p.getY(i); P[i * 3 + 2] = p.getZ(i); }
   for (let i = 0; i < t.count; i++) { U[i * 2] = t.getX(i); U[i * 2 + 1] = t.getY(i); }
   return uvStretchOf(P, g.index?.array, U, metersPerUV);
-}
-
-/** propriétés d'identité, jamais recopiées ; `reflectivity` : sens différent selon le matériau source (indice optique ici) */
-const NOT_COPIED = new Set(['uuid', 'name', 'type', 'version', 'userData', 'defines', 'reflectivity']);
-
-/**
- * Recopie dans un matériau à nœuds tout ce que les deux matériaux ont en commun (transparence, découpe, relief, vernis,
- * nœuds…) : l'humidité ne doit rien changer d'autre à l'aspect de l'hôte. Les textures restent partagées.
- */
-function copyMaterial(from: any, to: any): void {
-  for (const own of Object.keys(from)) {
-    // champs privés à accesseur public (`_alphaTest`, `_transmission`…) : passer par l'accesseur
-    const k = own.startsWith('_') ? own.slice(1) : own;
-    if (NOT_COPIED.has(k) || /^is[A-Z]/.test(k) || !(k in to)) continue;
-    const v = from[k];
-    if (v === undefined || typeof v === 'function') continue;
-    to[k] = Array.isArray(v) ? v.slice() : v && typeof v.clone === 'function' && !v.isTexture && !v.isNode ? v.clone() : v;
-  }
 }
 
 /**

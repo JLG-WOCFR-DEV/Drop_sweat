@@ -131,7 +131,7 @@ namespace
 			HostDry = NewObject<UMaterial>(CreatePackage(*HostPath), TEXT("M_Bench_HostDry"), RF_Public | RF_Standalone | RF_Transactional);
 			FAssetRegistryModule::AssetCreated(HostDry);
 		}
-		if (!DropSweatContent::FillDemoHostMaterial(HostDry, nullptr, bCompile, Report, true)) HostDry = nullptr;
+		if (!DropSweatContent::FillDemoHostMaterial(HostDry, nullptr, nullptr, bCompile, Report, true)) HostDry = nullptr;
 		int32 Errors = Report.Errors.Num() + (HostDry ? 0 : 1);
 		for (const FString& E : Report.Errors) UE_LOG(LogDropSweatBuild, Error, TEXT("%s"), *E);
 		if (HostDry && !SaveAsset(HostDry)) ++Errors;
@@ -295,7 +295,9 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		// seuil de gel neutre (0,5) tant que le composant n'a pas rastérisé le sien
 		UTexture2D* NoFrost = BuildFullMaskTexture(R / TEXT("Textures/T_DropSweat_FrostSeed"), Report, 128);
 		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, FullMask, NoFrost, Report);
-		BuildDemoHostMaterial(R / TEXT("Materials/M_DropSweat_DemoHost"), Wetness, bCompile, Report);
+		UTexture2D* MudMap = BuildMudTexture(R / TEXT("Textures/T_DropSweat_Mud"), RepoPath(TEXT("packages/three/assets/mud.png")), Report);
+		UMaterialFunction* Mud = BuildMudFunction(R / TEXT("Materials/MF_DropSweat_Mud"), MudMap, Report);
+		BuildDemoHostMaterial(R / TEXT("Materials/M_DropSweat_DemoHost"), Wetness, Mud, bCompile, Report);
 		// systèmes Niagara d'exemple (jalon 3.7) : recette du README construite par l'API de pile de l'éditeur
 		DropSweatNiagaraContent::bListInputs = FParse::Param(*Params, TEXT("NiagaraInputs"));
 		const DropSweatNiagaraContent::FDropMeshes DropMeshes{ CapLo, Sphere, Drop, Falling };
@@ -539,6 +541,16 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 	}
 	ImportFilmSupport(TEXT("vitre"), TEXT("tools/film/out/assets/glass.glb"), TEXT("tools/film/out/assets/glass-rain.dsweat"),
 		TEXT("Glass"), TEXT("SM_Glass"), TEXT("DS_GlassRain"), TEXT("DSB_GlassRain"));
+
+	// supports de la boue (lot 7.6b) : mur de pierre et chaussure
+	ImportFilmSupport(TEXT("mur"), TEXT("tools/film/out/assets/wall.glb"), TEXT("tools/film/out/assets/wall-rain.dsweat"),
+		TEXT("Wall"), TEXT("SM_Wall"), TEXT("DS_WallRain"), TEXT("DSB_WallRain"));
+	ImportFilmSupport(TEXT("chaussure"), TEXT("tools/film/out/assets/shoe.glb"), TEXT("tools/film/out/assets/shoe-rain.dsweat"),
+		TEXT("Shoe"), TEXT("SM_Shoe"), TEXT("DS_ShoeRain"), TEXT("DSB_ShoeRain"));
+	if (FPaths::FileExists(RepoPath(TEXT("tools/film/out/assets/shoe.glb"))))
+	{
+		if (!BuildSkinMaterial(Dest / TEXT("Shoe/MI_DropSweat_Shoe"), FColor(0x2a, 0x30, 0x40), 0.6f)) ++Errors;
+	}
 
 	// ---------------------------------------------------------------- banc de charge (lot 6.3d)
 	Errors += BuildBenchMaterials(Dest / TEXT("Bench"), bCompile);

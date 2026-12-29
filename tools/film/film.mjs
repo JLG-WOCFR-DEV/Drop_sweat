@@ -5,6 +5,8 @@
 //     [--pinch 0 : durée du col des gouttes qui se détachent, celle du lecteur par défaut (lot 6.4d.3)]
 //     [--lens 1 : lentille des gouttes pendantes et en vol, celle du matériau par défaut (lot 6.4d.4)]
 //     [--relief 0 : relief du film d'eau, celui du matériau par défaut (lot 7.3a)] [--cam ex,ey,ez,tx,ty,tz : autre caméra]
+//     [--mud 0:0.25 --muddry 0:0 : boue et séchage selon le temps, séquences mur et chaussure (lot 7.6b)]
+//     [--campath "t:ex,ey,ez,tx,ty,tz;…" : trajectoire de caméra]
 // Vitesse normale : 30 images par seconde de boucle (10 s = 300 images). « lent » (× 0,1) : 300 images par seconde de boucle
 // (10 s = 3 000 images, mêmes courbes que normal), relues à 30.
 // Images dans <out>/<séquence>-<vitesse>/<moteur>/f0000.*, montage par tools/film/montage.py (Python, OpenCV).
@@ -33,6 +35,8 @@ const PLANT = ['tools/plant/out/plant.glb', 'tools/plant/out/plant-leafrain.dswe
 const BODY = ['tools/character/out/character.glb', 'tools/character/out/character-sweat.dsweat'];
 const CAN = ['tools/film/out/assets/can.glb', 'tools/film/out/assets/can-condensation.dsweat'];
 const GLASS = ['tools/film/out/assets/glass.glb', 'tools/film/out/assets/glass-rain.dsweat'];
+const WALL = ['tools/film/out/assets/wall.glb', 'tools/film/out/assets/wall-rain.dsweat'];
+const SHOE = ['tools/film/out/assets/shoe.glb', 'tools/film/out/assets/shoe-rain.dsweat'];
 
 const SEQUENCES = {
   pierre: {
@@ -82,6 +86,15 @@ const SEQUENCES = {
     normal: { t: 5, n: 300 },
     lent: { t: 5, n: 3000 },
   },
+  // boue (lot 7.6b) : mud, muddry « temps : valeur », reach en mètres au-dessus de y = 0 ; rain 0 : sans gouttes ni humidité
+  mur: {
+    files: WALL, mat: 'stone', scene: 'wall', cam: '0,1.1,3.5,0,1.1,0', rain: 0,
+    normal: { t: 1, n: 300, mud: '0:0,7:1,10:1', muddry: '0:0,7:0,9.5:1' },
+  },
+  chaussure: {
+    files: SHOE, mat: 'cuir', scene: 'shoe', cam: '0.4,0.32,0.85,0,0.085,0', reach: 0.24,
+    normal: { t: 1, n: 300, mud: '0:0,7:1,10:1', muddry: '0:0,7:0,9.5:1' },
+  },
   raccord: {
     files: LEDGE, mat: 'stone', scene: 'ledge', cam: '0.12,0.04,0.25,0,0,0.02',
     normal: { t: 18.5, n: 300 },
@@ -108,7 +121,7 @@ for (const [label, values, allowed] of [
 }
 const jobs = only.flatMap((name) => speeds
   .filter((speed) => SEQUENCES[name][speed])
-  .map((speed) => ({ id: `${name}-${speed}`, seq: name, speed, ...SEQUENCES[name], ...SEQUENCES[name][speed], pinch: opt('pinch', null), lens: opt('lens', null), relief: opt('relief', null), ...(opt('cam') ? { cam: opt('cam') } : {}), hz: speed === 'lent' ? 300 : 30 })));
+  .map((speed) => ({ id: `${name}-${speed}`, seq: name, speed, ...SEQUENCES[name], ...SEQUENCES[name][speed], pinch: opt('pinch', null), lens: opt('lens', null), relief: opt('relief', null), ...(opt('cam') ? { cam: opt('cam') } : {}), ...(opt('campath') ? { camPath: opt('campath') } : {}), ...(opt('mud') ? { mud: opt('mud') } : {}), ...(opt('muddry') ? { muddry: opt('muddry') } : {}), hz: speed === 'lent' ? 300 : 30 })));
 if (args.includes('--slow-frames')) {
   const lim = Number(opt('slow-frames'));
   if (!Number.isInteger(lim) || lim < 2) throw new Error('--slow-frames demande un entier >= 2.');
@@ -157,6 +170,7 @@ if (web.length) {
     run('pnpm --filter @drop-sweat/three build', root);
     run(`pnpm --filter @drop-sweat/three pack --pack-destination "${consumer}"`, root);
     mkdirSync(join(consumer, 'public'), { recursive: true });
+    copyFileSync(join(root, 'packages/three/assets/mud.png'), join(consumer, 'public', 'mud.png'));
     for (const s of Object.values(SEQUENCES)) {
       for (const f of s.files) {
         const src = join(root, f);
@@ -168,7 +182,7 @@ if (web.length) {
     run('pnpm run build', consumer);
   }
   const dist = join(consumer, 'dist');
-  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.glb': 'model/gltf-binary' };
+  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.glb': 'model/gltf-binary', '.png': 'image/png' };
   const server = createServer((req, res) => {
     const f = resolve(dist, `.${(req.url ?? '/').split('?')[0]}`);
     if (!f.startsWith(dist) || !existsSync(f) || statSync(f).isDirectory()) { res.writeHead(404); res.end(); return; }
@@ -194,6 +208,8 @@ if (web.length) {
         ...(job.lens !== null ? { lens: job.lens } : {}),
         ...(job.relief !== null ? { relief: job.relief } : {}),
         ...(job.fond ? { fond: '1' } : {}),
+        ...(job.mud ? { mud: '1', reach: String(job.reach ?? 0) } : {}),
+        ...(job.rain !== undefined ? { rain: String(job.rain) } : {}),
         ...(job.autolod ? { autolod: '1' } : {}),
         ...(job.wetlod2 ? { wetlod2: '1' } : {}),
         ...(engine === 'webgl2' ? { webgl: '1' } : {}),
@@ -202,13 +218,13 @@ if (web.length) {
       await page.waitForFunction(() => window.__ready === true, null, { timeout: 60000 });
       const backend = await page.evaluate(() => window.__film.backend);
       if (backend !== engine) throw new Error(`${engine} demandé, ${backend} obtenu`);
-      const frost = track(job.frost), dryness = track(job.dryness), cpath = parseCamPath(job.camPath);
+      const frost = track(job.frost), dryness = track(job.dryness), mud = track(job.mud), muddry = track(job.muddry), cpath = parseCamPath(job.camPath);
       const log = [];
       let last;
       for (let i = 0; i < job.n; i++) {
         const tm = i / job.hz;
         const dt = i === 0 ? 0 : 1 / job.hz;
-        last = await page.evaluate(([step, v]) => window.__film.frame(step, v), [dt, { frost: at(frost, tm), dryness: at(dryness, tm), cam: camAt(cpath, tm) }]);
+        last = await page.evaluate(([step, v]) => window.__film.frame(step, v), [dt, { frost: at(frost, tm), dryness: at(dryness, tm), mud: at(mud, tm), muddry: at(muddry, tm), cam: camAt(cpath, tm) }]);
         log.push({ i, t: Number(tm.toFixed(4)), tau: Number(last.tau.toFixed(4)), drops: last.drops, lod: last.lod, pxPerMm: Number(last.pxPerMm.toFixed(3)), dist: Number(last.dist.toFixed(3)) });
         await page.screenshot({ path: join(dir, `f${String(i).padStart(4, '0')}.jpg`), type: 'jpeg', quality: 95 });
       }
@@ -233,7 +249,9 @@ if (ueJobs.length) {
       ...(job.camPath ? [`-DropSweatCamPath=${job.camPath}`] : []),
       ...(job.pinch !== null ? [`-DropSweatPinch=${job.pinch}`] : []),
       ...(job.lens !== null ? [`-DropSweatLens=${job.lens}`] : []), ...(job.fond ? ['-DropSweatLandscape'] : []),
-      ...(job.relief !== null ? [`-DropSweatHostScalars=FilmHeight:${job.relief}`] : []),
+      ...(job.relief !== null || job.reach !== undefined ? [`-DropSweatHostScalars=${[...(job.relief !== null ? [`FilmHeight:${job.relief}`] : []), ...(job.reach !== undefined ? [`MudReach:${job.reach}`] : [])].join(',')}`] : []),
+      ...(job.mud ? [`-DropSweatFilmMud=${job.mud}`, `-DropSweatFilmMudDryness=${job.muddry}`] : []),
+      ...(job.rain !== undefined ? [`-DropSweatIntensity=${job.rain}`] : []),
       ...(job.autolod ? ['-DropSweatAutoLod'] : []), ...(job.wetlod2 ? ['-DropSweatWetMapAtLod2'] : []),
       ...(job.micro !== undefined ? [`-DropSweatMicro=${job.micro}`] : []),
       ...(job.cond !== undefined ? [`-DropSweatCondensation=${job.cond}`] : []),

@@ -26,6 +26,7 @@
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
+#include "Materials/MaterialExpressionPreSkinnedNormal.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSceneColor.h"
 #include "Materials/MaterialExpressionSubtract.h"
@@ -39,6 +40,8 @@
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "ImageCore.h"
+#include "ImageUtils.h"
 #include "MeshDescription.h"
 #include "Misc/App.h"
 #include "Misc/PackageName.h"
@@ -253,6 +256,32 @@ UTexture2D* DropSweatContent::BuildFullMaskTexture(const FString& Path, FReport&
 	Full.Width = Full.Height = 1;
 	Full.Data.Init(Value, 1);
 	UDropSweatAssetFactory::FillMaskTexture(Tex, Full);
+	Report.Assets.Add(Tex);
+	return Tex;
+}
+
+UTexture2D* DropSweatContent::BuildMudTexture(const FString& Path, const FString& Png, FReport& Report)
+{
+	FImage Image;
+	if (!FImageUtils::LoadImage(*Png, Image))
+	{
+		Report.Errors.Add(Png + TEXT(" illisible : lancer « pnpm mud »"));
+		return nullptr;
+	}
+	UTexture2D* Tex = FindOrCreate<UTexture2D>(Path, Report);
+	if (!Tex) return nullptr;
+	Image.GammaSpace = EGammaSpace::Linear; // des données, pas une couleur : aucune conversion depuis sRGB
+	Image.ChangeFormat(ERawImageFormat::BGRA8, EGammaSpace::Linear);
+	Tex->PreEditChange(nullptr);
+	Tex->Source.Init(Image.SizeX, Image.SizeY, 1, 1, TSF_BGRA8, Image.RawData.GetData());
+	// l'ordre des taches sert de seuil : RGBA8 sans compression, comme sur le Web ; un bloc BC changerait les contours
+	Tex->SRGB = false;
+	Tex->CompressionSettings = TC_VectorDisplacementmap;
+	Tex->MipGenSettings = TMGS_SimpleAverage;
+	Tex->Filter = TF_Trilinear;
+	Tex->AddressX = TA_Wrap;
+	Tex->AddressY = TA_Wrap;
+	Tex->PostEditChange();
 	Report.Assets.Add(Tex);
 	return Tex;
 }
@@ -591,16 +620,107 @@ UMaterialFunction* DropSweatContent::BuildWetnessFunction(const FString& Path, U
 	return F;
 }
 
-UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, bool bCompile, FReport& Report)
+UMaterialFunction* DropSweatContent::BuildMudFunction(const FString& Path, UTexture2D* MudMap, FReport& Report)
+{
+	UMaterialFunction* F = FindOrCreate<UMaterialFunction>(Path, Report);
+	if (!F || !MudMap) return nullptr;
+	UMaterialEditingLibrary::DeleteAllMaterialExpressionsInFunction(F);
+	F->Description = TEXT("Drop_sweat : boue en taches, séchage et fissures (portage de mud.ts), à placer avant MF_DropSweat_Wetness");
+	F->bExposeToLibrary = true;
+	F->LibraryCategoriesText = { FText::FromString(TEXT("DropSweat")) };
+	F->PreEditChange(nullptr);
+	// identifiants stables : un matériau du projet garde ses liaisons quand le contenu est régénéré
+	auto PinGuid = [](const TCHAR* Kind, const TCHAR* Name) {
+		const FString Key = FString::Printf(TEXT("DropSweat/MF_DropSweat_Mud/%s/%s"), Kind, Name);
+		return FGuid(FCrc::StrCrc32(*Key), FCrc::StrCrc32(*(Key + TEXT("#1"))), FCrc::StrCrc32(*(Key + TEXT("#2"))), FCrc::StrCrc32(*(Key + TEXT("#3"))));
+	};
+	int32 Sort = 0;
+	auto Input = [&](const TCHAR* Name, EFunctionInputType Type, const FVector4f& Preview, int32 Y) {
+		auto* I = Node<UMaterialExpressionFunctionInput>(F, -1600, Y);
+		I->Id = PinGuid(TEXT("In"), Name);
+		I->InputName = Name;
+		I->InputType = Type;
+		I->PreviewValue = Preview;
+		I->bUsePreviewValueAsDefault = true;
+		I->SortPriority = Sort++;
+		return I;
+	};
+	auto* InColor = Input(TEXT("BaseColor"), FunctionInput_Vector3, FVector4f(0.5f, 0.5f, 0.5f, 0.f), -500);
+	auto* InRough = Input(TEXT("Roughness"), FunctionInput_Scalar, FVector4f(0.5f, 0, 0, 0), -400);
+	auto* InNormal = Input(TEXT("Normal"), FunctionInput_Vector3, FVector4f(0, 0, 1, 0), -300);
+	auto* InUV = Input(TEXT("UV"), FunctionInput_Vector2, FVector4f(0, 0, 0, 0), -200);
+	InUV->Preview.Connect(0, Node<UMaterialExpressionTextureCoordinate>(F, -1900, -200));
+	auto* InMask = Input(TEXT("Mask"), FunctionInput_Scalar, FVector4f(1, 0, 0, 0), -100);
+
+	auto* Map = Node<UMaterialExpressionTextureObjectParameter>(F, -1600, 0);
+	Map->ParameterName = TEXT("DropSweat_MudMap");
+	Map->Group = TEXT("DropSweat");
+	Map->Texture = MudMap;
+	Map->SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(MudMap);
+
+	// valeurs par défaut de mud.ts
+	int32 Y = 200;
+	auto P = [&](const TCHAR* Name, float V) { auto* S = Scalar(F, Name, V, -1600, Y); Y += 90; return S; };
+	auto* Mud = P(TEXT("DropSweat_Mud"), 0.f);
+	auto* Dryness = P(TEXT("DropSweat_MudDryness"), 0.f);
+	auto* Scale = P(TEXT("DropSweat_MudScale"), 1.f);
+	auto* Thickness = P(TEXT("DropSweat_MudThickness"), 1.f);
+	auto* Ground = P(TEXT("DropSweat_MudGround"), 0.f);
+	auto* Reach = P(TEXT("DropSweat_MudReach"), 0.f);
+	auto* UseUV = P(TEXT("DropSweat_MudUV"), 0.f);
+	auto* Mpu = P(TEXT("DropSweat_MetersPerUV"), 1.f);
+	auto* Color = Vector(F, TEXT("DropSweat_MudColor"), FLinearColor(FColor(0x5a, 0x4b, 0x39)), -1600, Y);
+
+	// position (mètres) et normale de la pose de repos : elles n'existent qu'au sommet, interpolées vers le pixel
+	auto* LocalPos = Node<UMaterialExpressionLocalPosition>(F, -1900, Y + 200);
+	LocalPos->LocalOrigin = ELocalPositionOrigin::InstancePreSkinning;
+	LocalPos->IncludedOffsets = EPositionIncludedOffsets::ExcludeOffsets;
+	auto* Meters = Node<UMaterialExpressionMultiply>(F, -1700, Y + 200);
+	Meters->A.Connect(0, LocalPos);
+	Meters->ConstB = 0.01f;
+	auto* PosV = Node<UMaterialExpressionVertexInterpolator>(F, -1500, Y + 200);
+	PosV->Input.Connect(0, Meters);
+	auto* NormalV = Node<UMaterialExpressionVertexInterpolator>(F, -1500, Y + 300);
+	NormalV->Input.Connect(0, Node<UMaterialExpressionPreSkinnedNormal>(F, -1900, Y + 300));
+
+	auto* Layer = Custom(F, TEXT("DropSweatMud"), DropSweatMaterialCode::Mud, CMOT_Float3,
+		{ { TEXT("BaseColor"), FPin(InColor) }, { TEXT("Roughness"), FPin(InRough) }, { TEXT("NormalTS"), FPin(InNormal) }, { TEXT("UV"), FPin(InUV) },
+		  { TEXT("Mask"), FPin(InMask) }, { TEXT("MudMap"), FPin(Map) }, { TEXT("LocalPosM"), FPin(PosV) }, { TEXT("LocalN"), FPin(NormalV) },
+		  { TEXT("Mud"), FPin(Mud) }, { TEXT("MudDryness"), FPin(Dryness) }, { TEXT("MudScale"), FPin(Scale) }, { TEXT("MudThickness"), FPin(Thickness) },
+		  { TEXT("MudGround"), FPin(Ground) }, { TEXT("MudReach"), FPin(Reach) }, { TEXT("MudUV"), FPin(UseUV) }, { TEXT("MetersPerUV"), FPin(Mpu) },
+		  { TEXT("MudColor"), FPin(Color) } },
+		{ { TEXT("OutRoughness"), CMOT_Float1 }, { TEXT("OutNormal"), CMOT_Float3 }, { TEXT("OutCover"), CMOT_Float1 } }, -900, 0);
+
+	Sort = 0;
+	auto Output = [&](const TCHAR* Name, int32 Pin, int32 Yo) {
+		auto* O = Node<UMaterialExpressionFunctionOutput>(F, -300, Yo);
+		O->Id = PinGuid(TEXT("Out"), Name);
+		O->OutputName = Name;
+		O->SortPriority = Sort++;
+		O->A.Connect(Pin, Layer);
+	};
+	Output(TEXT("BaseColor"), 0, -200);
+	Output(TEXT("Roughness"), 1, -100);
+	Output(TEXT("Normal"), 2, 0);
+	Output(TEXT("Cover"), 3, 100);
+
+	UMaterialEditingLibrary::LayoutMaterialFunctionExpressions(F);
+	F->PostEditChange();
+	UMaterialEditingLibrary::UpdateMaterialFunction(F, nullptr);
+	Report.Assets.Add(F);
+	return F;
+}
+
+UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, UMaterialFunction* Mud, bool bCompile, FReport& Report)
 {
 	UMaterial* M = FindOrCreate<UMaterial>(Path, Report);
 	if (!M || !Wetness) return nullptr;
-	if (!FillDemoHostMaterial(M, Wetness, bCompile, Report)) return nullptr;
+	if (!FillDemoHostMaterial(M, Wetness, Mud, bCompile, Report)) return nullptr;
 	Report.Assets.Add(M);
 	return M;
 }
 
-bool DropSweatContent::FillDemoHostMaterial(UMaterial* M, UMaterialFunction* Wetness, bool bCompile, FReport& Report, bool bDry)
+bool DropSweatContent::FillDemoHostMaterial(UMaterial* M, UMaterialFunction* Wetness, UMaterialFunction* Mud, bool bCompile, FReport& Report, bool bDry)
 {
 	if (!M || (!Wetness && !bDry)) return false;
 	const FString Path = M->GetPathName();
@@ -638,9 +758,19 @@ bool DropSweatContent::FillDemoHostMaterial(UMaterial* M, UMaterialFunction* Wet
 	{
 		auto* Call = Node<UMaterialExpressionMaterialFunctionCall>(M, -600, -200);
 		Call->SetMaterialFunction(Wetness);
-		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Color, FString(), Call, TEXT("BaseColor"));
-		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Rough, FString(), Call, TEXT("Roughness"));
-		bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Normal, FString(), Call, TEXT("Normal"));
+		// la boue d'abord : l'eau mouille la boue
+		UMaterialExpressionMaterialFunctionCall* Dirt = nullptr;
+		if (Mud)
+		{
+			Dirt = Node<UMaterialExpressionMaterialFunctionCall>(M, -800, -200);
+			Dirt->SetMaterialFunction(Mud);
+		}
+		const TPair<UMaterialExpression*, const TCHAR*> Host[] = { { Color, TEXT("BaseColor") }, { Rough, TEXT("Roughness") }, { Normal, TEXT("Normal") } };
+		for (const auto& [From, Pin] : Host)
+		{
+			if (Dirt) bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(From, FString(), Dirt, Pin);
+			bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Dirt ? Dirt : From, Dirt ? FString(Pin) : FString(), Call, Pin);
+		}
 		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("BaseColor"), MP_BaseColor);
 		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Roughness"), MP_Roughness);
 		bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Call, TEXT("Normal"), MP_Normal);
