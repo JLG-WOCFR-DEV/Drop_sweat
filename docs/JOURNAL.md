@@ -4741,3 +4741,25 @@ Fait : de près, une goutte Web a 6 anneaux et 24 secteurs au lieu de 3 et 8. Le
 | `run-material.mjs`, `run-web.mjs`, `run-cycles.mjs`, `pnpm test:diagnostic`, `run-studio.mjs` | réussi | 0 erreur ; Studio 62/62 |
 
 Le choix vaut pour tout le support : une seule grosse goutte proche affine toutes les autres. Non mesuré : coût sur une carte graphique modeste.
+
+## 2026-12-29 | Lot 7.6a. Générateur de la carte de boue
+
+Fait : `pnpm mud` lance 40 000 paquets de boue sur un panneau d'un mètre et écrit une carte de 1024 × 1024 (`tools/mud`). Chaque paquet a un tir balistique. Sa tache s'allonge selon l'angle d'arrivée et s'élargit avec la vitesse. Un gros paquet projette des éclats et peut couler sur quelques centimètres.
+
+- Rouge, ordre du premier impact : égalisé, donc un réglage `Mud` de 0,25 salit 25 % de la surface. En travers du bord d'une tache, l'ordre monte sur deux texels : le contour reste lisse à tous les réglages.
+- Vert, épaisseur : 255 = 4 mm. Le premier paquet donne la forme, les suivants n'ajoutent que 22 % de leur épaisseur.
+- Bleu, distance à la fissure : plaques de 34 mm redivisées en plaques de 14 mm, avec des jonctions en T. Les petites fissures s'ouvrent plus tard.
+
+Calcul en `+ − × ÷ √` seulement, avec le générateur aléatoire de `packages/core` : aucune fonction dont le résultat dépend de la machine.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Deux exécutions, graine 1 | réussi | fichiers identiques à l'octet, pixels `bae8cd9e4a260b23` ; graine 2 différente |
+| Part salie selon le réglage | réussi | 0 ; 0,051 ; 0,251 ; 0,502 ; 0,753 ; 1 pour 0 ; 0,05 ; 0,25 ; 0,5 ; 0,75 ; 1 |
+| Raccord : écart moyen entre colonnes (ou lignes) voisines, au bord et ailleurs | réussi | au plus 1,4 écart-type au-dessus de la moyenne, sur les trois canaux |
+| Image répétée 2 × 2 | regardé | aucune couture ; les grosses taches se reconnaissent d'une répétition à l'autre |
+| `typecheck`, `lint` | réussi | 0 erreur |
+
+Essai retiré : additionner toutes les épaisseurs. Moyenne de 3,7 mm et 40 % de la carte écrêtée, donc des taches plates aux bords en falaise. Avec 22 %, moyenne de 1,4 mm et 0,5 % écrêtée.
+
+Tests gardés : aucun, l'outil ne sert à aucun code livré pour l'instant. Reste pour 7.6b : cacher la répétition à 3,5 m, et choisir où ranger la carte (2,85 Mo en PNG).

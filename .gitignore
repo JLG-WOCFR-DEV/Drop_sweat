@@ -27,6 +27,8 @@ tools/envmap/room.hdr
 tools/character/out/
 # plante de démonstration pour Unreal (pnpm plant)
 tools/plant/out/
+# carte de boue (pnpm mud)
+tools/mud/out/
 # mesures du banc UE (unreal/build.ps1 -Bench)
 tools/bench/out/
 # jalon 6.0 : archives locales de référence, consommateur web isolé, paquets UE Win64
