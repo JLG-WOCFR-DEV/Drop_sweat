@@ -4793,3 +4793,17 @@ Fait : `applyMud` sur le Web et `MF_DropSweat_Mud` dans Unreal, avec les mêmes 
 Limites : `applyMud` avec `Mud` à 0 coûte encore 0,04 ms plein écran, donc ne pas l'appeler sur un objet propre. À 100 %, la boue fraîche brille moins dans Unreal que sur le Web : l'éclairage des deux scènes diffère. Non mesuré : carte graphique modeste, maillage animé, aspect dans Raider (7.6c).
 
 Tests gardés : aucun. Les captures et la comparaison au pixel ont servi de preuve.
+
+## 2026-12-29 | Correction de 7.6b. Boue refusée par certains supports dans Unreal
+
+Défaut trouvé pendant l'essai 7.6c : un matériau dont la couleur ou la rugosité dépend de `PixelNormalWS` (Fresnel, irisation des matériaux glTF) ne compilait plus avec `MF_DropSweat_Mud`. Message : « Invalid node PixelNormalWS used for Normal input ». Cause : un seul nœud Custom calculait la couleur et la normale, donc la normale lisait aussi la couleur du support.
+
+Fait : le nœud ne calcule que la boue. La couleur et la rugosité du support se mêlent dehors, par deux `Lerp`, avec la même formule. Le Web n'est pas concerné : TSL calcule la normale à part.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Pierre de la façade de Raider avec `MF_DropSweat_Mud`, avant et après | réussi | erreur de compilation au commandlet et en jeu, puis aucune |
+| Films Unreal `mur` et `chaussure`, 15 vues, contre 7.6b | réussi | écart moyen de 0,31/255 au plus ; entre deux images de suite, 0,46 au plus |
+| `unreal/build.ps1 -Build -Content -Test`, paquet Development | réussi | 47/47, aucune erreur de compilation |
+
+Limite : `Mask` et `Normal` entrent toujours dans la normale. Écrit dans la notice du plugin. Coût GPU non remesuré : mêmes calculs. Test gardé : aucun.

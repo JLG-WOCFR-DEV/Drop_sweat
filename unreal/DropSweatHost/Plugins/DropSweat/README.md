@@ -489,6 +489,9 @@ nécessaire : le jeu écrit les paramètres dans l'instance de matériau.
 | `DropSweat_MudColor` | brun | couleur de la boue sèche ; fraîche, elle est trois fois plus sombre |
 | `DropSweat_MudUV` | 0 | 1 : projection par l'entrée `UV` et `DropSweat_MetersPerUV`, au lieu des trois axes |
 
+`Mask` et `Normal` entrent dans le calcul de la normale : ne pas y brancher `PixelNormalWS` ni `Fresnel` (Unreal refuse de
+compiler) ; prendre `VertexNormalWS`. La couleur et la rugosité n'ont pas cette limite.
+
 La projection suit la pose de repos : la boue ne glisse pas sur un maillage animé. Le relief s'éteint avec la distance.
 
 ## Matériau des gouttes

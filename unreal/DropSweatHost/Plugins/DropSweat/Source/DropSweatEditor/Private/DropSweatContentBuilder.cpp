@@ -684,25 +684,32 @@ UMaterialFunction* DropSweatContent::BuildMudFunction(const FString& Path, UText
 	NormalV->Input.Connect(0, Node<UMaterialExpressionPreSkinnedNormal>(F, -1900, Y + 300));
 
 	auto* Layer = Custom(F, TEXT("DropSweatMud"), DropSweatMaterialCode::Mud, CMOT_Float3,
-		{ { TEXT("BaseColor"), FPin(InColor) }, { TEXT("Roughness"), FPin(InRough) }, { TEXT("NormalTS"), FPin(InNormal) }, { TEXT("UV"), FPin(InUV) },
-		  { TEXT("Mask"), FPin(InMask) }, { TEXT("MudMap"), FPin(Map) }, { TEXT("LocalPosM"), FPin(PosV) }, { TEXT("LocalN"), FPin(NormalV) },
+		{ { TEXT("NormalTS"), FPin(InNormal) }, { TEXT("UV"), FPin(InUV) }, { TEXT("Mask"), FPin(InMask) }, { TEXT("MudMap"), FPin(Map) }, { TEXT("LocalPosM"), FPin(PosV) }, { TEXT("LocalN"), FPin(NormalV) },
 		  { TEXT("Mud"), FPin(Mud) }, { TEXT("MudDryness"), FPin(Dryness) }, { TEXT("MudScale"), FPin(Scale) }, { TEXT("MudThickness"), FPin(Thickness) },
 		  { TEXT("MudGround"), FPin(Ground) }, { TEXT("MudReach"), FPin(Reach) }, { TEXT("MudUV"), FPin(UseUV) }, { TEXT("MetersPerUV"), FPin(Mpu) },
 		  { TEXT("MudColor"), FPin(Color) } },
 		{ { TEXT("OutRoughness"), CMOT_Float1 }, { TEXT("OutNormal"), CMOT_Float3 }, { TEXT("OutCover"), CMOT_Float1 } }, -900, 0);
 
 	Sort = 0;
-	auto Output = [&](const TCHAR* Name, int32 Pin, int32 Yo) {
-		auto* O = Node<UMaterialExpressionFunctionOutput>(F, -300, Yo);
+	auto Output = [&](const TCHAR* Name, UMaterialExpression* From, int32 Pin, int32 Yo) {
+		auto* O = Node<UMaterialExpressionFunctionOutput>(F, -100, Yo);
 		O->Id = PinGuid(TEXT("Out"), Name);
 		O->OutputName = Name;
 		O->SortPriority = Sort++;
-		O->A.Connect(Pin, Layer);
+		O->A.Connect(Pin, From);
 	};
-	Output(TEXT("BaseColor"), 0, -200);
-	Output(TEXT("Roughness"), 1, -100);
-	Output(TEXT("Normal"), 2, 0);
-	Output(TEXT("Cover"), 3, 100);
+	// couleur et rugosité du support mêlées ici, hors du nœud qui calcule la normale (voir DropSweatMaterialCode::Mud)
+	auto Blend = [&](UMaterialExpression* Host, int32 Pin, int32 Yo) {
+		auto* L = Node<UMaterialExpressionLinearInterpolate>(F, -400, Yo);
+		L->A.Connect(0, Host);
+		L->B.Connect(Pin, Layer);
+		L->Alpha.Connect(3, Layer);
+		return L;
+	};
+	Output(TEXT("BaseColor"), Blend(InColor, 0, -300), 0, -300);
+	Output(TEXT("Roughness"), Blend(InRough, 1, -100), 0, -100);
+	Output(TEXT("Normal"), Layer, 2, 0);
+	Output(TEXT("Cover"), Layer, 3, 100);
 
 	UMaterialEditingLibrary::LayoutMaterialFunctionExpressions(F);
 	F->PostEditChange();

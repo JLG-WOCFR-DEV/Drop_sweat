@@ -8,8 +8,10 @@ namespace DropSweatMaterialCode
 	 * Boue (lot 7.6b), portage de packages/three/src/mud.ts : mêmes formules, mêmes taches aux mêmes endroits. Carte
 	 * T_DropSweat_Mud : R ordre du premier impact, G épaisseur, B distance à la fissure. Plusieurs lancers superposés (un par
 	 * axe, deux décalages par zone) ; celui de poids w reçoit le réglage 1 − (1 − m)^w, donc leur réunion salit toujours m.
-	 * Entrées : UV, MudMap, NormalTS, LocalPosM et LocalN (pose de repos), BaseColor, Roughness, Mask et paramètres.
-	 * Sortie : couleur ; sorties additionnelles OutRoughness, OutNormal (tangente), OutCover. Mud 0 : entrées rendues telles quelles.
+	 * Entrées : UV, MudMap, NormalTS, LocalPosM et LocalN (pose de repos), Mask et paramètres.
+	 * Sortie : couleur de la boue ; sorties additionnelles OutRoughness (de la boue), OutNormal (tangente, mêlée au support), OutCover.
+	 * Couleur et rugosité du support se mêlent hors de ce nœud : lues ici, elles compteraient dans la normale, et Unreal refuse
+	 * alors un support dont la couleur dépend de PixelNormalWS (Fresnel). Mud 0 : couverture nulle, support rendu tel quel.
 	 */
 	inline const TCHAR* Mud = TEXT(R"HLSL(
 struct FDropSweatMud
@@ -49,10 +51,10 @@ struct FDropSweatMud
 	}
 } Md;
 
-OutRoughness = Roughness;
+OutRoughness = 0.0;
 OutNormal = NormalTS;
 OutCover = 0.0;
-[branch] if (Mud <= 0.0) return BaseColor;
+[branch] if (Mud <= 0.0) return 0.0;
 
 // repère du glTF (Y vers le haut), en mètres
 float3 Rest = LocalPosM.xzy;
@@ -99,8 +101,8 @@ WN = dot(WN, WN) > 1e-30 && all(abs(WN) < 1e10) ? normalize(WN) : N;
 OutNormal = normalize(TransformWorldVectorToTangent(Parameters.TangentToWorld, WN));
 
 OutCover = Cover;
-OutRoughness = lerp(Roughness, lerp(0.5, 0.95, Dry), Cover);
-return lerp(BaseColor, MudColor.rgb * lerp(0.32, 1.0, Dry) * (1.0 - Crack * 0.72), Cover);
+OutRoughness = lerp(0.5, 0.95, Dry);
+return MudColor.rgb * lerp(0.32, 1.0, Dry) * (1.0 - Crack * 0.72);
 )HLSL");
 
 	/**
