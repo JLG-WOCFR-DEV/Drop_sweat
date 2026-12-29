@@ -2,6 +2,7 @@ export * from './dropGeometry.ts';
 export * from './dropMaterial.ts';
 export * from './dropShape.ts';
 export * from './frost.ts';
+export * from './pinch.ts';
 export * from './DropField.ts';
 export * from './wetness.ts';
 export * from './DropSweatPlayer.ts';

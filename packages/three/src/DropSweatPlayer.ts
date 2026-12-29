@@ -5,6 +5,7 @@ import {
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromImage, maskTextureFromImage, type WetnessOptions } from './wetness.ts';
+import { PinchRelease } from './pinch.ts';
 import { FrostHold, ProxyVertexGrid, ensureUniqueFrostGeometry, releaseFrostGeometry, objectUp, setFrostSeedAttribute, setFrostSeedAttributeFromIndex, type FrostSurface } from './frost.ts';
 import { buildProxy, frostGeometryBase, frostSeedFromBase, type FrostBase, type Proxy } from '@drop-sweat/core';
 
@@ -205,6 +206,8 @@ export interface DropSweatPlayerOptions {
   /** force de l'humidité relative à l'intensité des gouttes : uniforme = min(1, intensity × wetGain) */
   wetGain?: number;
   lod?: DropSweatLodOptions;
+  /** voir `DropSweatPlayer.pinchTime` */
+  pinchTime?: number;
   /** voir `DropSweatPlayer.wetMapAtLod2` */
   wetMapAtLod2?: boolean;
   /** reprend un champ de gouttes et un matériau mouillé existants (Studio : bascule live / fichier) */
@@ -354,6 +357,13 @@ export class DropSweatPlayer {
   timeScale = 1;
   /** 0..1 : séchage forcé (abri) ; réduit l'humidité et la part des gouttes visibles */
   dryness = 0;
+  /**
+   * Durée (s) du col quand une goutte se détache (lot 6.4d.3) : 0 = aucun (défaut), 0,04 conseillé. Effet artistique, plus
+   * lent que la physique ; suspendu tant que du givre tient des gouttes.
+   */
+  get pinchTime(): number { return this.pinch.seconds; }
+  set pinchTime(v: number) { this.pinch.seconds = Number.isFinite(v) ? Math.max(0, v) : 0; }
+  private readonly pinch: PinchRelease;
   /** pas maximal (s) qui émet des impacts ; au-delà (retour d'onglet, pause), l'horloge avance sans rafale */
   maxImpactStepSeconds: number;
   /**
@@ -434,6 +444,11 @@ export class DropSweatPlayer {
     this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.max(1024, Math.ceil(meta.counts.maxConcurrent * 1.25)), quality: opts.quality ?? 'game', contactAngle: params.contactAngle });
     if (this.ownsField) host.add(this.field);
     const f = this.field;
+    const du = f.material.dropUniforms;
+    this.pinch = new PinchRelease(this.evaluator, {
+      get contactAngle() { return du.contactAngle.value; }, get capillaryLength() { return du.capillaryLength.value; }, get sag() { return du.sag.value; },
+    });
+    this.pinchTime = opts.pinchTime ?? 0;
     // l'évaluateur écrit directement dans les tampons d'instances du champ
     this.buf = {
       capacity: f.maxInstances, posRadius: f.posRadius, normalStretch: f.normalStretch, dirPend: f.dirPend, misc: f.misc,
@@ -681,7 +696,9 @@ export class DropSweatPlayer {
       this.skinned.beginFrame();
     }
     const withImpacts = adv > 0 && adv <= this.maxImpactStepSeconds && adv < L;
-    const n = this.evaluator.evaluate(this.time, intensity * (1 - dry), this.sampler, this.buf, withImpacts ? prev : undefined, withImpacts ? this.impacts : undefined);
+    const visible = intensity * (1 - dry), frozen = this.frostHold.frost > 0 || this.frostHold.activeCount > 0;
+    let n = this.evaluator.evaluate(this.time, visible, this.sampler, this.buf, withImpacts ? prev : undefined, withImpacts ? this.impacts : undefined);
+    if (!frozen) n = this.pinch.apply(this.buf, n, visible, this.sampler);
     if (this.lod === 1 && this.stats.pxPerMm > 0) {
       // fondu par taille à l'écran : rayon × smoothstep(min, 2·min, diamètre en pixels) ; rayon à l'échelle de l'hôte
       const pr = this.buf.posRadius, m = this.buf.misc, pxPerM = this.stats.pxPerMm * 1e3 * this.host.matrixWorld.getMaxScaleOnAxis(), lo = this.lodOpts.dropMinPixels;
@@ -691,7 +708,7 @@ export class DropSweatPlayer {
       }
     }
     let nn = n;
-    if (this.frostHold.frost > 0 || this.frostHold.activeCount > 0) {
+    if (frozen) {
       nn = this.frostHold.apply(this.field, n, this.field.ids, deltaSeconds, {
         keys: this.buf.source,
         anchorTri: this.buf.anchorTri,

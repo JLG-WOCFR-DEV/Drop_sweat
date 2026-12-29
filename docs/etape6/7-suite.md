@@ -45,7 +45,7 @@ Ordre : 7.2a, 7.2d, 7.2b, puis 7.2e, et 7.2c en dernier recours. S'arrêter dès
 
 | Lot | Changement |
 |---|---|
-| 6.4d, étapes 2 à 4 | Gouttes pendantes : fait le 29 décembre (6.4d.2). Restent le col (6.4d.3) et la lentille (6.4d.4) |
+| 6.4d, étapes 2 à 4 | Gouttes pendantes : fait le 29 décembre (6.4d.2). Col : fait le 29 décembre (6.4d.3), désactivé par défaut. Reste la lentille (6.4d.4) |
 | 6.4e, étapes 1 à 4 | Buée sans quadrillage |
 | 7.3a Relief des traînées | Aujourd'hui le relief dépend de la distance : les dérivées de position sont normalisées (`wetness.ts`, `perturbed`, et le HLSL). Passer à une pente réelle, en mètres par mètre, dans les deux moteurs. L'aspect change à toute distance : captures à 0,3, 1,1 et 3,5 m, puis choix de l'utilisateur |
 | 7.3b Saut au gel | fait le 26 décembre en [6.9f](6.9-corrections.md#69f--goutte-qui-saute-en-gelant) |

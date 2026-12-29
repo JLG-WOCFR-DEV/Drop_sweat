@@ -302,6 +302,12 @@ export class TrackEvaluator {
     return m < 0 ? m + this.copies : m;
   }
 
+  /** `source` que portera l'arc `j` à son départ, quand il est encore à venir (col, lot 6.4d.3). */
+  upcomingArcSource(j: number): number {
+    const slot = this.stableCopySlot(this.prevTt > this.file.arcs.t0[j] ? -1 : 0);
+    return (this.file.tracks.count + j) * this.copies + slot;
+  }
+
   /** Indice de la clé active (dernière clé de tick ≤ rel), cherché depuis `hint` ; dichotomie après un saut. */
   private keyAt(j: number, hint: number, rel: number): number {
     const T = this.file.tracks, K = this.file.keys.tick;

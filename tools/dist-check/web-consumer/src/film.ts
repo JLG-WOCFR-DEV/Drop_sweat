@@ -1,6 +1,6 @@
 // Film image par image du paquet @drop-sweat/three (jalon 6.7, piloté par tools/film/film.mjs) : mêmes modèle, boucle,
 // caméra, lumière et instants que l'option -DropSweatFilm de l'hôte Unreal (DropSweatShotMode).
-// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&autolod=1][&wetlod2=1][&webgl=1]
+// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&pinch=0.04][&autolod=1][&wetlod2=1][&webgl=1]
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -87,6 +87,7 @@ const player = new DropSweatPlayer(asset, host, {
   wetness: { porosity: M.porosity, darken: M.darken, absorb: M.absorb, filmCoat: M.filmCoat, microDensity: micro, condensation: cond },
   lod: autoLod ? {} : { force: 0 },
   wetMapAtLod2,
+  pinchTime: Number(Q.get('pinch') ?? 0),
 });
 if (player.wet) player.wet.uniforms.fogAge.value = fogAge;
 player.setLightDirection(sun.position);

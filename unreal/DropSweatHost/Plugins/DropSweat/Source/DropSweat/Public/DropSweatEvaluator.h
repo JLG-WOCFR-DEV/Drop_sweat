@@ -212,6 +212,9 @@ public:
 	int32 GetCopies() const { return Copies; }
 	/** Borne des indices de FDropSweatFrame::Source. */
 	int32 GetSourceCount() const { return (File.Tracks.Num() + File.Arcs.Num()) * Copies; }
+	/** `Source` que portera l'arc `J` à son départ, quand il est encore à venir (col, lot 6.4d.3). */
+	int32 UpcomingArcSource(int32 J) const { return (File.Tracks.Num() + J) * Copies + StableCopySlot(PrevTt > File.Arcs[J].T0 ? -1 : 0); }
+	const FDropSweatFile& GetFile() const { return File; }
 	/** Réinitialise l'historique de lecture (saut temporel explicite, redémarrage, changement d'asset) (6.1b). */
 	void ResetPlayback();
 

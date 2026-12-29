@@ -334,6 +334,8 @@ void ADropSweatShotMode::StartPlay()
 		}
 	}
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatDryness="), Drops->Dryness);
+	// -DropSweatPinch=s : durée du col des gouttes qui se détachent (lot 6.4d.3)
+	FParse::Value(FCommandLine::Get(), TEXT("DropSweatPinch="), Drops->PinchTime);
 	// -DropSweatFrost=x, -DropSweatCondensation=x, -DropSweatFogAge=s (étape 5) : givre et buée du composant ; le gel
 	// progresse au temps réel pendant l'attente de la capture (0,4 s par goutte, largement couvert)
 	float FrostArg = -1.f, CondArg = -1.f, FogAgeArg = -1.f;

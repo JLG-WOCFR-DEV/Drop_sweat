@@ -8,6 +8,7 @@
 #include "Components/SceneComponent.h"
 #include "DropSweatEvaluator.h"
 #include "DropSweatFrost.h"
+#include "DropSweatPinch.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Tasks/Task.h"
 #include "DropSweatComponent.generated.h"
@@ -223,6 +224,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0"))
 	float Sag = 1.f;
 
+	/**
+	 * durée (s) du col quand une goutte se détache (lot 6.4d.3) : 0 = aucun, 0,04 conseillé. La goutte s'étire, un col la
+	 * relie à son reliquat, puis se rompt. Effet artistique, plus lent que la physique ; suspendu sous givre
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Rendu", meta = (ClampMin = "0", ClampMax = "0.2"))
+	float PinchTime = 0.f;
+
 	/** pré-calcule en tâche de fond les seuils et la texture de givre dès BeginPlay (6.1c, activation ≤ 2 ms) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "DropSweat|Givre et buée")
 	bool bPrewarmFrost = false;
@@ -389,6 +397,8 @@ private:
 		float FrostDeltaSeconds = 0.f;
 		FDropSweatFrostHold::FApplyContext FrostContext;
 		double Contact = 0, DrawnContact = 0;
+		/** col des gouttes qui se détachent ; nul sans effet */
+		FDropSweatPinch* Pinch = nullptr;
 		double TaskMs = 0;
 	};
 	bool BeginEvaluate(float DeltaSeconds, bool bCollectImpacts, FEvalJob& Job);
@@ -451,6 +461,10 @@ private:
 	/** seuils calculés sur place pour l'orientation courante */
 	bool BuildFrostSeeds();
 	TUniquePtr<FDropSweatEvaluator> Evaluator;
+	/** construit au premier usage (PinchTime > 0), pour le fichier de `Evaluator` */
+	TUniquePtr<FDropSweatPinch> Pinch;
+	/** col réglé pour les propriétés courantes ; nul si PinchTime = 0 ou sous givre */
+	FDropSweatPinch* CurrentPinch();
 	TUniquePtr<FDropSweatProxySurface> RestSurface;
 	TUniquePtr<FDropSweatSkinnedSurface> SkinnedSurface;
 	TWeakObjectPtr<const UDropSweatBinding> SkinnedBinding;

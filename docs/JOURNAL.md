@@ -4603,3 +4603,28 @@ Fait : entre la clé « goutte entière » et la clé « reliquat », il y a un 
 | Film `pointe` au ralenti (WebGPU), images 84 à 90 | regardé | la goutte reste entière jusqu'à la bille |
 
 Constaté : la règle tient aussi des segments sans arc au même tick (11 sur 38 dans la plante, 128 sur 1 236 sur le personnage), en partie des perles laissées par une traînée. L'effet se limite à un tick.
+
+## 2026-12-29 | Lot 6.4d.3. Col d'une goutte qui se détache
+
+Fait : passe facultative après l'évaluation (`pinch.ts`, `DropSweatPinch.cpp`). La goutte s'étire avant le départ de l'arc, un col la relie au reliquat, puis se rompt. `pinchTime` / `PinchTime`, 0 par défaut, 0,04 s conseillé. Ni le format, ni les évaluateurs, ni les shaders ne changent de résultat. Option `--pinch` de `film.mjs`, `-DropSweatPinch=` de l'hôte.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Arcs liés à leur goutte | mesuré | personnage 1 063 sur 1 063, plante 26 sur 35 (les 9 autres sont jetés ou partent en entier) |
+| Chutes dessinées avec un col à 0,04 s | mesuré | personnage 408 sur 1 063, plante 4 sur 35 |
+| Déplacement de la pointe à 60 Hz, jusqu'au départ | réussi | 0,71 rayon au plus, 0,08 en médiane (limite : 1) |
+| Volume constant à 2 % près | **non tenu** | prise `pointe` : 24 mm³ avant, 41 au départ. L'écart existait déjà d'une image à l'autre entre la goutte posée et la bille |
+| Poses identiques dans les deux moteurs | réussi | `pinch.test.ts`, `DropSweat.Pinch.Parity`, à 0,001 mm près |
+| `pnpm test`, `typecheck`, `lint` | réussi | 216/216 |
+| `unreal/build.ps1 -Build -Test` | réussi | 47/47 |
+| `run-web.mjs`, `pnpm test:diagnostic` | réussi | 0 erreur, WebGPU et WebGL 2 |
+| Film `pointe`, normal et ralenti, WebGPU et Unreal 5.9 ; normal en WebGL 2 | regardé | étirement, col, rupture et rétraction lisibles |
+| Coût sur le personnage (2 994 gouttes, Node) | mesuré | 0,032 ms par image pour 0,317 ms d'évaluation ; liens : 24 ms, au premier usage seulement |
+
+Échecs en route :
+
+- Première version : la bille suivait trop lentement sa trajectoire, le col restait caché. Retour à la trajectoire ramené de 5 à 3 durées de col.
+- Une goutte qui arrive en courant (1 m/s) et tombe aussitôt faisait sauter la boule de 9 rayons. Elle reste sans col. C'est le cas de la plupart des chutes du personnage.
+- La boule entrait de 1,2 mm dans le support et aurait dépassé au-dessus d'une feuille. La pointe descend maintenant pendant l'étirement.
+
+Limites : dans Unreal, le reliquat se voit par-dessus la boule pendant environ 40 ms, car la translucidité n'écrit pas de profondeur. Pour la même raison, avec un col, les gouttes posées d'un support se dessinent par-dessus ses gouttes en vol. Le mode live n'a pas de col. Non mesuré : coût dans Unreal, aspect dans Raider.

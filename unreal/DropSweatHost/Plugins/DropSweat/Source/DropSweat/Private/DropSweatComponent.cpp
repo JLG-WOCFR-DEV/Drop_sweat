@@ -968,6 +968,7 @@ bool UDropSweatComponent::EnsureEvaluator()
 	// contenu, et non asset : un réimport garde le même objet
 	if (Evaluator && IsCurrentFile(EvaluatedFile)) return true;
 	const FDropSweatFile& File = Asset->GetFile();
+	Pinch.Reset();
 	Evaluator = MakeUnique<FDropSweatEvaluator>(File);
 	SkinnedSurface.Reset(); // tient une référence sur la surface de repos
 	RestSurface = MakeUnique<FDropSweatProxySurface>(File);
@@ -1044,9 +1045,21 @@ bool UDropSweatComponent::BeginEvaluate(float DeltaSeconds, bool bCollectImpacts
 		Job.FrostContext.Indices = Asset->GetFile().Indices;
 		Job.FrostContext.VertexSeeds = FrostVertexSeeds;
 	}
+	Job.Pinch = CurrentPinch();
 	Job.FrostDeltaSeconds = FrostDeltaSeconds;
 	FrostDeltaSeconds = 0.f;
 	return true;
+}
+
+FDropSweatPinch* UDropSweatComponent::CurrentPinch()
+{
+	if (!(PinchTime > 0.f) || !Evaluator || Frost > 0.f || FrostHold.ActiveCount() > 0) return nullptr;
+	if (!Pinch) Pinch = MakeUnique<FDropSweatPinch>(*Evaluator, *RestSurface);
+	Pinch->Seconds = PinchTime;
+	Pinch->ContactAngle = FMath::DegreesToRadians(GetContactAngle());
+	Pinch->CapillaryLength = CapillaryLength;
+	Pinch->Sag = Sag;
+	return Pinch.Get();
 }
 
 void UDropSweatComponent::RunEvaluate(const FEvalJob& Job)
@@ -1059,6 +1072,7 @@ void UDropSweatComponent::RunEvaluate(const FEvalJob& Job)
 		return;
 	}
 	Evaluator->Evaluate(Job.LoopTime, Job.Effective, *Job.Surface, Frame, Job.bImpacts ? &Job.Prev : nullptr, Job.Space);
+	if (Job.Pinch) Job.Pinch->Apply(Frame, Job.Effective, *Job.Surface, Job.Space);
 	if (Job.FadePxPerCm > 0) FadeBySize(Frame, Job.FadePxPerCm, Job.DropMinPixels);
 	if (Job.bFrost) FrostHold.Apply(Frame, Job.FrostDeltaSeconds, &Job.FrostContext);
 }
@@ -1131,6 +1145,7 @@ double UDropSweatComponent::MeasureSkeletonLag()
 	FDropSweatFrame Now;
 	Now.SetCapacity(Frame.Capacity());
 	Evaluator->Evaluate(LoopTime, Effective, Surf, Now, nullptr, Space);
+	if (FDropSweatPinch* Neck = CurrentPinch()) Neck->Apply(Now, Effective, Surf, Space);
 	if (const double Px = GetFadePxPerCm(); Px > 0) FadeBySize(Now, Px, DropMinPixels); // même trame que Evaluate
 	// Sous givre ou en cours de dégel (6.1b / UE-D5) : les gouttes gelées/dégelées (Misc.Y < 0) sont comparées à leur
 	// ancre barycentrique sur la pose courante ; les gouttes liquides sont appariées par Source sur la trame réévaluée.
@@ -1314,7 +1329,11 @@ bool UDropSweatComponent::PrepareRender()
 		StatUpdateMs = 0;
 		return false;
 	}
-	return CapInstances && SphereInstances;
+	if (!CapInstances || !SphereInstances) return false;
+	// avec un col, la boule naît dans la goutte posée : les gouttes posées se dessinent par-dessus (la translucidité n'écrit pas
+	// de profondeur)
+	if (const int32 Order = PinchTime > 0.f ? 1 : 0; CapInstances->TranslucencySortPriority != Order) CapInstances->SetTranslucentSortPriority(Order);
+	return true;
 }
 
 void UDropSweatComponent::PrepareInstances(double Contact, double DrawnContact, double UploadPxPerCm)

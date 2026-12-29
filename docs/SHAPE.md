@@ -67,6 +67,25 @@ Goutte posée :
 Bord (assombrissement, caustique) : `rim = clamp(1 − (nz − cos θ)/(1 − cos θ), 0, 1)` avec la normale du profil
 de l'étape 1 (1 sur le disque de base, 0,5 en vol). Épaisseur pour la transmission : `h1` (posée), `2a` (en vol).
 
+## Col d'une goutte qui se détache (lot 6.4d.3)
+
+Effet facultatif : `pinchTime` (Three.js) ou `PinchTime` (Unreal), 0 par défaut, 0,04 s conseillé. C'est une exagération
+artistique : à la vraie vitesse, un col se rompt en une image. Aucun shader ne change. Une passe reprend les instances déjà
+évaluées (référence `packages/three/src/pinch.ts`, port `DropSweatPinch.cpp`).
+
+Le lien entre un arc et sa goutte se calcule une fois par fichier : même tick, même point d'appui. Durées en multiples de
+`P = pinchTime`, instant 0 au départ de l'arc :
+
+| Phase | Instant | Dessin |
+|---|---|---|
+| étirement | de −2,25 P (−1 P au moins, selon l'attente de la goutte) à 0 | une boule naît dans la pointe et grossit de 0,25 r à r ; la goutte s'allonge jusqu'à ce que la boule tienne sous le support ; la base passe du rayon entier à celui du reliquat |
+| col | 0 à P | la boule part, retenue ; la `pend` du reliquat dépasse 1 (3,6 au plus) et sa pointe la suit, au contact à P |
+| rupture | après P | la boule reprend sa trajectoire à 3 P et sa forme de vol à 2,5 P ; la pointe se rétracte jusqu'à 3 P |
+
+Sans col : une goutte qui arrive en courant et tombe aussitôt, une chute plus courte que 3 P, un reliquat qui disparaît avant
+3 P, deux chutes trop proches de la même goutte. L'effet s'arrête tant que du givre tient des gouttes. Le mode live ne
+l'a pas : il ne connaît pas la chute à l'avance.
+
 ## Propriétés vérifiées par les tests
 
 - `a = 0,2 mm` : calotte sphérique exacte (position à 1e−7 m, normale de sphère).
