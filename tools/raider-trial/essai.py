@@ -834,8 +834,16 @@ def tissu():
     except Exception as e: log('reglages', repr(e))
     ccd = i.get_int_property_value('UseCCD', 0, -1); note('ccd', [ccd, i.get_int_property_value('NumSubsteps', 0, -1), i.get_int_property_value('NumIterations', 0, -1), i.get_int_property_value('MaxNumIterations', 0, -1)])
     defauts = {k: unreal.SystemLibrary.get_console_variable_int_value('p.Chaos.' + k) for k in SEUILS_TISSU}; note('seuils', defauts)
+    origine = robe.get_asset(); matieres = robe.get_materials()
+    def changer_robe(actif):
+        nonlocal i
+        robe.set_asset(actif); i = robe.get_cloth_outfit_interactor()
+        if not i: raise RuntimeError('robe sans réglages : ' + actif.get_name())
+        for k, m in enumerate(matieres): robe.set_material(k, m)
+        for k, v in (('NumSubsteps', 2), ('NumIterations', 4), ('MaxNumIterations', 6), ('UseCCD', ccd)): i.set_int_property_value(k, -1, v)
     def poser_variante(nom, oui):
         for m in nom.split('-'):
+            if m[:4] == 'robe': changer_robe(charger('CA_Robe_' + m[4:]) if oui else origine)
             if m == 'uncoeur': console(f'p.Chaos.DisablePhysicsParallelFor {int(oui)}')
             if m == 'seuils':
                 for k, v in defauts.items(): console(f'p.Chaos.{k} {1000000 if oui else v}')
@@ -852,8 +860,9 @@ def tissu():
             poser_variante(v, False)
     for v in filter(None, os.environ.get('ESSAI_VUES', '').split(',')):
         poser_variante(v, True)
-        for k in range(6):  # une course par image : la capture arrête le jeu un instant et remet la robe à zéro
-            yield from cmd('teleport', x=0, y=1320, z=93, value=90); yield from wait(1); yield from cmd('keys', keys=['Z', 'LeftShift'], duration=1.3 + k * .09 + 1)
+        for k in range(6):  # arrêt, marche deux fois, course trois fois ; un départ par image : la capture arrête le jeu un instant et remet la robe à zéro
+            yield from cmd('teleport', x=0, y=1320, z=93, value=90); yield from wait(1)
+            if k: yield from cmd('keys', keys=['Z'] if k < 3 else ['Z', 'LeftShift'], duration=1.3 + k * .09 + 1)
             yield from wait(1.3 + k * .09); yield from capture(f'{v}-{k}'); yield from wait(1)
         poser_variante(v, False)
     if os.environ.get('ESSAI_TRACE'):

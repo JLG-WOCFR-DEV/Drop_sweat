@@ -5125,3 +5125,41 @@ Essais non retenus :
 Limites : PC partagé avec d'autres programmes, donc temps à comparer dans un même jeu seulement. Non mesuré : jeu compilé, PC au repos, cheval, escalade, nage, glissade. Il reste surtout la raideur en flexion (0,5 ms par passe) : la réduire demande un maillage simulé plus léger, donc un changement d'aspect possible.
 
 Outils : mode `tissu`. Tests gardés : aucun.
+
+## 2026-12-30 | Lot 7.6i. Robe simulée plus légère dans la copie de Raider
+
+Demande : essayer une robe simulée avec moins de sommets, avec des images avant et après pour juger les plis.
+
+Fait :
+
+- `tools/raider-trial/robe_legere.py` : relit la grille du calcul (96 colonnes, 49 rangées), la réduit, recalcule ses normales et refait la robe par le graphe Dataflow d'origine. Il écrit un nouveau fichier. Les trois fichiers d'origine ont la même empreinte avant et après.
+- Une ligne dans `DemoVisit.cpp` (copie) charge `CA_Robe_64` si elle existe.
+- Variante `robe<colonnes>` dans le mode `tissu`.
+
+| Robe, même jeu, 4 relevés alternés, PC très chargé (`robe-1`) | Sommets | Attente du tissu | Image entière |
+| --- | --- | --- | --- |
+| Actuelle, sans `UseCCD` | 4 704 | 14,6 / 18,0 / 18,2 / 15,1 ms | 22,3 / 26,3 / 27,0 / 23,0 ms |
+| Témoin refait à l'identique | 4 704 | 17,7 / 18,1 / 16,4 / 17,2 ms | 25,5 / 26,1 / 24,9 / 25,3 ms |
+| 72 × 37 | 2 664 | 6,6 / 10,9 / 7,6 / 7,5 ms | 14,4 / 20,1 / 15,1 / 14,9 ms |
+| 64 × 33 | 2 112 | 4,8 / 4,9 / 4,5 / 4,6 ms | 12,8 / 13,2 / 12,3 / 12,2 ms |
+| 48 × 25 | 1 200 | 2,4 / 2,5 / 2,5 / 2,4 ms | 11,3 / 12,1 / 12,0 / 11,3 ms |
+
+| Contrôle de la robe 64 × 33 chargée par le C++ | Résultat | Valeur |
+| --- | --- | --- |
+| Attente du tissu (`robe-2`) | réussi | 3,4 / 3,5 / 2,8 ms |
+| Course à 20 images par seconde (`robe-2`) | réussi à l'œil | aucune jambe ne traverse |
+| Boue, essai `tenue` complet (`tenue-robe`) | réussi | 8 matériaux ; immobile 0,12, marche 0,64, course 0,95, à 0,003 près comme `tenue-m3` ; terrasse 0,57, comme `tenue-corrige` (0,57 à 0,70 selon les essais avec l'ancienne robe) ; corps valide |
+| Tour de la jupe au repos | réussi | 209,0 cm contre 209,1 cm en bas |
+
+**Le gain dépend de la charge du PC.** Sur un PC calme, l'ancienne robe avec `UseCCD` n'attendait que 3,0 ms (`tenue-p3`) et l'image durait 8,4 ms. Avec la robe légère, l'attente est de 0,7 ms et l'image dure toujours 8,4 ms (`tenue-robe-seul`) : la carte graphique et le fil de rendu limitent déjà. Les gains des lots 7.6h et 7.6i valent donc quand d'autres programmes occupent le processeur, ou sur un processeur plus faible (non essayé).
+
+Mesure `tenue-robe-seul` dérangée deux fois par Discord et T3 Code (code 75) : ces deux valeurs sont indicatives.
+
+Échecs corrigés en route :
+
+- Première série de robes sans normales (0 au lieu de -0,93) : la liaison avec le maillage affiché aurait été fausse. Normales recalculées avant l'import.
+- `tenue-robe` tournait à 17 à 30 images par seconde. Refait presque seul sur la carte : 112 à 124. Le ralentissement venait des travaux voisins.
+
+Limites : les CSV bruts de `robe-1` ont été remplacés par ceux de `robe-2`, il ne reste que ce tableau. L'aspect se juge à l'œil, les poses ne tombent pas au même instant. La robe 48 × 25 paraît plus raide en course. Non essayé : cheval, escalade, nage, glissade, jeu compilé. Le choix de la robe revient à l'utilisateur.
+
+Tests gardés : aucun.
