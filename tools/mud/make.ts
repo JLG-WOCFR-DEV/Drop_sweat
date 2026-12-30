@@ -1,7 +1,9 @@
-// Écrit la carte de boue packages/three/assets/mud.png (1024 × 1024, RVB 8 bits, 50 cm de côté), lue par applyMud et
-// importée dans le plugin Unreal (T_DropSweat_Mud) par unreal/build.ps1 -Content.
+// Écrit la carte de boue (1024 × 1024, RVB 8 bits, 50 cm de côté) deux fois, mêmes pixels : packages/three/assets/mud.webp, sans
+// perte, lue par applyMud et livrée dans le paquet ; mud.png, importée dans le plugin Unreal (T_DropSweat_Mud) par
+// unreal/build.ps1 -Content. Le WebP demande Python et Pillow.
 // Usage : pnpm mud [--seed n] [--size n] [--out fichier.png]
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync, mkdirSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +31,11 @@ const map = makeMud({ seed: Number(arg('seed') ?? 1), size: Number(arg('size') ?
 const px = mudPixels(map), file = png(map.size, px);
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, file);
+const webp = out.replace(/\.png$/i, '') + '.webp';
+execFileSync('python', ['-c', `import sys; from PIL import Image
+a = Image.open(sys.argv[1]).convert('RGB'); a.save(sys.argv[2], 'WEBP', lossless=True, quality=100, method=6)
+assert Image.open(sys.argv[2]).convert('RGB').tobytes() == a.tobytes(), 'WebP avec perte'`, out, webp], { stdio: 'inherit' });
 let thick = 0, clipped = 0;
 for (let i = 1; i < px.length; i += 3) { thick += map.thickness[(i - 1) / 3]; if (px[i] === 255) clipped++; }
 const n = map.size * map.size;
-console.log(`${out} : ${(file.length / 1048576).toFixed(2)} Mo, touché ${(map.covered * 100).toFixed(2)} %, épaisseur moyenne ${(thick / n * 1000).toFixed(2)} mm, écrêtée ${(clipped / n * 100).toFixed(2)} %, pixels sha256 ${createHash('sha256').update(px).digest('hex').slice(0, 16)}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+console.log(`${out} : ${(file.length / 1048576).toFixed(2)} Mo, WebP ${(statSync(webp).size / 1048576).toFixed(2)} Mo, touché ${(map.covered * 100).toFixed(2)} %, épaisseur moyenne ${(thick / n * 1000).toFixed(2)} mm, écrêtée ${(clipped / n * 100).toFixed(2)} %, pixels sha256 ${createHash('sha256').update(px).digest('hex').slice(0, 16)}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);

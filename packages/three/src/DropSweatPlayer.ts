@@ -1,7 +1,7 @@
-import { Box3, Frustum, Matrix4, Vector2, Vector3, Vector4, Quaternion, Sphere, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
+import { Box3, type DataTexture, Frustum, Matrix4, Vector2, Vector3, Vector4, Quaternion, Sphere, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
 import {
   decodeDsweat, parseMeta, TrackEvaluator, ProxySampler, poseClockOf, clipTimeAt, loopTimeFromClip, type PoseClock,
-  type DsweatFile, type DsweatMeta, type SurfaceSampler, type InstanceBuffers, type ImpactEvent,
+  type DsweatFile, type ImageBlock, type DsweatMeta, type SurfaceSampler, type InstanceBuffers, type ImpactEvent,
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
 import { applyWetness, wetSourceFromImage, maskTextureFromImage, type WetnessOptions } from './wetness.ts';
@@ -47,10 +47,26 @@ export function parseDropSweat(bytes: Uint8Array | ArrayBuffer): DropSweatAsset 
   return { file, meta: parseMeta(file) };
 }
 
+/**
+ * Télécharge un `.dsweat`, ou un `.dsweat.gz` (gzip, 2 à 13 fois plus léger) : beaucoup d'hébergeurs ne compressent pas ce type de
+ * fichier. Le contenu décide, pas le nom : un serveur qui décompresse lui-même le `.gz` marche aussi.
+ */
 export async function loadDropSweat(url: string, init?: RequestInit): Promise<DropSweatAsset> {
   const r = await fetch(url, init);
   if (!r.ok) throw new Error(`loadDropSweat : ${url} → ${r.status}`);
-  return parseDropSweat(await r.arrayBuffer());
+  const data = await r.arrayBuffer(), head = new Uint8Array(data, 0, Math.min(2, data.byteLength));
+  if (head[0] !== 0x1f || head[1] !== 0x8b) return parseDropSweat(data);
+  return parseDropSweat(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+}
+
+/** Textures d'un fichier, partagées par ses lecteurs : une seule copie en mémoire vidéo, libérée avec le dernier. */
+const sharedImages = new WeakMap<ImageBlock, { texture: DataTexture; users: number }>();
+function shareImage(image: ImageBlock, make: () => DataTexture): { texture: DataTexture; release: () => void } {
+  let e = sharedImages.get(image);
+  if (!e) sharedImages.set(image, e = { texture: make(), users: 0 });
+  const entry = e;
+  entry.users++;
+  return { texture: entry.texture, release: () => { if (--entry.users === 0) { sharedImages.delete(image); entry.texture.dispose(); } } };
 }
 
 type PosAttr = BufferAttribute | InterleavedBufferAttribute;
@@ -501,8 +517,10 @@ export class DropSweatPlayer {
     this.ownsWet = wantsWet && !multi;
     if (opts.wet) this.wet = opts.wet;
     else if (opts.wetness !== false && file.wetMap && !multi) {
-      const { source, texture } = wetSourceFromImage(file.wetMap.data, file.wetMap.width, file.wetMap.height, meta.loopDuration);
-      this.disposeWetTexture = () => texture.dispose();
+      const { data, width, height } = file.wetMap;
+      const shared = shareImage(file.wetMap, () => wetSourceFromImage(data, width, height, meta.loopDuration).texture);
+      const source = { texture: shared.texture, width, height, timeDecode: meta.loopDuration, loop: meta.loopDuration };
+      this.disposeWetTexture = shared.release;
       const ch = opts.uvChannel === undefined ? (opts.wetness?.uvChannel ?? meta.uvChannel ?? 0) : opts.uvChannel === 'uv1' || opts.uvChannel === 1 ? 1 : 0;
       if (!host.geometry.getAttribute(ch ? 'uv1' : 'uv')) {
         (opts.onWarning ?? console.warn)(`DropSweatPlayer : la carte d'humidité est bakée dans le canal d'UV ${ch} (${ch ? 'uv1' : 'uv'}), absent de l'hôte : exporter le maillage avec l'atlas du bake`);
@@ -511,9 +529,10 @@ export class DropSweatPlayer {
     } else this.wet = null;
     // masque d'émission (bloc MASK) : borne la micro-condensation aux zones qui transpirent
     if (this.wet && file.mask) {
-      const mt = maskTextureFromImage(file.mask.data, file.mask.width, file.mask.height);
-      this.wet.setMask(mt);
-      this.disposeMask = () => mt.dispose();
+      const { data, width, height } = file.mask;
+      const shared = shareImage(file.mask, () => maskTextureFromImage(data, width, height));
+      this.wet.setMask(shared.texture);
+      this.disposeMask = shared.release;
     }
   }
 

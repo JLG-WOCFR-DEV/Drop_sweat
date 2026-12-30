@@ -56,6 +56,10 @@ Ordre : 7.2a, 7.2d, 7.2b, puis 7.2e, et 7.2c en dernier recours. S'arrêter dès
 
 Lot 6.5g : mesurer d'abord le téléchargement réel, compressé (br et gzip). Essayer `wetRes` 512 et le partage de la carte entre supports. Aucun changement de format.
 
+**Fait le 30 décembre.** `pnpm weight` mesure le poids. `loadDropSweat` lit les `.dsweat.gz`, que `pnpm bake-cli` sait écrire. Les lecteurs d'un même fichier partagent la carte d'humidité. La carte de boue passe de 3 à 1,3 Mo. `wetRes` reste à 1024 : à 512, les traînées de la vitre deviennent des chaînes de carrés visibles à 16 cm. `--res 512` convient aux objets couverts de buée ou vus de loin.
+
+**Piste, à décider.** Ranger les clés (`KEYS`) par colonnes avant de compresser les divise encore par deux : essai sur un quart de la sueur du personnage, 2 972 Ko en gzip simple, 1 377 Ko par colonnes et différences. Il faut un nouveau conteneur de transport, donc un accord : le format `.dsweat` v1 est un contrat.
+
 ## 7.5 : étalonnage
 
 Jalon 6.8, facultatif, inchangé. À faire avant 7.1b si on touche aux réglages d'accrochage, sinon les boucles seraient refaites deux fois.

@@ -73,7 +73,7 @@ gltf.scene.traverse((o) => { if (!host && (o as THREE.Mesh).isMesh) host = o as 
 if (!host) throw new Error(`${glbUrl} : aucun maillage`);
 host.material = M.make();
 // boue (lot 7.6b), avant le lecteur : la pluie mouille la boue
-const mudMap = Q.has('mud') ? await new THREE.TextureLoader().loadAsync('./mud.png') : null;
+const mudMap = Q.has('mud') ? await new THREE.TextureLoader().loadAsync('./mud.webp') : null;
 const mud = mudMap ? applyMud(host, mudMap, { reach: Number(Q.get('reach') ?? 0) }) : null;
 // croûte autour de la semelle (lot 7.6f)
 if (mud && mudMap && Q.get('crust') === '1') addMudCrust(host, mudMap, mud);

@@ -4,10 +4,10 @@
   "description": "Lecteur Three.js (WebGPU / WebGL 2) des boucles de gouttes .dsweat et mode live (solveur en jeu) : gouttes instanciées et support mouillé",
   "type": "module",
   "sideEffects": false,
-  "exports": { ".": "./src/index.ts", "./mud.png": "./assets/mud.png" },
-  "files": ["dist", "assets"],
+  "exports": { ".": "./src/index.ts", "./mud.webp": "./assets/mud.webp" },
+  "files": ["dist", "assets/mud.webp"],
   "publishConfig": {
-    "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/drop-sweat-three.js" }, "./mud.png": "./assets/mud.png" },
+    "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/drop-sweat-three.js" }, "./mud.webp": "./assets/mud.webp" },
     "types": "./dist/index.d.ts"
   },
   "peerDependencies": { "three": "0.187.0" },

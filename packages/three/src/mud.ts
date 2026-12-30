@@ -54,7 +54,7 @@ const makeUniforms = (opts: MudOptions) => ({
 export type MudUniforms = Record<'mud' | 'dryness' | 'scale' | 'thickness' | 'color' | 'ground' | 'reach' | 'metersPerUV', any>;
 
 /**
- * Salit un maillage avec la carte de boue du paquet (`@drop-sweat/three/mud.png`, chargée par `TextureLoader`). À appeler
+ * Salit un maillage avec la carte de boue du paquet (`@drop-sweat/three/mud.webp`, chargée par `TextureLoader`). À appeler
  * avant `DropSweatPlayer` ou `applyWetness` : l'eau mouille alors la boue. La projection suit la pose de repos.
  * Renvoie les uniformes à piloter et `restore()`, qui rend au maillage son matériau d'origine.
  */

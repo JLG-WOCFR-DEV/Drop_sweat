@@ -30,6 +30,8 @@ export interface MudMap {
 export const MUD_THICKNESS = 3e-3;
 /** côté des grandes plaques de boue sèche, et des petites qui les redivisent, en mètres */
 const PLATE = 0.013, SUBPLATE = 0.0055;
+/** couche la plus mince qui puisse se fissurer, en mètres : 0,7 mm (`mud.ts`), au plus épaissie 3 fois par le réglage `thickness` et l'accumulation */
+const CRACK_FROM = 0.7e-3 / 3;
 /** distance à la fissure codée par B = 255, en mètres */
 const CRACK_RANGE = 2.5e-3;
 /** part de l'épaisseur ajoutée par un paquet qui tombe sur de la boue déjà posée */
@@ -259,14 +261,17 @@ function cracks(size: number, meters: number, seed: number): Float32Array {
   return out;
 }
 
-/** RVB 8 bits, première ligne en haut du panneau. */
+/**
+ * RVB 8 bits, première ligne en haut du panneau. Une fissure ne s'ouvre que sur une couche de plus de 0,7 mm et à moins de 0,34
+ * de son axe : ailleurs, ou plus loin que la moitié, B vaut 128, par pas de 4 sinon. Même image, fichier deux fois plus léger.
+ */
 export function mudPixels(m: MudMap): Uint8Array {
   const { size } = m, px = new Uint8Array(size * size * 3);
   for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
     const s = (size - 1 - j) * size + i, d = (j * size + i) * 3;
     px[d] = Math.min(254, Math.floor(m.order[s] * 255));
     px[d + 1] = Math.min(255, Math.round(Math.sqrt(m.thickness[s] / MUD_THICKNESS) * 255));
-    px[d + 2] = Math.round(m.crack[s] * 255);
+    px[d + 2] = m.thickness[s] > CRACK_FROM ? Math.min(32, Math.round(m.crack[s] * 63.75)) * 4 : 128;
   }
   return px;
 }

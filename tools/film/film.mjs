@@ -170,7 +170,7 @@ if (web.length) {
     run('pnpm --filter @drop-sweat/three build', root);
     run(`pnpm --filter @drop-sweat/three pack --pack-destination "${consumer}"`, root);
     mkdirSync(join(consumer, 'public'), { recursive: true });
-    copyFileSync(join(root, 'packages/three/assets/mud.png'), join(consumer, 'public', 'mud.png'));
+    copyFileSync(join(root, 'packages/three/assets/mud.webp'), join(consumer, 'public', 'mud.webp'));
     for (const s of Object.values(SEQUENCES)) {
       for (const f of s.files) {
         const src = join(root, f);

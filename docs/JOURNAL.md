@@ -4982,3 +4982,49 @@ Fait, avec la même forme et les mêmes formules dans les deux moteurs :
 Limites : la croûte ne tombe pas et ne laisse rien au sol. Elle ne s'écrase pas sous le pied. Les courbes de niveau visibles à moins de 15 cm viennent de la carte des taches, déjà là avant. Si la chaussure change, refaire la croûte. `Mud` 0 avec croûte n'est pas comparé au pixel dans Unreal. Non mesuré : coût GPU dans Raider. Rien n'a été écrit dans le vrai projet.
 
 Tests gardés : aucun.
+
+## 2026-12-30 | Lot 7.4. Poids Web
+
+Demande : mesurer le téléchargement réel, essayer une carte d'humidité de 512 et son partage entre objets. Aucun changement de format, ni de solveur, ni de shader.
+
+Fait :
+
+- `pnpm weight <fichiers…>` (`tools/weight/weight.ts`) : taille brute, gzip 6, Brotli 5 et 11, bloc par bloc pour un `.dsweat`.
+- `loadDropSweat` lit aussi un fichier gzip. Il le reconnaît à ses deux premiers octets, pas à son nom. `pnpm bake-cli … -o x.dsweat.gz` l'écrit. Raison : beaucoup d'hébergeurs ne compressent pas les `.dsweat`.
+- Les lecteurs d'un même fichier chargé partagent la carte d'humidité et le masque. La texture est libérée avec le dernier lecteur.
+- Carte de boue : la distance aux fissures n'est gardée que là où la boue est assez épaisse pour se fissurer. Le Web reçoit `mud.webp`, sans perte. Unreal garde `mud.png`, allégée elle aussi, et `T_DropSweat_Mud` est régénérée.
+
+| Fichier (Ko) | Brut | gzip 6 | Brotli 5 | Brotli 11 |
+| --- | --- | --- | --- | --- |
+| Rebord sous l'orage | 4 986 | 588 | 426 | 357 |
+| Plante | 5 012 | 395 | 329 | 294 |
+| Mur | 5 460 | 570 | 451 | 389 |
+| Chaussure | 5 810 | 698 | 603 | 503 |
+| Vitre | 6 047 | 1 885 | 1 443 | 1 218 |
+| Canette | 5 096 | 1 109 | 780 | 653 |
+| Sueur du personnage, 60 s | 23 476 | 12 619 | 10 082 | 9 241 |
+| Vitre, carte 512 | 2 975 | 1 209 | 967 | 837 |
+| Canette, carte 512 | 2 024 | 615 | 443 | 382 |
+| Carte de boue, avant (`mud.png`) | 2 982 | non compressible | | |
+| Carte de boue, après (`mud.webp`) | 1 350 | non compressible | | |
+| Page d'exemple, three.js compris | 1 029 | 288 | 260 | 232 |
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Boue avant et après sur le Web (WebGPU, boucles en gzip après) | réussi | boue fraîche identique au pixel ; boue sèche : 587 pixels au plus sur 1 024 000 changent de plus de 2/255, au bord des fissures |
+| Boue avant et après dans Unreal, 12 vues | réussi | écart moyen de 0,15/255 au plus, le même sans boue : c'est le bruit du rendu |
+| WebGL2 contre WebGPU, chaussure, 21 vues | réussi | écart moyen de 0,40/255 au plus, aucune erreur |
+| `run-web.mjs`, paquet construit, WebGPU et WebGL2 | réussi | aucune erreur de console, de page ni de réseau |
+| `bake-cli`, `.dsweat.gz` contre `.dsweat` | réussi | même contenu à l'octet |
+| `pnpm test`, `typecheck`, `lint` | réussi | 219/219 |
+| `unreal/build.ps1 -Content`, puis `-Test` | réussi | 47/47 ; les 14 autres ressources réécrites sont remises comme avant |
+
+Carte de 512 : refusée par défaut. Sur la vitre, les traînées s'épaississent et deviennent des chaînes de carrés, visibles à 16 cm. Sur la canette, rien de visible à l'œil. `--res 512` reste un choix pour les objets couverts de buée ou vus de loin.
+
+Piste non retenue ici : la sueur longue reste lourde, car ses clés se compressent mal. Rangées par colonnes et différences, elles passent de 2 972 à 1 377 Ko en gzip (essai sur un quart des clés). Il faut un nouveau conteneur de transport, donc l'accord de l'utilisateur.
+
+Échec corrigé en route : le premier essai du partage échouait, car d'autres tests du même fichier ne libèrent pas leurs lecteurs. Il lit maintenant son propre fichier.
+
+Limites : charger deux fois la même adresse crée deux cartes, il faut réutiliser le résultat de `loadDropSweat`. Le partage ne concerne que le Web. `DecompressionStream` demande un navigateur de 2023 ou plus récent. Qui importait `@drop-sweat/three/mud.png` doit passer à `mud.webp`. Non mesuré : temps de téléchargement sur un vrai réseau, temps de décompression, gain de mémoire vidéo relevé sur la carte.
+
+Tests gardés : lecture d'un fichier gzip ; carte partagée puis libérée avec le dernier lecteur (échoue sans le partage).

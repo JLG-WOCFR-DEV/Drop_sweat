@@ -1,11 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import {
   BufferGeometry, BufferAttribute, BoxGeometry, Mesh, MeshStandardMaterial, SkinnedMesh, Skeleton, Bone, PerspectiveCamera,
-  Vector3, Matrix4, Quaternion,
+  Vector3, Matrix4, Quaternion, DataTexture,
 } from 'three/webgpu';
 import { TRACK_CUT, TRACK_FADE_IN, ARC_LANDED } from '@drop-sweat/format';
-import { DropSweatPlayer, hostPxPerMm, nextLod, lodDefaults, parseDropSweat } from '../src/index.ts';
+import { DropSweatPlayer, hostPxPerMm, nextLod, lodDefaults, loadDropSweat, parseDropSweat } from '../src/index.ts';
 
 // Fichier de référence (tools/golden) : sphère au-dessus d'un sol, sueur, boucle approchée de 5 s.
 const bytes = new Uint8Array(readFileSync(new URL('../../../tools/golden/sphere-sweat.dsweat', import.meta.url)));
@@ -330,5 +331,28 @@ describe('DropSweatPlayer', () => {
     cam.position.set(0, 0, 1);
     cam.updateMatrixWorld();
     expect(Number.isFinite(hostPxPerMm(empty, cam, renderer))).toBe(true);
+  });
+});
+
+describe('poids Web (lot 7.4)', () => {
+  it('un fichier gzip se lit comme le fichier brut', async () => {
+    const url = (b: Uint8Array) => `data:application/octet-stream;base64,${Buffer.from(b).toString('base64')}`;
+    const [raw, zipped] = await Promise.all([loadDropSweat(url(bytes)), loadDropSweat(url(gzipSync(bytes)))]);
+    expect(zipped.file).toEqual(raw.file);
+  });
+
+  it("deux lecteurs du même fichier partagent la carte d'humidité, libérée avec le dernier", () => {
+    const own = parseDropSweat(bytes); // sans les lecteurs des autres essais
+    const make = () => new DropSweatPlayer(own, new Mesh(hostGeometry(), new MeshStandardMaterial()), { lod: { force: 0 } });
+    const freed = vi.spyOn(DataTexture.prototype, 'dispose');
+    const maps = () => freed.mock.contexts.filter((t) => (t as DataTexture).image.data === own.file.wetMap!.data).length;
+    const a = make(), b = make();
+    a.dispose(); a.dispose();
+    expect(maps()).toBe(0);
+    b.dispose();
+    expect(maps()).toBe(1);
+    make().dispose();
+    expect(maps()).toBe(2);
+    freed.mockRestore();
   });
 });

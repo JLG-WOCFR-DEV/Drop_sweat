@@ -5,6 +5,7 @@
 // Usage : pnpm bake-cli <entrée.glb> [options]   (pnpm bake-cli --help)
 import { parseArgs } from 'node:util';
 import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { resolve, basename, dirname, extname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildProxy, PRESETS, PRESET_NAMES, DEFAULT_PARAMS, type DropParams } from '@drop-sweat/core';
@@ -15,7 +16,7 @@ import {
 } from './gltf.ts';
 
 const HELP = `dsweat-bake <entrée.glb|.gltf> [options]
-  -o, --out <f.dsweat>   sortie (défaut : <nom>-<preset>.dsweat dans le dossier courant)
+  -o, --out <f.dsweat>   sortie (défaut : <nom>-<preset>.dsweat dans le dossier courant) ; .dsweat.gz : compressé pour le Web
   --preset <nom>         ${PRESET_NAMES.join(' | ')} (défaut : sweat)
   --seed <n>             graine (défaut : 1)
   --params <f.json>      paramètres du solveur (objet JSON), par-dessus le preset
@@ -160,7 +161,8 @@ lap('bake');
 // ---------------------------------------------------------------------------------------------------- sorties
 const out = o.out ? resolve(cwd, o.out) : join(cwd, `${stem}-${o.preset}.dsweat`);
 mkdirSync(dirname(out), { recursive: true });
-writeFileSync(out, bytes);
+const written = out.endsWith('.gz') ? gzipSync(bytes, { level: 9 }) : bytes;
+writeFileSync(out, written);
 let glbOut: string | null = null;
 if (at) {
   glbOut = o['glb-out'] ? resolve(cwd, o['glb-out']) : join(dirname(out), `${stem}-uv.glb`);
@@ -172,7 +174,7 @@ const total = Object.values(T).reduce((a, b) => a + b, 0);
 const sha256 = createHash('sha256').update(bytes).digest('hex');
 const kind = report.kind === 'exact' ? `exacte${report.cycle > 1 ? ` (${report.cycle} périodes)` : ''}` : `approchée (${report.stitched} raccords)`;
 console.log(`boucle ${kind}, ${(report.loopTicks / 120).toFixed(1)} s, ${report.periods} périodes simulées ; ${report.tracks} pistes, ${report.arcs} arcs, ${report.keys} clés, ${report.maxConcurrent} gouttes simultanées au plus`);
-console.log(`${out} : ${(bytes.length / 1e6).toFixed(2)} Mo, sha256 ${sha256.slice(0, 16)}…`);
+console.log(`${out} : ${(written.length / 1e6).toFixed(2)} Mo${written === bytes ? '' : ` (${(bytes.length / 1e6).toFixed(2)} Mo décompressé)`}, sha256 ${sha256.slice(0, 16)}…`);
 if (glbOut) console.log(`${glbOut} : glb avec l'atlas des traînées dans TEXCOORD_${ch.channel}, à importer dans le moteur à la place de l'original`);
 console.log(`durées : ${Object.entries(T).map(([k, v]) => `${k} ${(v / 1000).toFixed(2)} s`).join(', ')} ; total ${(total / 1000).toFixed(1)} s`);
 if (o.report) {
