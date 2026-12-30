@@ -217,6 +217,31 @@ uniformément plein : un bake sans masque est identique octet pour octet à un b
 - Lecture : la micro-condensation (dessinée dans le matériau) est multipliée par le masque, lu avec un filtrage
   bilinéaire. Sans bloc, le masque vaut 1.
 
+## Transport Web : `.dsweatz`
+
+Version à télécharger d'un `.dsweat` : un gzip dont le contenu est le même fichier, rangé pour mieux se compresser. Ce n'est pas
+une nouvelle version du format : le lecteur Web remet les octets en place, à l'identique, puis lit un `.dsweat` ordinaire.
+Unreal ne lit que le `.dsweat`. Référence : `packages/format/src/transport.ts`.
+
+Le contenu décompressé a la même taille et les mêmes en-têtes de blocs que le `.dsweat`. Seuls changent la magie, `"DSP1"`, et
+les données des blocs ci-dessous. Tout changement de rangement demande une nouvelle magie.
+
+| Bloc | Champs d'une ligne : largeur en octets et prévision |
+|---|---|
+| `PXPS`, `PXIX` | 3 × (4, avant) |
+| `TRKS` | (4, avant) × 3, (4, sans), (4, avant), (2, sans), (1, sans) × 2 |
+| `KEYS` | tick (2), rayon (2, avant), triangle (4, avant), u et v (2, pente), étirement (1, avant), état (1, sans), rang (1, sans), reliquat (1, avant) |
+| `ARCS` | 17 × (4, sans) |
+| `WETM` | 4 × (1, sans), après les 8 octets de dimensions |
+
+- Rangement : champ après champ, tous les octets de poids faible d'abord, puis les suivants. Les octets d'une ligne incomplète
+  restent en place.
+- Prévision « avant » : la valeur de la ligne d'avant, 0 pour la première. « Pente » : `2a − b` avec les deux lignes d'avant,
+  `a` s'il n'y en a qu'une.
+- On écrit l'écart `d = valeur − prévision`, modulo 2^(8 × largeur), sous la forme `2d` s'il est positif ou nul, `−2d − 1` sinon.
+- `KEYS` : un tick nul commence une piste. Le tick s'écrit 0 dans ce cas, sinon comme écart au tick d'avant. Les autres champs
+  de cette première clé sont prévus par la première clé de la piste d'avant.
+
 ## Contrôles à la lecture
 
 Les deux lecteurs (`parseMeta` / `validateDsweat` et `FDropSweatFile::Decode`) refusent un fichier qui sort de ce contrat

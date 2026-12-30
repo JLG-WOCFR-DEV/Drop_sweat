@@ -32,6 +32,7 @@
     "plant": "node --experimental-strip-types --no-warnings tools/plant/make.ts",
     "mud": "node --experimental-strip-types --no-warnings tools/mud/make.ts",
     "mud:crust": "node --experimental-strip-types --no-warnings tools/mud/crust.ts",
+    "web-pack": "node --experimental-strip-types --no-warnings tools/weight/pack.ts",
     "weight": "node --experimental-strip-types --no-warnings tools/weight/weight.ts",
     "film:assets": "node --experimental-strip-types --no-warnings tools/film/make-scenes.ts",
     "uv:eval": "node --experimental-strip-types --no-warnings tools/uv/eval.ts",

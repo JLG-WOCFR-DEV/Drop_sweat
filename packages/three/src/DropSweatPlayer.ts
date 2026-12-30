@@ -1,6 +1,6 @@
 import { Box3, type DataTexture, Frustum, Matrix4, Vector2, Vector3, Vector4, Quaternion, Sphere, type Mesh, type SkinnedMesh, type Camera, type BufferAttribute, type InterleavedBufferAttribute, type Object3D } from 'three/webgpu';
 import {
-  decodeDsweat, parseMeta, TrackEvaluator, ProxySampler, poseClockOf, clipTimeAt, loopTimeFromClip, type PoseClock,
+  decodeDsweat, unpackDsweat, parseMeta, TrackEvaluator, ProxySampler, poseClockOf, clipTimeAt, loopTimeFromClip, type PoseClock,
   type DsweatFile, type ImageBlock, type DsweatMeta, type SurfaceSampler, type InstanceBuffers, type ImpactEvent,
 } from '@drop-sweat/format';
 import { DropField, type DropQuality } from './DropField.ts';
@@ -43,13 +43,13 @@ export interface DropSweatAsset {
 }
 
 export function parseDropSweat(bytes: Uint8Array | ArrayBuffer): DropSweatAsset {
-  const file = decodeDsweat(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  const file = decodeDsweat(unpackDsweat(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)));
   return { file, meta: parseMeta(file) };
 }
 
 /**
- * Télécharge un `.dsweat`, ou un `.dsweat.gz` (gzip, 2 à 13 fois plus léger) : beaucoup d'hébergeurs ne compressent pas ce type de
- * fichier. Le contenu décide, pas le nom : un serveur qui décompresse lui-même le `.gz` marche aussi.
+ * Télécharge un `.dsweat`, ou sa version Web `.dsweatz` (4 à 19 fois plus légère, même contenu) ; un simple `.dsweat.gz` marche aussi.
+ * Le contenu décide, pas le nom : un serveur qui décompresse lui-même le gzip ne gêne pas.
  */
 export async function loadDropSweat(url: string, init?: RequestInit): Promise<DropSweatAsset> {
   const r = await fetch(url, init);

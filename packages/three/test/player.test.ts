@@ -5,7 +5,7 @@ import {
   BufferGeometry, BufferAttribute, BoxGeometry, Mesh, MeshStandardMaterial, SkinnedMesh, Skeleton, Bone, PerspectiveCamera,
   Vector3, Matrix4, Quaternion, DataTexture,
 } from 'three/webgpu';
-import { TRACK_CUT, TRACK_FADE_IN, ARC_LANDED } from '@drop-sweat/format';
+import { TRACK_CUT, TRACK_FADE_IN, ARC_LANDED, packDsweat } from '@drop-sweat/format';
 import { DropSweatPlayer, hostPxPerMm, nextLod, lodDefaults, loadDropSweat, parseDropSweat } from '../src/index.ts';
 
 // Fichier de référence (tools/golden) : sphère au-dessus d'un sol, sueur, boucle approchée de 5 s.
@@ -335,10 +335,11 @@ describe('DropSweatPlayer', () => {
 });
 
 describe('poids Web (lot 7.4)', () => {
-  it('un fichier gzip se lit comme le fichier brut', async () => {
+  it('un .dsweatz ou un simple gzip se lit comme le fichier brut', async () => {
     const url = (b: Uint8Array) => `data:application/octet-stream;base64,${Buffer.from(b).toString('base64')}`;
-    const [raw, zipped] = await Promise.all([loadDropSweat(url(bytes)), loadDropSweat(url(gzipSync(bytes)))]);
+    const [raw, zipped, web] = await Promise.all([bytes, gzipSync(bytes), gzipSync(packDsweat(bytes))].map((b) => loadDropSweat(url(b))));
     expect(zipped.file).toEqual(raw.file);
+    expect(web.file).toEqual(raw.file);
   });
 
   it("deux lecteurs du même fichier partagent la carte d'humidité, libérée avec le dernier", () => {

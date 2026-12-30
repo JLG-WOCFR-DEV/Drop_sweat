@@ -145,9 +145,10 @@ player.intensity = 0.6; player.dryness = 0; player.timeScale = 1;
 renderer.setAnimationLoop(() => { player.update(timer.getDelta(), camera); renderer.render(scene, camera); });
 ```
 
-Poids au téléchargement : servir les boucles en `.dsweat.gz` (`pnpm bake-cli modele.glb -o modele.dsweat.gz`, ou `gzip -9`
-sur un fichier existant). `loadDropSweat` les lit directement, 2 à 13 fois plus légères. Beaucoup d'hébergeurs ne
-compressent pas les `.dsweat`. `pnpm weight <fichiers…>` donne le poids réel. Pour poser la même boucle sur plusieurs
+Poids au téléchargement : sur le Web, servir les boucles en `.dsweatz`, 4 à 19 fois plus légères et sans perte.
+`pnpm web-pack boucle.dsweat` les convertit, dans les deux sens, et `pnpm bake-cli modele.glb -o modele.dsweatz` les écrit
+directement. `loadDropSweat` les lit comme un `.dsweat`, et accepte aussi un simple gzip. Unreal et le Studio lisent
+seulement le `.dsweat`. `pnpm weight <fichiers…>` donne le poids réel. Pour poser la même boucle sur plusieurs
 objets, charger le fichier une fois et donner le même résultat à chaque lecteur : la carte d'humidité (4 Mo en mémoire
 vidéo) n'existe alors qu'une fois.
 

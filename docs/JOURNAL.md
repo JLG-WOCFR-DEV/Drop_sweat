@@ -5028,3 +5028,42 @@ Piste non retenue ici : la sueur longue reste lourde, car ses clés se compresse
 Limites : charger deux fois la même adresse crée deux cartes, il faut réutiliser le résultat de `loadDropSweat`. Le partage ne concerne que le Web. `DecompressionStream` demande un navigateur de 2023 ou plus récent. Qui importait `@drop-sweat/three/mud.png` doit passer à `mud.webp`. Non mesuré : temps de téléchargement sur un vrai réseau, temps de décompression, gain de mémoire vidéo relevé sur la carte.
 
 Tests gardés : lecture d'un fichier gzip ; carte partagée puis libérée avec le dernier lecteur (échoue sans le partage).
+
+## 2026-12-30 | Lot 7.4b. Version Web `.dsweatz`
+
+Demande : alléger les longues boucles de sueur, avec un format de téléchargement en plus du `.dsweat` (accord de l'utilisateur). Le `.dsweat` v1 ne change pas d'un octet.
+
+Fait :
+
+- `packDsweat` et `unpackDsweat` (`packages/format/src/transport.ts`) : chaque table est rangée par colonnes d'octets, et chaque valeur par son écart à la ligne d'avant, ou à la pente d'avant pour la position sur le triangle. Même taille avant gzip, magie `DSP1`. Description dans `docs/FORMAT.md`.
+- `.dsweatz` : ce rangement, puis gzip 9. `packDsweat` relit son résultat et refuse un fichier qu'il ne rendrait pas à l'octet près.
+- `loadDropSweat` et `parseDropSweat` le lisent. `pnpm web-pack` convertit dans les deux sens, sans jamais remplacer un `.dsweat`. `pnpm bake-cli -o x.dsweatz` l'écrit. `pnpm weight` en affiche le poids.
+
+| Boucle (Ko) | Brut | gzip seul | `.dsweatz` | Gain sur le brut |
+| --- | --- | --- | --- | --- |
+| Sueur du personnage, 60 s | 23 476 | 12 622 | 5 747 | 4,1 |
+| Vitre | 6 047 | 1 876 | 1 231 | 4,9 |
+| Canette | 5 096 | 1 104 | 723 | 7,0 |
+| Chaussure | 5 810 | 692 | 546 | 10,6 |
+| Rebord sous l'orage | 4 986 | 583 | 380 | 13,1 |
+| Plante | 5 012 | 390 | 282 | 17,8 |
+| Mur | 5 460 | 573 | 282 | 19,4 |
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| Aller-retour des 7 boucles | réussi | mêmes octets |
+| Chrome, 5 scènes, 2 instants, WebGPU et WebGL2, contre le `.dsweat` | réussi | écart de 1/255 au plus, comme entre deux rendus du même fichier brut |
+| Temps de remise en place (Node, PC occupé), en plus de gzip | mesuré | 160 à 340 ms pour les 60 s de sueur, 23 à 39 ms pour les autres boucles essayées |
+| `pnpm test`, `typecheck`, `lint` | réussi | 222/222 |
+
+Essais non retenus : prévision selon le temps entre deux clés, ou remise à zéro au changement de triangle (1 à 3 % de mieux, code plus lié au format) ; filtre d'image sur la carte d'humidité (aucun gain net) ; colonnes sur `PXUV` (plus lourd sur la chaussure).
+
+Échecs corrigés en route :
+
+- Première version fausse avec un `Buffer` de Node : `slice` y partage la mémoire au lieu de copier. Le contrôle sur les vraies boucles l'a montré.
+- Première comparaison d'images sans valeur pour le personnage, hors du cadre : cadrage corrigé.
+- En WebGL2, trois vues différaient de 1/255 alors que le témoin était identique. Vues refaites six fois par version : le fichier brut varie autant.
+
+Limites : la remise en place se fait sur le fil principal, d'où un arrêt court au chargement d'une boucle de 60 s. Unreal et le Studio ne lisent que le `.dsweat`. Non mesuré : temps de chargement sur un vrai réseau et sur téléphone.
+
+Tests gardés : aller-retour sur la référence et 50 fichiers aux octets quelconques ; empreinte du rangement (les fichiers publiés doivent rester lisibles) ; fichier coupé refusé ; lecture par `loadDropSweat`.

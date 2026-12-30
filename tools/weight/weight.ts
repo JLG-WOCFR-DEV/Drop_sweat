@@ -3,7 +3,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
-import { brotliCompress, constants, gzip } from 'node:zlib';
+import { brotliCompress, constants, gzip, gzipSync } from 'node:zlib';
+import { packDsweat } from '../../packages/format/src/transport.ts';
 
 const args = process.argv.slice(2), at = args.indexOf('--json'), json = at < 0 ? null : args.splice(at, 2)[1];
 if (!args.length) throw new Error('usage : pnpm weight <fichiers…> [--json <sortie>]');
@@ -15,6 +16,7 @@ for (const path of args) {
   const d = readFileSync(path);
   parts.push({ name: basename(path), data: d });
   if (d.toString('latin1', 0, 4) !== 'DSWT') continue;
+  parts.push({ name: '  en .dsweatz', data: gzipSync(packDsweat(d), { level: 9 }) });
   for (let b = 0, o = 12; b < d.readUInt32LE(8); b++) {
     const code = d.toString('latin1', o, o + 4), size = d.readUInt32LE(o + 4);
     const image = code === 'WETM' || code === 'MASK' ? ` ${d.readUInt32LE(o + 8)}×${d.readUInt32LE(o + 12)}` : '';

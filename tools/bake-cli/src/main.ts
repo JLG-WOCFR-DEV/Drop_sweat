@@ -10,13 +10,14 @@ import { resolve, basename, dirname, extname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildProxy, PRESETS, PRESET_NAMES, DEFAULT_PARAMS, type DropParams } from '@drop-sweat/core';
 import { bakeLoop, SkinPose, chooseUVChannel, type UVAudit } from '@drop-sweat/bake';
+import { packDsweat } from '@drop-sweat/format';
 import { initSimWasm, WasmDropSim } from '@drop-sweat/sim-wasm';
 import {
   createIO, listCandidates, pickSupport, readSupport, readMask, nodeFrame, objectGravity, sampleSkinPose, clipDuration, applyAtlas,
 } from './gltf.ts';
 
 const HELP = `dsweat-bake <entrée.glb|.gltf> [options]
-  -o, --out <f.dsweat>   sortie (défaut : <nom>-<preset>.dsweat dans le dossier courant) ; .dsweat.gz : compressé pour le Web
+  -o, --out <f.dsweat>   sortie (défaut : <nom>-<preset>.dsweat dans le dossier courant) ; .dsweatz : version Web, 4 à 19 fois plus légère
   --preset <nom>         ${PRESET_NAMES.join(' | ')} (défaut : sweat)
   --seed <n>             graine (défaut : 1)
   --params <f.json>      paramètres du solveur (objet JSON), par-dessus le preset
@@ -161,7 +162,7 @@ lap('bake');
 // ---------------------------------------------------------------------------------------------------- sorties
 const out = o.out ? resolve(cwd, o.out) : join(cwd, `${stem}-${o.preset}.dsweat`);
 mkdirSync(dirname(out), { recursive: true });
-const written = out.endsWith('.gz') ? gzipSync(bytes, { level: 9 }) : bytes;
+const written = out.endsWith('.dsweatz') ? gzipSync(packDsweat(bytes), { level: 9 }) : out.endsWith('.gz') ? gzipSync(bytes, { level: 9 }) : bytes;
 writeFileSync(out, written);
 let glbOut: string | null = null;
 if (at) {

@@ -37,7 +37,7 @@ Un lot qui échoue deux fois pour la même raison s'arrête : noter ce qui a ét
 | Détachements d'une boucle | `node --experimental-strip-types --no-warnings tools/plant/detach-stats.ts <f.dsweat>` : gouttes jetées, pendantes avec reliquat, attente avant la chute ; `--essai '{"hangRadius":1.9}'` bake la plante en mémoire |
 | Diagnostic Studio | `pnpm test:diagnostic` après `pnpm assets`. Sept essais en pause, WebGPU puis WebGL2. [Mode d’emploi](6.7-recette.md#essais) |
 | Carte de boue | `pnpm mud [--seed 1] [--size 1024] [--out f.png]` : `mud.png` (Unreal) et `mud.webp` (Web, mêmes pixels, demande Python et Pillow) dans `packages/three/assets`, 18 s ; relancer ensuite `unreal/build.ps1 -Content` ; rouge = ordre du premier impact, vert = racine de l'épaisseur (255 = 3 mm), bleu = distance à la fissure |
-| Poids Web | `pnpm weight <fichiers…> [--json f.json]` : brut, gzip et Brotli, bloc par bloc pour un `.dsweat` ; environ 1 min pour 60 s de sueur |
+| Poids Web | `pnpm weight <fichiers…> [--json f.json]` : brut, gzip et Brotli, bloc par bloc pour un `.dsweat` ; environ 1 min pour 60 s de sueur. `pnpm web-pack <f.dsweat…>` écrit la version Web `.dsweatz`, ou l'inverse |
 | Croûte de boue | `pnpm mud:crust <modèle.glb> <croute.glb> [--material n]` : forme en relief d'une semelle, 0,4 s ; pour la chaussure de démonstration, `pnpm film:assets shoe` l'écrit aussi ; import dans la copie de Raider : `tools/raider-trial/croute.ps1 -Glb <croute.glb>` |
 | Contrats Rattle | `pnpm verify:rattle` : contrats, puis comparaison au code réel (`formal/link-contracts.ts`) |
 | Compiler, régénérer, tester UE | `powershell -ExecutionPolicy Bypass -File unreal/build.ps1 -Build -Content -Test` (18 tests à `f71168b`, 21 après 6.3b, 26 après 6.3f, 27 après 6.4a, 38 au 22 décembre, 39 après 6.4b, 40 après 6.5d, 42 après 6.9b, 43 après 6.9f, 44 après 7.2d, 45 après 7.2b, 46 après 7.1b, 47 après 6.4d.3) |
@@ -204,7 +204,7 @@ Cocher ici, détailler dans le journal.
 | 7.6d Boue sur le personnage | fait le 29 décembre dans la copie de Raider : `AddMudToVisit` et `materiau_tenue.py`. Essai `--mode tenue`. À reporter dans le vrai projet par l'utilisateur |
 | 7.6e Boue réaliste | fait le 30 décembre, d'après des photos : gerbes de points de 1 à 30 mm, eau sale presque transparente, semelle encroûtée, boue sèche beige. Carte de 50 cm (`scale` 0,5) |
 | 7.6f Croûte de terre | fait le 30 décembre : `addMudCrust` (Web), `M_DropSweat_MudCrust` (Unreal), croûte de la tenue de Raider importée par `croute.ps1`. Relief de 5 mm autour de la semelle, suit les os |
-| 7.4 Poids Web | fait le 30 décembre : `loadDropSweat` lit les `.dsweat.gz` (2 à 13 fois plus légers), carte d'humidité partagée entre les lecteurs d'un même fichier, carte de boue de 3 à 1,3 Mo. `wetRes` reste à 1024 |
+| 7.4 Poids Web | fait le 30 décembre : version Web `.dsweatz` (4 à 19 fois plus légère, lue par `loadDropSweat`), carte d'humidité partagée entre les lecteurs d'un même fichier, carte de boue de 3 à 1,3 Mo. `wetRes` reste à 1024 |
 | **7.5** | **suite possible, facultative.** Voir [7-suite.md](7-suite.md) |
 
 ## 6. Modèle d'entrée de journal

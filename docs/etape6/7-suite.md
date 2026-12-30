@@ -58,7 +58,7 @@ Lot 6.5g : mesurer d'abord le téléchargement réel, compressé (br et gzip). E
 
 **Fait le 30 décembre.** `pnpm weight` mesure le poids. `loadDropSweat` lit les `.dsweat.gz`, que `pnpm bake-cli` sait écrire. Les lecteurs d'un même fichier partagent la carte d'humidité. La carte de boue passe de 3 à 1,3 Mo. `wetRes` reste à 1024 : à 512, les traînées de la vitre deviennent des chaînes de carrés visibles à 16 cm. `--res 512` convient aux objets couverts de buée ou vus de loin.
 
-**Piste, à décider.** Ranger les clés (`KEYS`) par colonnes avant de compresser les divise encore par deux : essai sur un quart de la sueur du personnage, 2 972 Ko en gzip simple, 1 377 Ko par colonnes et différences. Il faut un nouveau conteneur de transport, donc un accord : le format `.dsweat` v1 est un contrat.
+**7.4b, fait le 30 décembre (accord de l'utilisateur).** Les tables se rangent par colonnes avant gzip : c'est le `.dsweatz`, décrit dans [FORMAT.md](../FORMAT.md). La sueur de 60 s passe de 23,5 à 5,7 Mo, contre 12,6 Mo avec gzip seul. Le `.dsweat` v1 ne change pas et revient à l'octet près.
 
 ## 7.5 : étalonnage
 
