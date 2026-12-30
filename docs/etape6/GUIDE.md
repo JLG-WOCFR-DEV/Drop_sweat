@@ -206,7 +206,7 @@ Cocher ici, détailler dans le journal.
 | 7.6f Croûte de terre | fait le 30 décembre : `addMudCrust` (Web), `M_DropSweat_MudCrust` (Unreal), croûte de la tenue de Raider importée par `croute.ps1`. Relief de 5 mm autour de la semelle, suit les os |
 | 7.6g Essai de Raider | fait le 30 décembre : le ralentissement et l'arrêt venaient du script d'essai, qui faisait reconstruire le personnage par l'éditeur. Corrigé par `regler()` |
 | 7.6h Attente du tissu de Raider | fait le 30 décembre dans la copie : `UseCCD` coupé sur la robe, environ 5 ms de moins par image quand le processeur est chargé. Une ligne à recopier dans `ADemoVisit` |
-| 7.6i Robe simulée plus légère | essayé le 30 décembre dans la copie : `robe_legere.py` écrit une robe à 2 112 sommets simulés au lieu de 4 704. Le choix de l'aspect revient à l'utilisateur |
+| 7.6i Robe simulée plus légère | essayé le 30 décembre dans la copie : `robe_legere.py` écrit une robe à 2 664 sommets simulés au lieu de 4 704, choisie par l'utilisateur sur images |
 | 7.4 Poids Web | fait le 30 décembre : version Web `.dsweatz` (4 à 19 fois plus légère, lue par `loadDropSweat`), carte d'humidité partagée entre les lecteurs d'un même fichier, carte de boue de 3 à 1,3 Mo. `wetRes` reste à 1024 |
 | **7.5** | **suite possible, facultative.** Voir [7-suite.md](7-suite.md) |
 

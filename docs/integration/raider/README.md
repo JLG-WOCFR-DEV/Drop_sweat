@@ -66,12 +66,13 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   `It->SetIntPropertyValue("UseCCD",-1,0);`. La collision continue force un calcul lent, sommet par sommet. Sans elle, le jeu
   attend le tissu environ 4 ms de moins par image quand le processeur est chargé. La robe ne touche que des capsules : aucune jambe ne la traverse en course,
   même à 20 images par seconde. À regarder en jeu : cheval, escalade, nage, glissade (non essayés).
-- **Robe simulée plus légère (7.6i, au choix).** `tools/raider-trial/robe_legere.py` écrit `/Game/DropSweatEssai/CA_Robe_64` : 2 112
+- **Robe simulée plus légère (7.6i, au choix).** `tools/raider-trial/robe_legere.py` écrit `/Game/DropSweatEssai/CA_Robe_72` : 2 664
   sommets simulés au lieu de 4 704. Le maillage affiché et la robe d'origine ne changent pas. Éditeur fermé, même commande que
   `materiau_sol.py`, avec `-NullRHI`. Puis dans `DemoVisit.cpp`, avant `if(auto It=Cloth->GetClothOutfitInteractor())` :
-  `if(auto* Light=LoadObject<UChaosClothAssetBase>(nullptr,TEXT("/Game/DropSweatEssai/CA_Robe_64.CA_Robe_64"),nullptr,LOAD_NoWarn|LOAD_Quiet))Cloth->SetAsset(Light);`
+  `if(auto* Light=LoadObject<UChaosClothAssetBase>(nullptr,TEXT("/Game/DropSweatEssai/CA_Robe_72.CA_Robe_72"),nullptr,LOAD_NoWarn|LOAD_Quiet))Cloth->SetAsset(Light);`
   et `#include "ChaosClothAsset/ClothAssetBase.h"`. Sans le fichier, la robe d'origine reste. Pour un jeu compilé, ajouter le dossier
   aux dossiers à inclure (chargement par nom). Le gain se voit quand le processeur est chargé : sur un PC calme, la carte graphique limite déjà.
+  `ROBE_COLONNES=64` écrit une robe encore plus légère (2 112 sommets) : mettre alors `CA_Robe_64` dans la ligne C++.
 - **Croûte des semelles (7.6f).** Relief de terre autour des chaussures. `AddMudToVisit` prend le maillage
   `/Game/DropSweatEssai/SK_Croute` s'il existe, ou celui donné en second argument ; sans lui, la boue reste à plat.
   Copier l'asset dans le vrai projet, ou l'écrire de nouveau : exporter `SK_Spring_Outfit_Fitted` en glb (`exporter.ps1`),

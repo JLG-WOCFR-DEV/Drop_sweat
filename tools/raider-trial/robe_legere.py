@@ -1,5 +1,5 @@
 """Lot 7.6i : robe simulée avec moins de sommets. Écrit /Game/DropSweatEssai/CA_Robe_<colonnes>, sans enregistrer la robe d'origine.
-À lancer éditeur fermé, comme materiau_sol.py : -run=pythonscript -script=<ce fichier> -NullRHI. ROBE_COLONNES=64 (défaut), 72 ou 48.
+À lancer éditeur fermé, comme materiau_sol.py : -run=pythonscript -script=<ce fichier> -NullRHI. ROBE_COLONNES=72 (défaut, robe choisie), 64 ou 48.
 Le maillage caché du calcul est une grille fermée de 96 colonnes sur 49 rangées : elle est relue, puis réduite. Le maillage affiché ne change pas."""
 import math
 import os
@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 import unreal
 
 SOURCE = '/Game/Spring/Locomotion_v67/'
-COLONNES = int(os.environ.get('ROBE_COLONNES', '64'))
+COLONNES = int(os.environ.get('ROBE_COLONNES', '72'))
 RANGEES = COLONNES // 2 + 1
 CIBLE = f'/Game/DropSweatEssai/CA_Robe_{COLONNES}'
 

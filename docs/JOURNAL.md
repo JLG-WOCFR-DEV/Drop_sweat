@@ -5163,3 +5163,23 @@ Mesure `tenue-robe-seul` dérangée deux fois par Discord et T3 Code (code 75) :
 Limites : les CSV bruts de `robe-1` ont été remplacés par ceux de `robe-2`, il ne reste que ce tableau. L'aspect se juge à l'œil, les poses ne tombent pas au même instant. La robe 48 × 25 paraît plus raide en course. Non essayé : cheval, escalade, nage, glissade, jeu compilé. Le choix de la robe revient à l'utilisateur.
 
 Tests gardés : aucun.
+
+## 2026-12-30 | Lot 7.6i, suite. Robe à 2 664 sommets retenue
+
+Réponse de l'utilisateur sur la planche : « la deux ». Comprise comme la deuxième ligne, 72 × 37, soit 2 664 sommets. `robe_legere.py` écrit maintenant cette robe par défaut, et la copie la charge.
+
+| Contrôle dans la copie | Résultat | Valeur |
+| --- | --- | --- |
+| Robe écrite par l'outil | réussi | 49 × 96 réduite à 37 × 72 ; les trois fichiers d'origine inchangés |
+| Robe chargée par le jeu | réussi | `CA_Robe_72` relue sur le composant, réglages 0, 2, 4, 6 |
+| Course à 20 images par seconde (`robe-3`) | réussi à l'œil | aucune jambe ne traverse |
+| Boue, essai `tenue` complet (`tenue-robe72`) | réussi | 8 matériaux ; 0,12, 0,63, 0,95, terrasse 0,57 ; corps valide ; 88 à 118 images par seconde |
+
+| Relevé alterné (`robe-3`), processeur libre à 16 à 24 % | Attente du tissu | Image entière |
+| --- | --- | --- |
+| 72 × 37 | 2,9 / 1,6 / 4,5 ms | 19,7 / 10,4 / 24,6 ms |
+| 64 × 33 | 1,3 / 0,7 / 3,5 ms | 11,1 / 9,0 / 24,8 ms |
+
+Les durées d'image de cet essai varient du simple au double pour une même robe : d'autres travaux occupaient la carte. Elles ne départagent pas les deux robes. L'attente du tissu est plus longue d'environ 1 ms avec 72 × 37 dans les trois tours.
+
+Non essayé : cheval, escalade, nage, glissade, jeu compilé. Tests gardés : aucun.

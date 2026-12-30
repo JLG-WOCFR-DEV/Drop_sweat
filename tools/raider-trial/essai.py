@@ -829,7 +829,7 @@ SEUILS_TISSU = {'PBDEvolution.MinParallelBatchSize': 300, 'Spring.ParallelConstr
 def tissu():
     """ESSAI_TISSU : variantes, relevées chacune ESSAI_TOURS fois en alternance ; csvprofile tissu-<tour>-<variante>. À lancer avec --arg -csvCategories=Animation."""
     robe = next(c for c in unreal.ObjectIterator(unreal.ChaosClothComponent) if unreal.SystemLibrary.is_valid(c) and c.get_world() == S['world'] and c.get_cloth_outfit_interactor())
-    i = robe.get_cloth_outfit_interactor(); note('robe', robe.get_path_name())
+    i = robe.get_cloth_outfit_interactor(); note('robe', [robe.get_path_name(), robe.get_asset().get_path_name()])
     try: note('reglages', [str(x) for x in i.get_all_properties(0)])
     except Exception as e: log('reglages', repr(e))
     ccd = i.get_int_property_value('UseCCD', 0, -1); note('ccd', [ccd, i.get_int_property_value('NumSubsteps', 0, -1), i.get_int_property_value('NumIterations', 0, -1), i.get_int_property_value('MaxNumIterations', 0, -1)])
