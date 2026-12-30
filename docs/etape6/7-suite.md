@@ -89,6 +89,7 @@ Demande de l'utilisateur du 25 décembre. Référence : [vidéo](https://x.com/i
 | 7.6e Réalisme (fait le 30 décembre) | Carte et matériau refaits d'après des photos : taille, gerbes, transparence des couches minces, accumulation en bas, couleurs fraîche et sèche | comparaison aux photos, essai en jeu, teinte moyenne juste à toutes les distances, coût GPU |
 | 7.6f Croûte de terre (fait le 30 décembre, `addMudCrust` et `M_DropSweat_MudCrust`) | Vrai relief autour de la semelle, tiré du maillage de la chaussure : paquets irréguliers, grain de la terre, mêmes réglages et mêmes os que le modèle | contour changé sur les captures, `Mud` à 0 identique, mêmes formes dans les deux moteurs, essai en jeu, coût GPU |
 | 7.6g Essai de Raider (fait le 30 décembre) | Ralentissement et arrêt pendant l'essai : le script faisait reconstruire le personnage par l'éditeur. Le jeu n'est pas en cause | défaut reproduit puis absent, corps valide jusqu'à la fontaine |
+| 7.6h Attente du tissu de Raider (fait le 30 décembre dans la copie) | La collision continue de la robe (`UseCCD`) empêchait le calcul rapide du moteur. Une ligne la coupe | attente du tissu mesurée avec et sans dans le même jeu, robe comparée en course à 20 et 30 images/s |
 
 **Limites choisies.** Pas de solveur ni de format `.dsweat` modifiés : la boue est une couche à part. Pas de boue qui coule en temps réel ni de sol déformé. Les gouttes ne transportent pas de boue dans une première version. Avec un maillage animé, la projection suit la pose de repos, sinon la boue glisse sur la peau.
 

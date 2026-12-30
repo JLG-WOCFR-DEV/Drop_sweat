@@ -5094,3 +5094,34 @@ Correction : `regler()` écrit sans notifier (`PropertyAccessChangeNotifyMode.NE
 Limites : la reconstruction est vérifiée dans les sources (sous `WITH_EDITOR`) et par l'essai, pas dans un jeu compilé. Même sans défaut, l'image attend le tissu 12 à 20 ms sur ce PC chargé (3 ms dans `tenue-p3`) : non étudié. Le coût GPU de la boue dans Raider reste non mesuré.
 
 Outils : mode `lieux` (cadence réelle et corps, lieu par lieu) ; `tenue` relève les vraies images par seconde et l'état du corps. Tests gardés : aucun.
+
+## 2026-12-30 | Lot 7.6h. Attente du tissu de la robe dans Raider
+
+Demande : réduire l'attente du tissu vue au lot 7.6g (12 à 20 ms par image sur le PC chargé), dans la copie de Raider.
+
+Cause : la robe (`CA_Spring_Skirt`, 4 704 sommets, 9 216 triangles) a l'option `UseCCD` (collision continue). Le moteur quitte alors sa voie rapide (ISPC) pour `ApplyInternalCCD`, sommet par sommet, à chaque passe. La robe ne touche pourtant que 14 capsules (`PHYS_Spring_SkirtContacts`).
+
+Correction, dans la copie seulement : `It->SetIntPropertyValue("UseCCD",-1,0);` dans `DemoVisit.cpp`, à côté des autres réglages du tissu. À recopier dans le vrai projet par l'utilisateur.
+
+| Mesure, même jeu, relevés alternés | Avec `UseCCD` | Sans |
+| --- | --- | --- |
+| Attente du tissu (`tissu-2`, 3 relevés) | 13,2 / 13,3 / 16,0 ms | 6,2 / 8,7 / 11,4 ms |
+| Image entière (`tissu-2`) | 20,6 / 20,7 / 23,8 ms | 13,8 / 16,4 / 19,0 ms |
+| Attente du tissu, ligne C++ compilée (`tissu-3`, 4 relevés) | 18,6 / 18,4 / 18,1 / 18,4 ms | 13,4 / 16,0 / 13,1 / 14,8 ms |
+| Image entière (`tissu-3`) | 27,7 / 26,3 / 26,9 / 27,2 ms | 20,8 / 23,5 / 20,6 / 22,3 ms |
+| Collision, par passe (trace) | 0,61 ms | 0,08 ms |
+
+Aspect : marche, course et demi-tour, puis 6 courses par réglage à 20 et 30 images par seconde. La jupe garde la même allure et aucune jambe ne la traverse. Les poses ne tombent pas au même instant : comparaison à l'œil, pas au pixel.
+
+Autre constat : le moteur règle le nombre de passes sur la durée de l'image (`60 × durée × 4`, 6 au plus). Une image lente coûte donc plus de calcul.
+
+Essais non retenus :
+
+- 4 passes au plus au lieu de 6 : 1 à 4 ms de moins avec `UseCCD`, rien de net sans lui.
+- Moins de découpage entre les cœurs, en pensant que l'attente des fils coûtait plus que le calcul : c'est l'inverse, 33 à 37 ms. Sans aucun découpage, 83 à 114 ms.
+
+Échec en route : premier essai arrêté avant toute mesure, car le script prenait un composant de robe déjà détruit (`TRASH_…`).
+
+Limites : PC partagé avec d'autres programmes, donc temps à comparer dans un même jeu seulement. Non mesuré : jeu compilé, PC au repos, cheval, escalade, nage, glissade. Il reste surtout la raideur en flexion (0,5 ms par passe) : la réduire demande un maillage simulé plus léger, donc un changement d'aspect possible.
+
+Outils : mode `tissu`. Tests gardés : aucun.

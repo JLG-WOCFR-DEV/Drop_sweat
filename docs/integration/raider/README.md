@@ -62,6 +62,10 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   garde les anciens (`Body`, `Cloth`). Le jeu tombe à 4 images par seconde, puis s'arrête dans `HandleMud` (`V7Mud.cpp:50`).
   En C++ et en Blueprint, l'écriture directe (`Mud=.1f`) est sans danger. Un jeu compilé n'a pas ce mécanisme. En Python :
   `set_editor_property(nom, valeur, unreal.PropertyAccessChangeNotifyMode.NEVER)`.
+- **Tissu de la robe plus rapide (7.6h).** Dans `DemoVisit.cpp`, après `It->SetIntPropertyValue("MaxNumIterations",-1,6);`, ajouter
+  `It->SetIntPropertyValue("UseCCD",-1,0);`. La collision continue force un calcul lent, sommet par sommet. Sans elle, le jeu
+  attend le tissu environ 4 ms de moins par image. La robe ne touche que des capsules : aucune jambe ne la traverse en course,
+  même à 20 images par seconde. À regarder en jeu : cheval, escalade, nage, glissade (non essayés).
 - **Croûte des semelles (7.6f).** Relief de terre autour des chaussures. `AddMudToVisit` prend le maillage
   `/Game/DropSweatEssai/SK_Croute` s'il existe, ou celui donné en second argument ; sans lui, la boue reste à plat.
   Copier l'asset dans le vrai projet, ou l'écrire de nouveau : exporter `SK_Spring_Outfit_Fitted` en glb (`exporter.ps1`),

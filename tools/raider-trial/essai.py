@@ -820,7 +820,49 @@ def lieux():
         note('lieux', suite); console('obj gc'); yield from attendre(1); yield from capture(nom)
 
 
-MODES = {'lieux': lieux, 'tenue': tenue, 'boue': boue, 'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Attente du tissu de la robe : passes de calcul et découpage entre les cœurs, comparés dans un même jeu.
+SEUILS_TISSU = {'PBDEvolution.MinParallelBatchSize': 300, 'Spring.ParallelConstraintCount': 100, 'XPBDSpring.ParallelConstraintCount': 100, 'AxialSpring.ParallelConstraintCount': 100,
+                'Bending.ParallelConstraintCount': 100, 'XPBDBending.ParallelConstraintCount': 100, 'PBDLongRangeConstraints.MinParallelBatchSize': 500, 'SelfCollisionSphere.ParallelCount': 100,
+                'PerParticleCollision.ISPC.ParallelBatchSize': 128, 'SoftBodyCollision.ISPC.ParallelBatchSize': 128}
+
+
+def tissu():
+    """ESSAI_TISSU : variantes, relevées chacune ESSAI_TOURS fois en alternance ; csvprofile tissu-<tour>-<variante>. À lancer avec --arg -csvCategories=Animation."""
+    robe = next(c for c in unreal.ObjectIterator(unreal.ChaosClothComponent) if unreal.SystemLibrary.is_valid(c) and c.get_world() == S['world'] and c.get_cloth_outfit_interactor())
+    i = robe.get_cloth_outfit_interactor(); note('robe', robe.get_path_name())
+    try: note('reglages', [str(x) for x in i.get_all_properties(0)])
+    except Exception as e: log('reglages', repr(e))
+    ccd = i.get_int_property_value('UseCCD', 0, -1); note('ccd', [ccd, i.get_int_property_value('NumSubsteps', 0, -1), i.get_int_property_value('NumIterations', 0, -1), i.get_int_property_value('MaxNumIterations', 0, -1)])
+    defauts = {k: unreal.SystemLibrary.get_console_variable_int_value('p.Chaos.' + k) for k in SEUILS_TISSU}; note('seuils', defauts)
+    def poser_variante(nom, oui):
+        for m in nom.split('-'):
+            if m == 'uncoeur': console(f'p.Chaos.DisablePhysicsParallelFor {int(oui)}')
+            if m == 'seuils':
+                for k, v in defauts.items(): console(f'p.Chaos.{k} {1000000 if oui else v}')
+            if m[:3] == 'max': i.set_int_property_value('MaxNumIterations', -1, int(m[3:]) if oui else 6)
+            if m[:3] == 'ccd': i.set_int_property_value('UseCCD', -1, int(m[3:]) if oui else ccd)
+            if m[:3] == 'ips': console(f't.MaxFPS {m[3:] if oui else 0}')
+    yield from cmd('raider_set', id='backgroundFPS', index=7); yield from cmd('cvar', name='t.MaxFPS', value='0')
+    yield from cmd('hour', value=16); yield from cmd('weather', preset='clair', transition=0); yield from cmd('teleport', x=0, y=1320, z=93, value=90); yield from wait(6)
+    variantes = os.environ.get('ESSAI_TISSU', 'ref,ccd1,max4,uncoeur,seuils,ips60,ips30').split(',')
+    for tour in range(int(os.environ.get('ESSAI_TOURS', '3'))):
+        for v in variantes:
+            poser_variante(v, True); yield from wait(1)
+            console(f'csvprofile STARTFILE=tissu-{tour}-{v}'); console('csvprofile START'); yield from wait(3); console('csvprofile STOP'); yield from wait(.5)
+            poser_variante(v, False)
+    for v in filter(None, os.environ.get('ESSAI_VUES', '').split(',')):
+        poser_variante(v, True)
+        for k in range(6):  # une course par image : la capture arrête le jeu un instant et remet la robe à zéro
+            yield from cmd('teleport', x=0, y=1320, z=93, value=90); yield from wait(1); yield from cmd('keys', keys=['Z', 'LeftShift'], duration=1.3 + k * .09 + 1)
+            yield from wait(1.3 + k * .09); yield from capture(f'{v}-{k}'); yield from wait(1)
+        poser_variante(v, False)
+    if os.environ.get('ESSAI_TRACE'):
+        poser_variante(os.environ['ESSAI_TRACE'], True); yield from wait(1)
+        console('stat namedevents'); console(f'Trace.File {(OUT / "tissu.utrace").as_posix()} cpu'); yield from wait(3); console('Trace.Stop'); yield from wait(2)
+    yield from capture('fin')
+
+
+MODES = {'tissu': tissu, 'lieux': lieux, 'tenue': tenue, 'boue': boue, 'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():
