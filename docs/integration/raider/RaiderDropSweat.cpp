@@ -212,11 +212,20 @@ URaiderMudWeather* URaiderMudWeather::AddMudTo(UMeshComponent* Mesh){
  return W;
 }
 
-URaiderMudWeather* URaiderMudWeather::AddMudToVisit(ADemoVisit* Visit){
+URaiderMudWeather* URaiderMudWeather::AddMudToVisit(ADemoVisit* Visit,USkeletalMesh* Crust){
  if(!Visit||!Visit->Visual||!Visit->Outfit||!Visit->Cloth)return nullptr;
  if(URaiderMudWeather* Old=Visit->Visual->FindComponentByClass<URaiderMudWeather>())return Old;
  URaiderMudWeather* W=NewObject<URaiderMudWeather>(Visit->Visual,NAME_None,RF_Transient);
+ if(!Crust)Crust=LoadObject<USkeletalMesh>(nullptr,TEXT("/Game/DropSweatEssai/SK_Croute.SK_Croute"),nullptr,LOAD_NoWarn|LOAD_Quiet);
  W->Driver=Visit;W->Targets={Visit->Outfit.Get(),Visit->Cloth.Get()};W->ReachCm=100.f;W->MaxMud=1.f; // l'ourlet est à 53 cm du sol
+ if(Crust){
+  // même pose que la tenue, os par os ; cachée sous la semelle tant que la boue est faible
+  USkeletalMeshComponent* C=NewObject<USkeletalMeshComponent>(Visit->Visual,NAME_None,RF_Transient);
+  C->SetSkeletalMeshAsset(Crust);C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+  C->SetupAttachment(Visit->Outfit);C->RegisterComponent();C->SetLeaderPoseComponent(Visit->Outfit);
+  C->bUseAttachParentBound=true;
+  Visit->Visual->AddInstanceComponent(C);W->Targets.Add(C);
+ }
  W->RegisterComponent();
  Visit->Visual->AddInstanceComponent(W);
  return W;

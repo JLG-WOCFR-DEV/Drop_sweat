@@ -1,10 +1,10 @@
 // Film image par image du paquet @drop-sweat/three (jalon 6.7, piloté par tools/film/film.mjs) : mêmes modèle, boucle,
 // caméra, lumière et instants que l'option -DropSweatFilm de l'hôte Unreal (DropSweatShotMode).
-// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&pinch=0.04][&lens=5][&relief=1][&mud=1&reach=0.6][&rain=0][&fond=1][&autolod=1][&wetlod2=1][&webgl=1]
+// ?pair=<glb>,<dsweat>&mat=stone|leaf|skin|glass|can&cam=ex,ey,ez,tx,ty,tz&t=<τ>[&micro=0.6][&cond=1][&fogage=20][&pinch=0.04][&lens=5][&relief=1][&mud=1&reach=0.6&crust=1][&rain=0][&fond=1][&autolod=1][&wetlod2=1][&webgl=1]
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { applyMud, loadDropSweat, DropSweatPlayer } from '@drop-sweat/three';
+import { addMudCrust, applyMud, loadDropSweat, DropSweatPlayer } from '@drop-sweat/three';
 
 const Q = new URLSearchParams(location.search);
 const [glbUrl, dsUrl] = (Q.get('pair') ?? '').split(',');
@@ -73,7 +73,10 @@ gltf.scene.traverse((o) => { if (!host && (o as THREE.Mesh).isMesh) host = o as 
 if (!host) throw new Error(`${glbUrl} : aucun maillage`);
 host.material = M.make();
 // boue (lot 7.6b), avant le lecteur : la pluie mouille la boue
-const mud = Q.has('mud') ? applyMud(host, await new THREE.TextureLoader().loadAsync('./mud.png'), { reach: Number(Q.get('reach') ?? 0) }) : null;
+const mudMap = Q.has('mud') ? await new THREE.TextureLoader().loadAsync('./mud.png') : null;
+const mud = mudMap ? applyMud(host, mudMap, { reach: Number(Q.get('reach') ?? 0) }) : null;
+// croûte autour de la semelle (lot 7.6f)
+if (mud && mudMap && Q.get('crust') === '1') addMudCrust(host, mudMap, mud);
 
 const mixer = new THREE.AnimationMixer(gltf.scene);
 if (gltf.animations[0]) { mixer.clipAction(gltf.animations[0]).play(); mixer.setTime(0.5); } // pose de départ de DropSweatShotMode (StillPose)

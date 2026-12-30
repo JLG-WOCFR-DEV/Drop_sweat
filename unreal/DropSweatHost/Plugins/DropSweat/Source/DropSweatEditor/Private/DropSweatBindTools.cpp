@@ -5,6 +5,7 @@
 #include "AssetToolsModule.h"
 #include "DropSweatAsset.h"
 #include "DropSweatBinding.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "Materials/Material.h"
@@ -13,6 +14,7 @@
 #include "InterchangeGenericAnimationPipeline.h"
 #include "InterchangeGenericAssetsPipeline.h"
 #include "InterchangeGenericAssetsPipelineSharedSettings.h"
+#include "InterchangeGenericMaterialPipeline.h"
 #include "InterchangeGenericMeshPipeline.h"
 #include "InterchangeManager.h"
 #include "Dom/JsonObject.h"
@@ -27,20 +29,10 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogDropSweatBind, Log, All);
 
-TArray<UObject*> DropSweatBind::ImportFile(const FString& File, const FString& Dest, const FString& Name, EMeshImport As)
+static TArray<UObject*> ImportWith(UAssetImportTask* Task, UInterchangeGenericAssetsPipeline* Pipeline, const FString& File, const FString& Dest, const FString& Name)
 {
-	UAssetImportTask* Task = NewObject<UAssetImportTask>();
-	if (As != EMeshImport::Default)
+	if (Pipeline)
 	{
-		// Type de maillage imposé : selon le contenu, le pipeline par défaut fait d'un glTF skinné un maillage statique
-		// ou squelettique. En squelettique, la création du physics asset passe par un rendu de maillage squelettique
-		// absent en commandlet (assertion SkeletalRenderGPUSkin) : coupée.
-		const bool bSkeletal = As == EMeshImport::Skeletal;
-		UInterchangeGenericAssetsPipeline* Pipeline = NewObject<UInterchangeGenericAssetsPipeline>(Task);
-		Pipeline->CommonMeshesProperties->ForceAllMeshAsType = bSkeletal ? EInterchangeForceMeshType::IFMT_SkeletalMesh : EInterchangeForceMeshType::IFMT_StaticMesh;
-		Pipeline->CommonMeshesProperties->bRecomputeNormals = false;
-		Pipeline->MeshPipeline->bCreatePhysicsAsset = false;
-		Pipeline->AnimationPipeline->bImportAnimations = bSkeletal;
 		UInterchangePipelineStackOverride* Override = NewObject<UInterchangePipelineStackOverride>(Task);
 		Override->AddPipeline(Pipeline);
 		Task->Options = Override;
@@ -60,6 +52,56 @@ TArray<UObject*> DropSweatBind::ImportFile(const FString& File, const FString& D
 		if (UObject* O = LoadObject<UObject>(nullptr, *Path)) Out.AddUnique(O);
 	}
 	return Out;
+}
+
+TArray<UObject*> DropSweatBind::ImportFile(const FString& File, const FString& Dest, const FString& Name, EMeshImport As)
+{
+	UAssetImportTask* Task = NewObject<UAssetImportTask>();
+	UInterchangeGenericAssetsPipeline* Pipeline = nullptr;
+	if (As != EMeshImport::Default)
+	{
+		// Type de maillage imposé : selon le contenu, le pipeline par défaut fait d'un glTF skinné un maillage statique
+		// ou squelettique. En squelettique, la création du physics asset passe par un rendu de maillage squelettique
+		// absent en commandlet (assertion SkeletalRenderGPUSkin) : coupée.
+		const bool bSkeletal = As == EMeshImport::Skeletal;
+		Pipeline = NewObject<UInterchangeGenericAssetsPipeline>(Task);
+		Pipeline->CommonMeshesProperties->ForceAllMeshAsType = bSkeletal ? EInterchangeForceMeshType::IFMT_SkeletalMesh : EInterchangeForceMeshType::IFMT_StaticMesh;
+		Pipeline->CommonMeshesProperties->bRecomputeNormals = false;
+		Pipeline->MeshPipeline->bCreatePhysicsAsset = false;
+		Pipeline->AnimationPipeline->bImportAnimations = bSkeletal;
+	}
+	return ImportWith(Task, Pipeline, File, Dest, Name);
+}
+
+UObject* DropSweatBind::ImportMudCrust(const FString& File, const FString& Dest, const FString& Name)
+{
+	UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/DropSweat/Materials/M_DropSweat_MudCrust.M_DropSweat_MudCrust"));
+	if (!Material) return nullptr;
+	const bool bSkeletal = GltfHasSkin(File);
+	UAssetImportTask* Task = NewObject<UAssetImportTask>();
+	UInterchangeGenericAssetsPipeline* Pipeline = NewObject<UInterchangeGenericAssetsPipeline>(Task);
+	Pipeline->CommonMeshesProperties->ForceAllMeshAsType = bSkeletal ? EInterchangeForceMeshType::IFMT_SkeletalMesh : EInterchangeForceMeshType::IFMT_StaticMesh;
+	// la pente du relief est écrite dans le repère des tangentes du fichier
+	Pipeline->CommonMeshesProperties->bRecomputeNormals = false;
+	Pipeline->CommonMeshesProperties->bRecomputeTangents = false;
+	Pipeline->MeshPipeline->bCreatePhysicsAsset = false;
+	Pipeline->MeshPipeline->bBuildNanite = false;
+	Pipeline->MaterialPipeline->bImportMaterials = false;
+	Pipeline->AnimationPipeline->bImportAnimations = false;
+	for (UObject* O : ImportWith(Task, Pipeline, File, Dest, Name))
+	{
+		if (UStaticMesh* Static = Cast<UStaticMesh>(O)) Static->SetMaterial(0, Material);
+		else if (USkeletalMesh* Skeletal = Cast<USkeletalMesh>(O))
+		{
+			TArray<FSkeletalMaterial> Slots = Skeletal->GetMaterials();
+			for (FSkeletalMaterial& Slot : Slots) Slot.MaterialInterface = Material;
+			Skeletal->SetMaterials(Slots);
+		}
+		else continue;
+		O->PostEditChange();
+		return SaveAsset(O) ? O : nullptr;
+	}
+	return nullptr;
 }
 
 bool DropSweatBind::GltfHasSkin(const FString& File)

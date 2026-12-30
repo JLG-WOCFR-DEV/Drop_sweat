@@ -57,6 +57,11 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   `/Game/RaiderHumidite_v13/W13_M_Spring_*` (`Lace`, `Mint`, `Ribbon`, `SoftBlackLeather`, `Tights`). Éditeur fermé, projet
   sauvegardé, même commande que `materiau_sol.py` ci-dessous, sans `SOL_INSTALLER`. Il s'arrête sans rien changer si un
   fichier manque ou s'il a déjà été lancé. Pour revenir en arrière : remettre les cinq fichiers sauvegardés.
+- **Croûte des semelles (7.6f).** Relief de terre autour des chaussures. `AddMudToVisit` prend le maillage
+  `/Game/DropSweatEssai/SK_Croute` s'il existe, ou celui donné en second argument ; sans lui, la boue reste à plat.
+  Copier l'asset dans le vrai projet, ou l'écrire de nouveau : exporter `SK_Spring_Outfit_Fitted` en glb (`exporter.ps1`),
+  `pnpm mud:crust tenue.glb croute.glb --material 4`, puis `croute.ps1 -Glb croute.glb` (il vise la copie de Raider). La
+  croûte suit la pose de la tenue. Si la tenue change, l'écrire de nouveau.
 - **Façade mouillée (6.4g).** Raider assombrit déjà pierre et enduit avec l'humidité du sol, mais peu. Pour que cela se
   voie à 3,5 m : ouvrir `/Game/RaiderV17/Meteo/ExteriorWetness/M_Exterieur_BandesPierre_R1_Wet`, nœud « Base color wet
   scale », entrée `B` : remplacer 0,80 par 0,70, puis enregistrer. Les 5 instances et les 171 emplacements suivent. Reporter

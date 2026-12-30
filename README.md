@@ -238,6 +238,15 @@ renderer.setAnimationLoop(() => {
   ```
 
   La carte est produite par `pnpm mud`. Même couche dans Unreal : `MF_DropSweat_Mud`.
+- Croûte de terre (lot 7.6f) : vrai relief de 5 mm environ autour de la semelle, qui change le contour. Elle suit les mêmes
+  réglages que la boue et les os du modèle. À réserver aux chaussures et aux pieds d'objets vus de près.
+
+  ```ts
+  const crust = addMudCrust(shoe, map, mud); // `mud` : résultat de applyMud ; crust.thickness.value : épaisseur en mètres
+  ```
+
+  Le calcul de la forme prend quelques dixièmes de seconde : le garder avec `mudCrustGeometry` et `opts.geometry`. Pour
+  Unreal, `pnpm mud:crust <modèle.glb> <croute.glb>` écrit la même forme (matériau `M_DropSweat_MudCrust`).
 - Unreal (jalon 5.6) : même forme selon la taille (nœud Custom `DropWPO`, décalage de sommet des calottes), même buée
   et même givre (`MF_DropSweat_Wetness`), gel des gouttes sur le composant (`Frost`, `Condensation`, `FogAge`) ;
   voir `unreal/DropSweatHost/Plugins/DropSweat/README.md`. `pnpm plant` exporte la plante pour l'hôte.

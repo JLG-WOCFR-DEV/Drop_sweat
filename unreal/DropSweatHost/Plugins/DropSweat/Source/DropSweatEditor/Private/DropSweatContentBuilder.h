@@ -41,6 +41,8 @@ namespace DropSweatContent
 	/** Carte de boue (lot 7.6a) lue dans le PNG de `pnpm mud`, et fonction de matériau à placer avant MF_DropSweat_Wetness. */
 	UTexture2D* BuildMudTexture(const FString& Path, const FString& Png, FReport& Report);
 	UMaterialFunction* BuildMudFunction(const FString& Path, UTexture2D* MudMap, FReport& Report);
+	/** Croûte de boue autour d'une semelle (lot 7.6f), pour les maillages écrits par `pnpm mud:crust` */
+	UMaterial* BuildMudCrustMaterial(const FString& Path, UMaterialFunction* Mud, bool bCompile, FReport& Report);
 	UMaterial* BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, UMaterialFunction* Mud, bool bCompile, FReport& Report);
 	/** Remplit le matériau hôte d'exemple ; bDry (lot 6.3d) : sans MF_DropSweat_Wetness (état « bare » du banc de charge). */
 	bool FillDemoHostMaterial(UMaterial* Material, UMaterialFunction* Wetness, UMaterialFunction* Mud, bool bCompile, FReport& Report, bool bDry = false);

@@ -111,6 +111,75 @@ return MudColor.rgb * lerp(0.24 + 0.35 * MudColor.rgb, 1.0, Dry) * (abs(frac(Ly.
 )HLSL");
 
 	/**
+	 * Croûte de boue (lot 7.6f), portage de packages/three/src/mudCrust.ts. Au sommet : écart entre le niveau (UV1) et le seuil
+	 * donné par la boue, puis poussée le long de la normale, en cm. Entrées : Level, LocalPosM, VertexN et paramètres.
+	 */
+	inline const TCHAR* MudCrustOffset = TEXT(R"HLSL(
+float M = Mud;
+if (MudReach > 0.0) { float F = saturate(1.0 - (LocalPosM.z - MudGround) / MudReach); M *= F * F; }
+Over = Level.x - lerp(1.5, 0.35, saturate((M - 0.25) / 0.75));
+// bord raide puis plateau bosselé ; sous le seuil, le sommet s'enfonce d'un millimètre au plus dans le support
+float Push = Over > 0.0 ? Over / (Over + 0.45) + Over * 0.35 : max(Over * 2.5, -0.2);
+return VertexN * (Push * MudCrust * 100.0);
+)HLSL");
+
+	/**
+	 * Couleur et rugosité de la croûte : boue épaisse de `Mud`, plus sombre au bord, grains de terre de 1,8 et 0,7 mm (`grain` de
+	 * mudCrust.ts : mêmes valeurs aux mêmes endroits). Entrées : Over, MudDryness, MudColor, LocalPosM. Soil : pente des grains.
+	 */
+	inline const TCHAR* MudCrustColor = TEXT(R"HLSL(
+struct FDropSweatCrust
+{
+	uint Mix(uint V)
+	{
+		V = (V ^ (V >> 16u)) * 0x85ebca6bu;
+		V = (V ^ (V >> 13u)) * 0xc2b2ae35u;
+		return V ^ (V >> 16u);
+	}
+	float At(uint3 Id, uint X, uint Y, uint Z) { return float(Mix((Id.x + X) * 0x9e3779b1u + (Id.y + Y) * 0x5f356495u + (Id.z + Z) * 0x1b873593u) & 0xffffu) / 65536.0; }
+	// (pente, valeur 0..1)
+	float4 Grain(float3 P)
+	{
+		float3 I = floor(P), F = P - I, S = F * F * (3.0 - 2.0 * F), D = 6.0 * F * (1.0 - F);
+		uint3 Id = asuint(int3(I));
+		float A = At(Id, 0u, 0u, 0u), B = At(Id, 1u, 0u, 0u), C = At(Id, 0u, 1u, 0u), E = At(Id, 1u, 1u, 0u);
+		float G = At(Id, 0u, 0u, 1u), H = At(Id, 1u, 0u, 1u), K = At(Id, 0u, 1u, 1u), L = At(Id, 1u, 1u, 1u);
+		float K1 = B - A, K2 = C - A, K3 = G - A, K4 = A - B - C + E, K5 = A - C - G + K, K6 = A - B - G + H, K7 = -A + B + C - E + G - H - K + L;
+		return float4(D * float3(K1 + K4 * S.y + K6 * S.z + K7 * S.y * S.z, K2 + K5 * S.z + K4 * S.x + K7 * S.z * S.x, K3 + K6 * S.x + K5 * S.y + K7 * S.x * S.y),
+			A + K1 * S.x + K2 * S.y + K3 * S.z + K4 * S.x * S.y + K5 * S.y * S.z + K6 * S.z * S.x + K7 * S.x * S.y * S.z);
+	}
+	float4 Soil(float3 P, float Pixel, float Size, float Height)
+	{
+		return (Grain(P / Size) - float4(0.0, 0.0, 0.0, 0.5)) * float4((Height / Size).xxx, 1.0) * (1.0 - smoothstep(0.25, 0.7, Pixel / Size));
+	}
+} Cr;
+
+float Dry = saturate(MudDryness * 1.6 - 0.6);
+// repère du glTF (Y vers le haut), en mètres
+float3 Rest = LocalPosM.xzy;
+float Pixel = sqrt(max(dot(ddx(Rest), ddx(Rest)), dot(ddy(Rest), ddy(Rest))));
+float4 Earth = (Cr.Soil(Rest, Pixel, 1.8e-3, 6e-4) + Cr.Soil(Rest, Pixel, 7e-4, 2e-4) * float4(1.0, 1.0, 1.0, 0.6)) * lerp(0.35, 1.0, Dry);
+Soil = Earth.xyz;
+OutRoughness = lerp(0.28, 0.95, Dry);
+return MudColor.rgb * lerp(0.24 + 0.35 * MudColor.rgb, 1.0, Dry) * lerp(0.7, 1.0, saturate(Over * 4.0)) * (1.0 + 0.4 * Earth.w);
+)HLSL");
+
+	/**
+	 * Relief de la croûte ajouté à celui des taches (NormalTS). La bitangente est recalculée : l'import du glTF échange deux axes,
+	 * donc elle vaut −(N × T), quel que soit le signe gardé par le maillage. Entrées : NormalTS, Over, Slope (UV0), MudCrust,
+	 * Soil (pente des grains, repère du glTF au repos), LocalN et Level (UV1, y : axe de la tangente de mudCrustGeometry.ts).
+	 */
+	inline const TCHAR* MudCrustNormal = TEXT(R"HLSL(
+float Y = max(Over, 0.0);
+float2 S = Slope * ((0.45 / ((Y + 0.45) * (Y + 0.45)) + 0.35) * MudCrust);
+float3 RN = normalize(LocalN.xzy), RT = normalize(Level.y > 0.5 ? cross(RN, float3(0.0, 0.0, 1.0)) : float3(RN.z, 0.0, -RN.x));
+S += float2(dot(Soil, RT), dot(Soil, cross(RN, RT)));
+float3 N = normalize(Parameters.TangentToWorld[2]), T = normalize(Parameters.TangentToWorld[0]);
+float3 Bent = normalize(N - T * S.x + cross(N, T) * S.y);
+return normalize(NormalTS + TransformWorldVectorToTangent(Parameters.TangentToWorld, Bent) - float3(0.0, 0.0, 1.0));
+)HLSL");
+
+	/**
 	 * Humidité (PLAN §5.3, §5.4) : 4 lectures `Load` et interpolation bilinéaire faite à la main sur l'humidité
 	 * évaluée (jamais sur les instants) ; ancienneté bornée à 4 × RegrowTime puis interpolée (bords de traînée lisses) ;
 	 * buée en trois octaves (PLAN §13.3) ; givre (PLAN §13.4) ; normale perturbée (méthode de wetness.ts : gradient

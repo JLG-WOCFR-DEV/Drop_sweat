@@ -1,6 +1,7 @@
 import { Color, MeshPhysicalNodeMaterial, NoColorSpace, RepeatWrapping, LinearMipmapLinearFilter, LinearFilter, type Material, type Mesh, type Texture } from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
 import { copyMaterial } from './hostMaterial.ts';
+import { mix32, unit } from './mudHash.ts';
 // typages TSL désactivés comme dans wetness.ts
 const TSL: any = TSLTyped;
 const {
@@ -36,7 +37,21 @@ export interface MudOptions {
   metersPerUV?: number;
   /** où la boue peut tenir (rouge, UV du canal `uvChannel`) */
   mask?: Texture;
+  /** uniformes d'un autre `applyMud`, à partager : les deux maillages se salissent ensemble ; les valeurs ci-dessus sont alors ignorées */
+  uniforms?: MudUniforms;
 }
+
+const makeUniforms = (opts: MudOptions) => ({
+  mud: uniform(opts.mud ?? 0),
+  dryness: uniform(opts.dryness ?? 0),
+  scale: uniform(opts.scale ?? 0.5),
+  thickness: uniform(opts.thickness ?? 1),
+  color: uniform(new Color(opts.color ?? 0x80725f)),
+  ground: uniform(opts.ground ?? 0),
+  reach: uniform(opts.reach ?? 0),
+  metersPerUV: uniform(opts.metersPerUV ?? 1),
+});
+export type MudUniforms = Record<'mud' | 'dryness' | 'scale' | 'thickness' | 'color' | 'ground' | 'reach' | 'metersPerUV', any>;
 
 /**
  * Salit un maillage avec la carte de boue du paquet (`@drop-sweat/three/mud.png`, chargée par `TextureLoader`). À appeler
@@ -60,29 +75,11 @@ export function applyMud(mesh: Mesh, map: Texture, opts: MudOptions = {}) {
     map.needsUpdate = true;
   }
 
-  const u = {
-    mud: uniform(opts.mud ?? 0),
-    dryness: uniform(opts.dryness ?? 0),
-    scale: uniform(opts.scale ?? 0.5),
-    thickness: uniform(opts.thickness ?? 1),
-    color: uniform(new Color(opts.color ?? 0x80725f)),
-    ground: uniform(opts.ground ?? 0),
-    reach: uniform(opts.reach ?? 0),
-    metersPerUV: uniform(opts.metersPerUV ?? 1),
-  };
+  const u: MudUniforms = opts.uniforms ?? makeUniforms(opts);
   const tex = texture(map);
   const useUV = opts.projection === 'uv';
   const mapUV = uv(opts.uvChannel ?? 0);
   const maskNode = opts.mask ? texture(opts.mask, mapUV).r : null;
-
-  // même hachage entier que la buée (`dsMix32` de wetness.ts, `Mix` d'Unreal) : mêmes taches aux mêmes endroits
-  const mix32 = Fn(([p]: [any]) => {
-    const v = p.toVar();
-    v.assign(v.bitXor(v.shiftRight(uint(16))).mul(uint(0x85ebca6b)));
-    v.assign(v.bitXor(v.shiftRight(uint(13))).mul(uint(0xc2b2ae35)));
-    return v.bitXor(v.shiftRight(uint(16)));
-  }).setLayout({ name: 'dsMudMix', type: 'uint', inputs: [{ name: 'p', type: 'uint' }] });
-  const unit = (h: any) => float(h.bitAnd(uint(0xffff))).div(65536);
 
   // position et normale de repos, avant déformation du squelette
   const restP = varying(positionGeometry, 'dsMudP'), restN = varying(normalGeometry, 'dsMudN');

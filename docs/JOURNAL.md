@@ -4948,3 +4948,37 @@ Fait, dans `tools/mud` puis à l'identique en TSL et en HLSL :
 Limites : sous un ciel couvert, la boue fraîche reste assez mate dans Raider ; le reflet demande une lumière directe. Pas de paquets de terre qui dépassent du contour. La boue suit la hauteur, pas les gestes ni les plis. La carte pèse toujours 3 Mo (poids Web : lot 7.4). Une capture de `boue-r2` (« porteur-propre ») montre le damier d'Unreal pendant la compilation des shaders. Non mesuré : coût GPU dans Raider. Les 8 images par seconde après le saut vers la terrasse restent sans explication.
 
 Tests gardés : aucun.
+
+## 2026-12-30 | Lot 7.6f. Croûte de terre autour de la semelle
+
+Demande : des paquets de terre qui dépassent de la chaussure. C'était l'écart le plus visible avec les photos après 7.6e.
+
+Fait, avec la même forme et les mêmes formules dans les deux moteurs :
+
+- `makeMudCrust` (`packages/three/src/mudCrustGeometry.ts`) tire un second maillage du bas de la chaussure : triangles de 2 mm, normales lissées, doublure et dessous retirés. Chaque sommet reçoit un niveau, fort en bas et irrégulier (mottes de 40, 13, 6 et 3,5 mm). La croûte sort quand la boue dépasse ce niveau, de 5 mm environ (`thickness`, `DropSweat_MudCrust`).
+- `addMudCrust` (Web) et `M_DropSweat_MudCrust` (Unreal) : mêmes réglages que les taches, qui passent par-dessus. Grains de terre de 1,8 et 0,7 mm, éteints de loin. Un maillage animé garde ses os.
+- `pnpm mud:crust` écrit la forme dans un glb. `-run=DropSweatBind -Crust=… -Mesh=…` l'importe sans toucher à ses tangentes. `croute.ps1` le fait pour la copie de Raider, et `AddMudToVisit` attache la croûte à la tenue.
+
+| Contrôle | Résultat | Valeur ou sortie |
+| --- | --- | --- |
+| `Mud` 0 sur le Web, avec et sans croûte, WebGPU et WebGL2 | réussi | identique au pixel |
+| WebGPU contre WebGL2, 32 vues | réussi | écart moyen de 0,70/255 au plus, aucune erreur de console |
+| Web et Unreal, 15 vues à 3 distances | regardé | mêmes paquets, même contour, reliefs éclairés du même côté ; Unreal plus clair partout, comme avant |
+| Essai de Raider, mode `tenue` (`tenue-m3`, `avant-apres.png`) | réussi | 8 matériaux au lieu de 7 ; immobile 0,01 → 0,12 ; marche 0,15 → 0,64 ; course 0,65 → 0,95 ; séchage 0,02 → 1 ; terrasse 0,20 → 0,62 ; fontaine 0,006 → 0 |
+| Coût GPU Unreal, chaussure à 0,3 m, 2560 × 1440, trois essais alternés | mesuré | 2,80 → 2,87 ms, soit +0,07 ms (+0,04 ms avant les deux corrections du reflet) |
+| Coût GPU Web, même taille | mesuré | WebGPU +0,04 ms de près, +0,03 ms de loin. WebGL2 : +0,08 ms puis +0,14 ms de près selon l'essai, la carte tournant moins vite au second |
+| Taille | mesuré | démonstration : 6 144 sommets, 10 267 triangles, 0,4 s ; les deux chaussures de Raider : 28 155 sommets, 45 649 triangles, 4 s |
+| `pnpm test`, `typecheck`, `lint` | réussi | 217/217 |
+| `unreal/build.ps1 -Build -Content -Test -Package` | réussi | 47/47, aucune erreur de compilation |
+
+Échecs corrigés en route :
+
+- Première croûte trop régulière, comme de la crème : niveau irrégulier ajouté.
+- Paquets isolés au-dessus de la semelle : retirés s'ils ne descendent pas à moins de 15 mm du sol.
+- Le Web prenait le sol à 0 et l'outil le bas du maillage : deux formes un peu différentes. Le bas du maillage sert partout.
+- En jeu, filets clairs sur la boue fraîche : reflet rasant réduit, et rugosité plus forte là où le relief est plus fin qu'un pixel.
+- `tenue-m2` s'est arrêté à la fontaine : lecture d'un pointeur nul dans `AV7Environment::HandleMud` (`V7Mud.cpp:50`, code de Raider), à moins d'une image par seconde. Ni `tenue-m1` avant, ni `tenue-m3` après n'ont eu cet arrêt. Cause non cherchée.
+
+Limites : la croûte ne tombe pas et ne laisse rien au sol. Elle ne s'écrase pas sous le pied. Les courbes de niveau visibles à moins de 15 cm viennent de la carte des taches, déjà là avant. Si la chaussure change, refaire la croûte. `Mud` 0 avec croûte n'est pas comparé au pixel dans Unreal. Non mesuré : coût GPU dans Raider. Rien n'a été écrit dans le vrai projet.
+
+Tests gardés : aucun.

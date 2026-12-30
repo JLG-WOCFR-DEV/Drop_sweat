@@ -6,7 +6,7 @@
 #include "GameFramework/Actor.h"
 #include "RaiderDropSweat.generated.h"
 class AV17Weather;class ADemoVisit;class UDropSweatComponent;class UDropSweatAsset;class UDropSweatBinding;
-class UStaticMesh;class UStaticMeshComponent;class UMeshComponent;class UMaterialInterface;
+class USkeletalMesh;class UStaticMesh;class UStaticMeshComponent;class UMeshComponent;class UMaterialInterface;
 
 // Pilote les UDropSweatComponent de son acteur depuis le directeur météo AV17Weather :
 // Intensity suit State().Rain, gardée pendant le séchage ; Dryness monte en quelques secondes sous abri (IsSheltered), plus lentement quand la
@@ -104,9 +104,10 @@ public:
  // Pose ce composant sur l'acteur d'un maillage déjà dans le monde
  UFUNCTION(BlueprintCallable,Category="DropSweat")
  static URaiderMudWeather* AddMudTo(UMeshComponent* Mesh);
- // Pose ce composant sur le personnage : tenue et jupe, pas, boue de la terrasse, eau et abri lus dans ADemoVisit. Un seul par personnage
+ // Pose ce composant sur le personnage : tenue et jupe, pas, boue de la terrasse, eau et abri lus dans ADemoVisit. Un seul par personnage.
+ // Crust : croûte des semelles (lot 7.6f) ; aucune : /Game/DropSweatEssai/SK_Croute, si elle existe
  UFUNCTION(BlueprintCallable,Category="DropSweat")
- static URaiderMudWeather* AddMudToVisit(ADemoVisit* Visit);
+ static URaiderMudWeather* AddMudToVisit(ADemoVisit* Visit,USkeletalMesh* Crust=nullptr);
 private:
  void Write();
  // vrai si le personnage est dans l'eau ou dans la boue ; ajoute ses pas à Splash et l'eau à Wash

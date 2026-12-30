@@ -110,6 +110,8 @@ private:
 	/** boue du support (lot 7.6b) */
 	TArray<FVector2f> FilmMud;
 	TArray<FVector2f> FilmMudDryness;
+	/** croûte de la semelle (lot 7.6f) */
+	UPROPERTY() TObjectPtr<UStaticMeshComponent> Crust;
 	void ApplyFilmMud(float T);
 	struct FFilmCamKey { float T = 0.f; FVector Eye = FVector::ZeroVector; FVector Target = FVector::ZeroVector; };
 	TArray<FFilmCamKey> FilmCamPath;

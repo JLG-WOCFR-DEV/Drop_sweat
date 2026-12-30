@@ -26,6 +26,7 @@
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
 #include "Materials/MaterialExpressionPixelDepth.h"
+#include "Materials/MaterialExpressionPixelNormalWS.h"
 #include "Materials/MaterialExpressionPreSkinnedNormal.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSceneColor.h"
@@ -716,6 +717,82 @@ UMaterialFunction* DropSweatContent::BuildMudFunction(const FString& Path, UText
 	UMaterialEditingLibrary::UpdateMaterialFunction(F, nullptr);
 	Report.Assets.Add(F);
 	return F;
+}
+
+UMaterial* DropSweatContent::BuildMudCrustMaterial(const FString& Path, UMaterialFunction* Mud, bool bCompile, FReport& Report)
+{
+	UMaterial* M = FindOrCreate<UMaterial>(Path, Report);
+	if (!M || !Mud) return nullptr;
+	UMaterialEditingLibrary::DeleteAllMaterialExpressions(M);
+	M->PreEditChange(nullptr);
+	M->MaterialDomain = MD_Surface;
+	M->BlendMode = BLEND_Opaque;
+	M->SetShadingModel(MSM_DefaultLit);
+	bool bRecompile = false;
+	UMaterialEditingLibrary::SetMaterialUsage(M, MATUSAGE_SkeletalMesh, bRecompile);
+
+	// mêmes paramètres que MF_DropSweat_Mud : la croûte et les taches suivent les mêmes réglages
+	auto* MudV = Scalar(M, TEXT("DropSweat_Mud"), 0.f, -1800, -400);
+	auto* Reach = Scalar(M, TEXT("DropSweat_MudReach"), 0.f, -1800, -300);
+	auto* Ground = Scalar(M, TEXT("DropSweat_MudGround"), 0.f, -1800, -200);
+	auto* Dryness = Scalar(M, TEXT("DropSweat_MudDryness"), 0.f, -1800, -100);
+	auto* Crust = Scalar(M, TEXT("DropSweat_MudCrust"), 0.005f, -1800, 0);
+	auto* Color = Vector(M, TEXT("DropSweat_MudColor"), FLinearColor(FColor(0x80, 0x72, 0x5f)), -1800, 100);
+	auto* Slope = Node<UMaterialExpressionTextureCoordinate>(M, -1800, 200);
+	auto* Level = Node<UMaterialExpressionTextureCoordinate>(M, -1800, 300);
+	Level->CoordinateIndex = 1;
+	auto* LocalPos = Node<UMaterialExpressionLocalPosition>(M, -2000, 400);
+	LocalPos->LocalOrigin = ELocalPositionOrigin::InstancePreSkinning;
+	LocalPos->IncludedOffsets = EPositionIncludedOffsets::ExcludeOffsets;
+	auto* Meters = Node<UMaterialExpressionMultiply>(M, -1800, 400);
+	Meters->A.Connect(0, LocalPos);
+	Meters->ConstB = 0.01f;
+	auto* VertexN = Node<UMaterialExpressionVertexNormalWS>(M, -1800, 500);
+
+	auto* Offset = Custom(M, TEXT("DropSweatMudCrustOffset"), DropSweatMaterialCode::MudCrustOffset, CMOT_Float3,
+		{ { TEXT("Level"), FPin(Level) }, { TEXT("LocalPosM"), FPin(Meters) }, { TEXT("VertexN"), FPin(VertexN) }, { TEXT("Mud"), FPin(MudV) },
+		  { TEXT("MudReach"), FPin(Reach) }, { TEXT("MudGround"), FPin(Ground) }, { TEXT("MudCrust"), FPin(Crust) } },
+		{ { TEXT("Over"), CMOT_Float1 } }, -1300, -200);
+	auto* Over = Node<UMaterialExpressionVertexInterpolator>(M, -1000, -100);
+	Over->Input.Connect(1, Offset);
+	auto* PosV = Node<UMaterialExpressionVertexInterpolator>(M, -1000, 400);
+	PosV->Input.Connect(0, Meters);
+	auto* NormalV = Node<UMaterialExpressionVertexInterpolator>(M, -1000, 500);
+	NormalV->Input.Connect(0, Node<UMaterialExpressionPreSkinnedNormal>(M, -1200, 500));
+	auto* Base = Custom(M, TEXT("DropSweatMudCrustColor"), DropSweatMaterialCode::MudCrustColor, CMOT_Float3,
+		{ { TEXT("Over"), FPin(Over) }, { TEXT("MudDryness"), FPin(Dryness) }, { TEXT("MudColor"), FPin(Color) }, { TEXT("LocalPosM"), FPin(PosV) } },
+		{ { TEXT("OutRoughness"), CMOT_Float1 }, { TEXT("Soil"), CMOT_Float3 } }, -800, -200);
+	auto* Flat = Node<UMaterialExpressionConstant3Vector>(M, -800, 0);
+	Flat->Constant = FLinearColor(0, 0, 1, 0);
+	auto* Dirt = Node<UMaterialExpressionMaterialFunctionCall>(M, -500, -200);
+	Dirt->SetMaterialFunction(Mud);
+
+	bool bOk = UMaterialEditingLibrary::ConnectMaterialExpressions(Base, TEXT("return"), Dirt, TEXT("BaseColor"));
+	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Base, TEXT("OutRoughness"), Dirt, TEXT("Roughness"));
+	bOk &= UMaterialEditingLibrary::ConnectMaterialExpressions(Flat, FString(), Dirt, TEXT("Normal"));
+	// sorties de MF_DropSweat_Mud : 0 BaseColor, 1 Roughness, 2 Normal, 3 Cover
+	auto* Normal = Custom(M, TEXT("DropSweatMudCrustNormal"), DropSweatMaterialCode::MudCrustNormal, CMOT_Float3,
+		{ { TEXT("NormalTS"), FPin(Dirt, 2) }, { TEXT("Over"), FPin(Over) }, { TEXT("Slope"), FPin(Slope) }, { TEXT("MudCrust"), FPin(Crust) },
+		  { TEXT("Soil"), FPin(Base, 2) }, { TEXT("LocalN"), FPin(NormalV) }, { TEXT("Level"), FPin(Level) } }, {}, -200, 0);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Dirt, TEXT("BaseColor"), MP_BaseColor);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Normal, FString(), MP_Normal);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Offset, TEXT("return"), MP_WorldPositionOffset);
+	// la terre est rugueuse : ses grains cachent le reflet rasant, sinon chaque paquet frais a un liseré de ciel
+	auto* Edge = Node<UMaterialExpressionFresnel>(M, -400, 200);
+	Edge->Exponent = 1.f;
+	Edge->BaseReflectFraction = 0.f;
+	auto* Specular = Custom(M, TEXT("DropSweatMudCrustSpecular"), TEXT("return 0.5 * saturate((1.0 - Edge) * 2.5);"), CMOT_Float1, { { TEXT("Edge"), FPin(Edge) } }, {}, -200, 200);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Specular, FString(), MP_Specular);
+	// arête plus fine qu'un pixel : plus rugueuse, sinon elle devient un filet clair (formule de NormalCurvatureToRoughness, sur la normale du relief)
+	auto* Rough = Custom(M, TEXT("DropSweatMudCrustRoughness"), TEXT("float3 X = ddx(N), Y = ddy(N);\nreturn max(Rough, saturate(pow(max(dot(X, X), dot(Y, Y)), 1.0 / 3.0)));"), CMOT_Float1,
+		{ { TEXT("Rough"), FPin(Dirt, 1) }, { TEXT("N"), FPin(Node<UMaterialExpressionPixelNormalWS>(M, -400, 300)) } }, {}, -200, 300);
+	bOk &= UMaterialEditingLibrary::ConnectMaterialProperty(Rough, FString(), MP_Roughness);
+	if (!bOk) Report.Errors.Add(Path + TEXT(" : sortie de matériau non connectée"));
+	UMaterialEditingLibrary::LayoutMaterialExpressions(M);
+	M->PostEditChange();
+	Report.Assets.Add(M);
+	if (bCompile && !Compile(M, Report)) return nullptr;
+	return M;
 }
 
 UMaterial* DropSweatContent::BuildDemoHostMaterial(const FString& Path, UMaterialFunction* Wetness, UMaterialFunction* Mud, bool bCompile, FReport& Report)

@@ -6,6 +6,7 @@
 //   [-Dest=/Game/…]                              dossier de la boucle importée et de la liaison (défaut : celui du maillage)
 //   [-Binding=/Game/…/DSB_X]                     paquet de la liaison (défaut : DSB_<nom de la boucle> dans -Dest)
 //   [-Report=<fichier.json>]                     résultat détaillé en JSON
+//   ou -Crust=<fichier .glb> -Mesh=/Game/…/SK_X  croûte de boue écrite par `pnpm mud:crust` (lot 7.6f), sans boucle
 // Écrit une ligne « DropSweatBind : … » (échelle, résidus, écart d'UV, ex æquo) ; code de retour 1 en cas d'échec.
 #pragma once
 

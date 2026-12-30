@@ -92,7 +92,7 @@ const SEQUENCES = {
     normal: { t: 1, n: 300, mud: '0:0,7:1,10:1', muddry: '0:0,7:0,9.5:1' },
   },
   chaussure: {
-    files: SHOE, mat: 'cuir', scene: 'shoe', cam: '0.4,0.32,0.85,0,0.085,0', reach: 0.24,
+    files: SHOE, mat: 'cuir', scene: 'shoe', crust: true, cam: '0.4,0.32,0.85,0,0.085,0', reach: 0.24,
     normal: { t: 1, n: 300, mud: '0:0,7:1,10:1', muddry: '0:0,7:0,9.5:1' },
   },
   raccord: {
@@ -208,7 +208,7 @@ if (web.length) {
         ...(job.lens !== null ? { lens: job.lens } : {}),
         ...(job.relief !== null ? { relief: job.relief } : {}),
         ...(job.fond ? { fond: '1' } : {}),
-        ...(job.mud ? { mud: '1', reach: String(job.reach ?? 0) } : {}),
+        ...(job.mud ? { mud: '1', reach: String(job.reach ?? 0), ...(job.crust ? { crust: '1' } : {}) } : {}),
         ...(job.rain !== undefined ? { rain: String(job.rain) } : {}),
         ...(job.autolod ? { autolod: '1' } : {}),
         ...(job.wetlod2 ? { wetlod2: '1' } : {}),
@@ -250,6 +250,7 @@ if (ueJobs.length) {
       ...(job.pinch !== null ? [`-DropSweatPinch=${job.pinch}`] : []),
       ...(job.lens !== null ? [`-DropSweatLens=${job.lens}`] : []), ...(job.fond ? ['-DropSweatLandscape'] : []),
       ...(job.relief !== null || job.reach !== undefined ? [`-DropSweatHostScalars=${[...(job.relief !== null ? [`FilmHeight:${job.relief}`] : []), ...(job.reach !== undefined ? [`MudReach:${job.reach}`] : [])].join(',')}`] : []),
+      ...(job.crust ? ['-DropSweatCrust'] : []),
       ...(job.mud ? [`-DropSweatFilmMud=${job.mud}`, `-DropSweatFilmMudDryness=${job.muddry}`] : []),
       ...(job.rain !== undefined ? [`-DropSweatIntensity=${job.rain}`] : []),
       ...(job.autolod ? ['-DropSweatAutoLod'] : []), ...(job.wetlod2 ? ['-DropSweatWetMapAtLod2'] : []),

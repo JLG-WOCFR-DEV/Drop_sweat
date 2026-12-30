@@ -297,6 +297,7 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 		UMaterialFunction* Wetness = BuildWetnessFunction(R / TEXT("Materials/MF_DropSweat_Wetness"), Dry, FullMask, NoFrost, Report);
 		UTexture2D* MudMap = BuildMudTexture(R / TEXT("Textures/T_DropSweat_Mud"), RepoPath(TEXT("packages/three/assets/mud.png")), Report);
 		UMaterialFunction* Mud = BuildMudFunction(R / TEXT("Materials/MF_DropSweat_Mud"), MudMap, Report);
+		BuildMudCrustMaterial(R / TEXT("Materials/M_DropSweat_MudCrust"), Mud, bCompile, Report);
 		BuildDemoHostMaterial(R / TEXT("Materials/M_DropSweat_DemoHost"), Wetness, Mud, bCompile, Report);
 		// systèmes Niagara d'exemple (jalon 3.7) : recette du README construite par l'API de pile de l'éditeur
 		DropSweatNiagaraContent::bListInputs = FParse::Param(*Params, TEXT("NiagaraInputs"));
@@ -550,6 +551,14 @@ int32 UDropSweatBuildCommandlet::Main(const FString& Params)
 	if (FPaths::FileExists(RepoPath(TEXT("tools/film/out/assets/shoe.glb"))))
 	{
 		if (!BuildSkinMaterial(Dest / TEXT("Shoe/MI_DropSweat_Shoe"), FColor(0x2a, 0x30, 0x40), 0.6f)) ++Errors;
+	}
+
+	// croûte de boue autour de la semelle (lot 7.6f)
+	const FString CrustGlb = RepoPath(TEXT("tools/film/out/assets/shoe-crust.glb"));
+	if (FPaths::FileExists(CrustGlb) && !DropSweatBind::ImportMudCrust(CrustGlb, Dest / TEXT("Shoe"), TEXT("SM_ShoeCrust")))
+	{
+		UE_LOG(LogDropSweatBuild, Error, TEXT("croûte de boue : import impossible (%s)"), *CrustGlb);
+		++Errors;
 	}
 
 	// ---------------------------------------------------------------- banc de charge (lot 6.3d)

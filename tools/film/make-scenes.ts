@@ -2,8 +2,9 @@
 //   - can.glb + can-condensation.dsweat : canette fermée avec buée balayée (preset condensation)
 //   - glass.glb + glass-rain.dsweat     : vitre verticale sous pluie oblique (preset lightRain)
 //   - wall.glb + wall-rain.dsweat       : mur de 4 × 2,5 m et un mètre de sol à son pied, en y = 0 (boue, lot 7.6b)
-//   - shoe.glb + shoe-rain.dsweat       : chaussure montante sous la pluie (boue, lot 7.6b)
+//   - shoe.glb + shoe-rain.dsweat       : chaussure montante sous la pluie (boue, lot 7.6b), et shoe-crust.glb, sa croûte de boue (7.6f)
 // Sorties déterministes dans tools/film/out/assets/. Usage : pnpm film:assets [can,glass,wall,shoe]
+import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -206,6 +207,7 @@ for (const [name, label] of [['wall', 'mur'], ['shoe', 'chaussure']] as const) {
   }
   const glb = writeGlb(name, m, { baseColorFactor: [0.11, 0.12, 0.13, 1], metallicFactor: 0, roughnessFactor: 0.8 });
   writeFileSync(join(out, `${name}.glb`), glb);
+  if (name === 'shoe') execFileSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(out, '../../../mud/crust.ts'), join(out, 'shoe.glb'), join(out, 'shoe-crust.glb')], { stdio: 'inherit' });
   const px = buildProxy({ positions: m.positions, indices: m.indices, uvs: m.uvs });
   const params = { ...PRESETS.lightRain, rainRate: name === 'wall' ? 0.05 : 14, seed: 1, gravity: [0, -9.81, 0] as [number, number, number] };
   const { bytes, report } = bakeLoop(px, params, { wetRes: 1024, metersPerUV: m.metersPerUV });

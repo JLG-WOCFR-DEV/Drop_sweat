@@ -80,6 +80,15 @@ int32 UDropSweatBindCommandlet::Main(const FString& Params)
 		return bOk ? 0 : 1;
 	};
 
+	// croûte de boue seule : aucune boucle à lier
+	FString Crust;
+	if (FParse::Value(*Params, TEXT("Crust="), Crust))
+	{
+		const UObject* Made = MeshPath.IsEmpty() ? nullptr : DropSweatBind::ImportMudCrust(FPaths::ConvertRelativePathToFull(Crust),
+			FPackageName::GetLongPackagePath(MeshPath), FPackageName::GetShortName(MeshPath));
+		return Finish(Made != nullptr, Made ? TEXT("croûte de boue : ") + Made->GetPathName() : TEXT("import de la croûte (-Crust=<fichier.glb> -Mesh=/Game/…/SK_X)"));
+	}
+
 	if (Dsweat.IsEmpty() || MeshPath.IsEmpty())
 	{
 		return Finish(false, TEXT("usage : -run=DropSweatBind -Dsweat=<fichier ou asset> -Mesh=/Game/… [-Glb=<fichier>] [-MeshType=static|skeletal] [-Dest=/Game/…] [-Binding=/Game/…] [-Report=<f.json>]"));

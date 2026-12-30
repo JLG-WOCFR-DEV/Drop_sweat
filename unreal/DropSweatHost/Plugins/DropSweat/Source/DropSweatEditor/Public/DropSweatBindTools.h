@@ -21,6 +21,12 @@ namespace DropSweatBind
 	 */
 	DROPSWEATEDITOR_API TArray<UObject*> ImportFile(const FString& File, const FString& Dest, const FString& Name, EMeshImport As = EMeshImport::Default);
 
+	/**
+	 * Croûte de boue écrite par `pnpm mud:crust` (lot 7.6f) : tangentes du fichier gardées, sans Nanite, avec
+	 * M_DropSweat_MudCrust. UStaticMesh, ou USkeletalMesh si le fichier a des os. Nul en cas d'échec.
+	 */
+	DROPSWEATEDITOR_API UObject* ImportMudCrust(const FString& File, const FString& Dest, const FString& Name);
+
 	/** glTF (.glb ou .gltf) avec au moins un squelette (`skins`) ; faux si le fichier est illisible. */
 	DROPSWEATEDITOR_API bool GltfHasSkin(const FString& File);
 

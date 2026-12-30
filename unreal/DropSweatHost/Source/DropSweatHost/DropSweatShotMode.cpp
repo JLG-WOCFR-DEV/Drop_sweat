@@ -328,6 +328,15 @@ void ADropSweatShotMode::StartPlay()
 			: bShoe ? LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/DropSweatDemo/Shoe/MI_DropSweat_Shoe.MI_DropSweat_Shoe"), nullptr, LOAD_NoWarn) : nullptr;
 		HostMesh->SetMaterial(0, Skin ? Skin : Host);
 	}
+	// -DropSweatCrust (lot 7.6f) : croûte de boue autour de la semelle, au même endroit que la chaussure
+	if (bShoe && FParse::Param(FCommandLine::Get(), TEXT("DropSweatCrust")))
+	{
+		Crust = NewObject<UStaticMeshComponent>(Ledge, TEXT("MudCrust"));
+		Crust->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Game/DropSweatDemo/Shoe/SM_ShoeCrust.SM_ShoeCrust")));
+		Crust->SetupAttachment(HostMesh);
+		Crust->RegisterComponent();
+		if (!Crust->GetStaticMesh()) UE_LOG(LogDropSweatShot, Error, TEXT("croûte de boue absente"));
+	}
 	if (bCan)
 	{
 		if (UMaterialInstanceDynamic* Mid = HostMesh->CreateAndSetMaterialInstanceDynamic(0))
@@ -357,11 +366,14 @@ void ADropSweatShotMode::StartPlay()
 	{
 		TArray<FString> Pairs;
 		HostScalars.ParseIntoArray(Pairs, TEXT(","));
-		UMaterialInstanceDynamic* Mid = HostMesh->CreateAndSetMaterialInstanceDynamic(0);
-		for (const FString& Pair : Pairs)
+		for (UMeshComponent* Mesh : { HostMesh, static_cast<UMeshComponent*>(Crust.Get()) })
 		{
-			FString Name, Value;
-			if (Mid && Pair.Split(TEXT(":"), &Name, &Value)) Mid->SetScalarParameterValue(FName(*(TEXT("DropSweat_") + Name)), FCString::Atof(*Value));
+			UMaterialInstanceDynamic* Mid = Mesh ? Mesh->CreateAndSetMaterialInstanceDynamic(0) : nullptr;
+			for (const FString& Pair : Pairs)
+			{
+				FString Name, Value;
+				if (Mid && Pair.Split(TEXT(":"), &Name, &Value)) Mid->SetScalarParameterValue(FName(*(TEXT("DropSweat_") + Name)), FCString::Atof(*Value));
+			}
 		}
 	}
 	FParse::Value(FCommandLine::Get(), TEXT("DropSweatDryness="), Drops->Dryness);
@@ -1116,10 +1128,13 @@ void ADropSweatShotMode::StartFilm()
 void ADropSweatShotMode::ApplyFilmMud(float T)
 {
 	if (!FilmMud.Num() && !FilmMudDryness.Num()) return;
-	UMaterialInstanceDynamic* Mid = HostMeshComponent ? HostMeshComponent->CreateAndSetMaterialInstanceDynamic(0) : nullptr;
-	if (!Mid) return;
-	if (FilmMud.Num()) Mid->SetScalarParameterValue(TEXT("DropSweat_Mud"), FilmValue(FilmMud, T));
-	if (FilmMudDryness.Num()) Mid->SetScalarParameterValue(TEXT("DropSweat_MudDryness"), FilmValue(FilmMudDryness, T));
+	for (UMeshComponent* Mesh : { static_cast<UMeshComponent*>(HostMeshComponent), static_cast<UMeshComponent*>(Crust.Get()) })
+	{
+		UMaterialInstanceDynamic* Mid = Mesh ? Mesh->CreateAndSetMaterialInstanceDynamic(0) : nullptr;
+		if (!Mid) continue;
+		if (FilmMud.Num()) Mid->SetScalarParameterValue(TEXT("DropSweat_Mud"), FilmValue(FilmMud, T));
+		if (FilmMudDryness.Num()) Mid->SetScalarParameterValue(TEXT("DropSweat_MudDryness"), FilmValue(FilmMudDryness, T));
+	}
 }
 
 void ADropSweatShotMode::TickFilm(float DeltaSeconds)

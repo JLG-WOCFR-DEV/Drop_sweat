@@ -31,6 +31,7 @@
     "character": "node --experimental-strip-types --no-warnings tools/character/make.ts",
     "plant": "node --experimental-strip-types --no-warnings tools/plant/make.ts",
     "mud": "node --experimental-strip-types --no-warnings tools/mud/make.ts",
+    "mud:crust": "node --experimental-strip-types --no-warnings tools/mud/crust.ts",
     "film:assets": "node --experimental-strip-types --no-warnings tools/film/make-scenes.ts",
     "uv:eval": "node --experimental-strip-types --no-warnings tools/uv/eval.ts",
     "bake-cli": "node --experimental-strip-types --no-warnings tools/bake-cli/src/main.ts",

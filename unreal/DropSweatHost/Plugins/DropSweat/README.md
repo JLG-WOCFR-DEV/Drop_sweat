@@ -15,6 +15,7 @@ Tout est généré par le commandlet (`unreal/build.ps1 -Content`), rien n'est f
 | `Materials/M_DropSweat_Drop` | matériau des gouttes (défaut de `UDropSweatComponent::DropMaterial`) |
 | `Materials/MF_DropSweat_Wetness` | fonction d'humidité à insérer dans le matériau du support |
 | `Materials/MF_DropSweat_Mud` | boue en taches, à insérer avant `MF_DropSweat_Wetness` (lot 7.6b) |
+| `Materials/M_DropSweat_MudCrust` | croûte de terre en relief autour d'une semelle (lot 7.6f) |
 | `Materials/M_DropSweat_DemoHost` | exemple de matériau de support utilisant la fonction |
 | `Materials/MI_DropSweat_DropFalling` | instance de `M_DropSweat_Drop` pour les gouttes en vol (`DropSweat_Falling` = 1) |
 | `Textures/T_DropSweat_Dry` | carte d'humidité nulle, défaut du paramètre `DropSweat_WetMap` |
@@ -493,6 +494,19 @@ nécessaire : le jeu écrit les paramètres dans l'instance de matériau.
 compiler) ; prendre `VertexNormalWS`. La couleur et la rugosité n'ont pas cette limite.
 
 La projection suit la pose de repos : la boue ne glisse pas sur un maillage animé. Le relief s'éteint avec la distance.
+
+### Croûte en relief : `M_DropSweat_MudCrust`
+
+Un second maillage, posé sur la semelle, sort de 5 mm environ quand la boue monte. Il change le contour de la chaussure.
+
+1. Écrire la forme : `pnpm mud:crust <chaussure.glb> <croute.glb> [--material n]`. Le glb doit contenir la pose de repos et,
+   pour un personnage, ses os.
+2. L'importer : `-run=DropSweatBind -Crust=<croute.glb> -Mesh=/Game/…/SK_Croute`. L'import garde les tangentes du fichier (elles portent
+   le relief), n'active pas Nanite et pose `M_DropSweat_MudCrust`.
+3. L'attacher au modèle : `SetLeaderPoseComponent(<modèle>)` pour un personnage, simple attache sinon.
+4. Écrire les mêmes `DropSweat_Mud…` sur la croûte et sur le support.
+
+`DropSweat_MudCrust` (0,005) est l'épaisseur en mètres. Sans boue, la croûte est rentrée sous la surface et ne se voit pas.
 
 ## Matériau des gouttes
 
