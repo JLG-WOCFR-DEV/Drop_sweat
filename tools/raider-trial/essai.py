@@ -560,6 +560,12 @@ def eclair():
         yield from wait(4)
 
 
+def regler(composant, nom, valeur):
+    """Écrit une propriété d'un composant du personnage comme le ferait le jeu. Sans NEVER, l'éditeur relance la construction
+    de l'acteur : ses composants sont détruits puis refaits, et ADemoVisit garde les anciens (Body, Cloth)."""
+    composant.set_editor_property(nom, valeur, unreal.PropertyAccessChangeNotifyMode.NEVER)
+
+
 # Lot 6.9c : le raccord météo lui-même (RaiderDropSweatWeather, porteurs). Valeurs seules, aucune mesure de temps comparée.
 def positions(acteur):
     """Positions des gouttes dessinées d'un porteur, une par emplacement d'instance."""
@@ -630,7 +636,7 @@ def pont():
     # 4. sueur réglée par le jeu, puis pluie, sur le même maillage
     visage = next(c for c in unreal.ObjectIterator(unreal.SkeletalMeshComponent) if c.get_world() == w and c.get_name() == 'Face' and 'FaceMesh' in c.get_skinned_asset().get_path_name())
     f = lambda pluie: unreal.RaiderDropSweatWeather.add_drops_to(visage, charger(VISAGE['asset']), charger(VISAGE['binding']), pluie)
-    sueur = f(False); sueur.set_editor_property('intensity', .4); yield from wait(1)
+    sueur = f(False); regler(sueur, 'intensity', .4); yield from wait(1)
     seule = etat(sueur); pluie = f(True); yield from wait(3)
     note('deux_usages', {'sueur_seule': seule, 'sueur': etat(sueur), 'pluie': etat(pluie)})
 
@@ -683,17 +689,20 @@ VUES_TENUE = {
 
 
 def tenue():
-    """Immobile puis en marche sous la pluie, éclaircie, dedans, fontaine : part salie et séchage à chaque image."""
+    """Immobile puis en marche sous la pluie, éclaircie, dedans, fontaine : part salie et séchage à chaque image.
+    ESSAI_PROFIL=<nom> : csvprofile de la fin (dedans, terrasse, fontaine) ; ESSAI_SAUTER : phases sautées (dedans) ou boue (sans notre calcul)."""
+    profil_fin, sauter = os.environ.get('ESSAI_PROFIL'), os.environ.get('ESSAI_SAUTER', '').split(',')
     console('kerg.Weather.TimeScale 0.1')
     yield from cmd('hour', value=float(os.environ.get('ESSAI_HEURE', '16'))); yield from cmd('weather', preset='clair', transition=0)
-    b = unreal.RaiderMudWeather.add_mud_to_visit(S['d']); suite = []
+    b = unreal.RaiderMudWeather.add_mud_to_visit(S['d']); suite = []; corps = [c for c in unreal.ObjectIterator(unreal.SkeletalMeshComponent) if c.get_world() == S['world'] and c.get_name() == 'Body']
+    if 'boue' in sauter: b.set_component_tick_enabled(False)
     lire = lambda: (round(b.get_editor_property('mud'), 4), round(b.get_editor_property('dryness'), 4))
     def suivre(phase, duree, touches=None):
         if touches: yield from cmd('keys', keys=touches, duration=duree)
-        t0 = S['t']; s = []
+        t0 = S['t']; h0 = time.monotonic(); s = []
         while S['t'] < t0 + duree: yield; s.append([phase, round(S['t'], 3), *lire()])
         suite.extend(s)
-        note('tenue_' + phase, {'debut': s[0][2:], 'fin': s[-1][2:], 'images': len(s), 'vitesse_max': round(max(abs(y[2] - x[2]) / (y[1] - x[1]) for x, y in zip(s, s[1:])), 3),
+        note('tenue_' + phase, {'debut': s[0][2:], 'fin': s[-1][2:], 'images': len(s), 'images_par_s': round(len(s) / (time.monotonic() - h0), 1), 'corps': [unreal.SystemLibrary.is_valid(c) for c in corps], 'vitesse_max': round(max(abs(y[2] - x[2]) / (y[1] - x[1]) for x, y in zip(s, s[1:])), 3),
                                 'abrite': b.get_editor_property('sheltered'), 'materiaux': b.get_editor_property('materials'), 'position': state().get('position')})
     def poser_en(x, y, z, cap): yield from cmd('teleport', x=x, y=y, z=z, value=cap); yield from wait(1)
     def vues(nom, eclairer=True):
@@ -702,7 +711,7 @@ def tenue():
         if eclairer: yield from cmd('weather', preset='clair', transition=0)
         yield from wait(2)
         for v, p in VUES_TENUE.items(): yield from cmd('flyto', **p); yield from wait(2.5); yield from capture(f'{nom}-{v}')
-        yield from poser_en(0, 1320, 93, 90); b.set_component_tick_enabled(True)
+        yield from poser_en(0, 1320, 93, 90); b.set_component_tick_enabled('boue' not in sauter)
     yield from wait(8); yield from vues('propre')
     yield from cmd('weather', preset='pluie', transition=0); yield from cmd('weather', set='GroundWetness', value=1.0)
     yield from suivre('immobile', 4); yield from suivre('marche', 5, ['Z']); yield from vues('marche')
@@ -710,9 +719,11 @@ def tenue():
     yield from cmd('weather', clear_forces=True); yield from suivre('sechage', 26); yield from vues('seche')
     # dedans : le sol reste trempé dehors, la pluie tombe, marcher dans le château ne salit pas
     yield from cmd('weather', preset='pluie', transition=0); yield from cmd('weather', set='GroundWetness', value=1.0)
-    yield from poser_en(0, 560, 150, -90); yield from suivre('dedans', 3, ['Z'])
-    b.set_editor_property('mud', .1); yield from poser_en(10400, 3000, 800, 90); yield from suivre('terrasse', 4, ['Z'])
+    if profil_fin: console('r.GPUCsvStatsEnabled 1'); console('csvprofile STARTFILE=' + profil_fin); console('csvprofile START')
+    if 'dedans' not in sauter: yield from poser_en(0, 560, 150, -90); yield from suivre('dedans', 3, ['Z'])
+    regler(b, 'mud', .1); yield from poser_en(10400, 3000, 800, 90); yield from suivre('terrasse', 4, ['Z'])
     yield from cmd('weather', preset='clair', transition=0); yield from poser_en(0, 6000, 100, 90); yield from suivre('fontaine', 3)
+    if profil_fin: console('csvprofile STOP'); yield from wait(2); yield from capture('fin')
     (OUT / 'tenue.json').write_text(json.dumps(suite), encoding='utf-8')
 
 
@@ -771,7 +782,45 @@ def voile():
     unreal.GameplayStatics.set_game_paused(w, False); unreal.GameplayStatics.set_global_time_dilation(w, 1.0)
 
 
-MODES = {'tenue': tenue, 'boue': boue, 'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
+# Cadence réelle et corps visible, lieu par lieu : ralentissement de la terrasse et arrêt de tenue-m2 (V7Mud.cpp:50).
+# L'horloge du script est plafonnée à 0,125 s par image : ici, le temps vient de l'horloge du PC.
+LIEUX = {'cour': (0, 1320, 93, 90), 'terrasse': (10400, 3000, 800, 90), 'fontaine': (0, 6000, 100, 90), 'pelouse': (0, 3700, 100, 90), 'dedans': (0, 560, 150, -90)}
+
+
+def lieux():
+    """ESSAI_LIEUX : suite de lieux (« + » : en marchant) et d'actions (!boue, !trempe, !clair, !pluie, !nom valeur) ; ESSAI_PLUIE=0 : sans pluie."""
+    w = S['world']; suite = []; t0 = time.monotonic()
+    corps = [c for c in unreal.ObjectIterator(unreal.SkeletalMeshComponent) if c.get_world() == w and c.get_name() == 'Body']
+    note('corps', [c.get_path_name() for c in corps]); vus = [True] * len(corps)
+    def surveiller():
+        for i, c in enumerate(corps):
+            ok = unreal.SystemLibrary.is_valid(c)
+            if ok != vus[i]: vus[i] = ok; log(f'corps {i} valide={ok} à {time.monotonic() - t0:.1f} s, lieu {S["lieu"]}')
+    def attendre(sec):
+        fin = time.monotonic() + sec; images = []; avant = time.monotonic()
+        while time.monotonic() < fin:
+            yield; surveiller(); n = time.monotonic(); images.append((n - avant) * 1000); avant = n
+        return sorted(images)
+    S['lieu'] = 'depart'
+    yield from cmd('raider_set', id='backgroundFPS', index=7); yield from cmd('cvar', name='t.MaxFPS', value='0'); console('r.GPUCsvStatsEnabled 1')
+    yield from cmd('hour', value=16); yield from cmd('weather', preset='pluie' if os.environ.get('ESSAI_PLUIE', '1') != '0' else 'clair', transition=0)
+    for i, lieu in enumerate(os.environ.get('ESSAI_LIEUX', 'cour,terrasse,fontaine,cour,pelouse').split(',')):
+        if lieu[0] == '!':
+            if lieu == '!boue': unreal.RaiderMudWeather.add_mud_to_visit(S['d'])
+            elif lieu == '!trempe': yield from cmd('weather', set='GroundWetness', value=1.0)
+            elif lieu in ('!clair', '!pluie'): yield from cmd('weather', preset=lieu[1:], transition=0)
+            else: console(lieu[1:])
+            yield from attendre(1); continue
+        x, y, z, cap = LIEUX[lieu.rstrip('+')]; S['lieu'] = f'{i}-{lieu}'
+        yield from cmd('teleport', x=x, y=y, z=z, value=cap); yield from attendre(4)
+        if lieu[-1] == '+': yield from cmd('keys', keys=['Z'], duration=5)
+        nom = f'lieu-{i:02}-{lieu}'; console('csvprofile STARTFILE=' + nom); console('csvprofile START')
+        im = yield from attendre(4); console('csvprofile STOP'); yield from attendre(1)
+        suite.append({'lieu': lieu, 'images': len(im), 'mediane_ms': round(im[len(im) // 2], 1), 'max_ms': round(im[-1], 1), 'position': state().get('position'), 'corps': vus[:]})
+        note('lieux', suite); console('obj gc'); yield from attendre(1); yield from capture(nom)
+
+
+MODES = {'lieux': lieux, 'tenue': tenue, 'boue': boue, 'voile': voile, 'pont': pont, 'film': film, 'eclair': eclair, 'installe': installe, 'sol': sol, 'meteo': meteo, 'pierre': pierre, 'temoin': temoin, 'decouverte': decouverte, 'captures': captures, 'abri': abri, 'perf': perf, 'vitre': vitre}
 
 
 def finish():

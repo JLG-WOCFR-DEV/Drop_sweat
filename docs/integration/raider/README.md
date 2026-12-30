@@ -57,6 +57,11 @@ Rien d'autre du projet Raider n'est copié dans ce dépôt.
   `/Game/RaiderHumidite_v13/W13_M_Spring_*` (`Lace`, `Mint`, `Ribbon`, `SoftBlackLeather`, `Tights`). Éditeur fermé, projet
   sauvegardé, même commande que `materiau_sol.py` ci-dessous, sans `SOL_INSTALLER`. Il s'arrête sans rien changer si un
   fichier manque ou s'il a déjà été lancé. Pour revenir en arrière : remettre les cinq fichiers sauvegardés.
+- **Ne pas modifier un composant du personnage dans l'éditeur pendant le jeu.** Le panneau Détails ou `set_editor_property` en
+  Python relance la construction de `BP_Spring_PlayableVisual` : ses composants sont détruits puis refaits, mais `ADemoVisit`
+  garde les anciens (`Body`, `Cloth`). Le jeu tombe à 4 images par seconde, puis s'arrête dans `HandleMud` (`V7Mud.cpp:50`).
+  En C++ et en Blueprint, l'écriture directe (`Mud=.1f`) est sans danger. Un jeu compilé n'a pas ce mécanisme. En Python :
+  `set_editor_property(nom, valeur, unreal.PropertyAccessChangeNotifyMode.NEVER)`.
 - **Croûte des semelles (7.6f).** Relief de terre autour des chaussures. `AddMudToVisit` prend le maillage
   `/Game/DropSweatEssai/SK_Croute` s'il existe, ou celui donné en second argument ; sans lui, la boue reste à plat.
   Copier l'asset dans le vrai projet, ou l'écrire de nouveau : exporter `SK_Spring_Outfit_Fitted` en glb (`exporter.ps1`),

@@ -5067,3 +5067,30 @@ Essais non retenus : prévision selon le temps entre deux clés, ou remise à z�
 Limites : la remise en place se fait sur le fil principal, d'où un arrêt court au chargement d'une boucle de 60 s. Unreal et le Studio ne lisent que le `.dsweat`. Non mesuré : temps de chargement sur un vrai réseau et sur téléphone.
 
 Tests gardés : aller-retour sur la référence et 50 fichiers aux octets quelconques ; empreinte du rangement (les fichiers publiés doivent rester lisibles) ; fichier coupé refusé ; lecture par `loadDropSweat`.
+
+## 2026-12-30 | Lot 7.6g. Ralentissement et arrêt pendant l'essai de Raider
+
+Demande : trouver la cause des 8 images par seconde après le saut vers la terrasse (7.6d) et de l'arrêt à la fontaine dans `V7Mud.cpp:50` (`tenue-m2`, 7.6f).
+
+Résultat : une seule cause, et elle est dans notre script d'essai. Ni le jeu, ni la terrasse, ni la boue ne sont en faute.
+
+- Juste avant le saut, `essai.py` écrivait `b.set_editor_property('mud', .1)`. Dans l'éditeur, cette écriture notifie le composant, qui relance la construction de son acteur (`UActorComponent::ConsolidatedPostEditChange`, puis `AActor::RerunConstructionScripts`).
+- Le personnage est un Blueprint : tous ses composants sont détruits puis refaits. `ADemoVisit` garde les anciens. Le jeu attend alors le calcul du tissu à chaque image (`EventWait/Cloth` : 21 ms, puis 233 ms).
+- Au ramassage de mémoire suivant, `Driver->Body` devient nul et `HandleMud` le lit sans contrôle. `tenue-m1` et `tenue-m3` finissaient sans doute avant ce ramassage.
+
+Correction : `regler()` écrit sans notifier (`PropertyAccessChangeNotifyMode.NEVER`). Elle sert aux deux endroits qui écrivaient sur le personnage (`tenue`, et `pont` phase 4). Aucun code de Raider ni du raccord n'est changé.
+
+| Contrôle | Résultat | Valeur |
+| --- | --- | --- |
+| Même jeu : écriture sans notifier, puis terrasse et cour (`lieux-preuve`) | réussi | 27,6 et 27,1 ms par image, corps valide |
+| Même jeu : écriture avec notification, cour | défaut reproduit | corps détruit, 221 ms par image, puis arrêt à `V7Mud.cpp:50` après `obj gc` |
+| `tenue` avant (`tenue-p1` à `p3`) | défaut 3 fois sur 3 | terrasse 4,8 à 8,5 images/s ; fontaine 3,9 à 8,4 |
+| `tenue` après (`tenue-corrige`) | réussi, un seul essai | terrasse 32,2 images/s ; fontaine 37,7 ; corps valide partout ; boue 0,57 puis 0 |
+| `pont` après (`pont-corrige`) | réussi | sueur 0,4 et pluie 1 sur le même visage |
+| Calcul de la boue coupé et remis dans le même jeu (`lieux-ab`) | sans effet visible | allumé 23,0 / 23,5 / 24,0 ms ; coupé 19,0 / 25,9 / 26,9 ms |
+
+Écarté en route : la terrasse, la marche, le sol trempé, le temps accéléré, la visite du château, la limite d'images en arrière-plan et le ramassage de mémoire seul. Le nombre d'images par seconde des anciens essais était faux : l'horloge du script est plafonnée à 0,125 s par image, d'où « 8 images par seconde ». Le vrai chiffre descendait à 0,6.
+
+Limites : la reconstruction est vérifiée dans les sources (sous `WITH_EDITOR`) et par l'essai, pas dans un jeu compilé. Même sans défaut, l'image attend le tissu 12 à 20 ms sur ce PC chargé (3 ms dans `tenue-p3`) : non étudié. Le coût GPU de la boue dans Raider reste non mesuré.
+
+Outils : mode `lieux` (cadence réelle et corps, lieu par lieu) ; `tenue` relève les vraies images par seconde et l'état du corps. Tests gardés : aucun.

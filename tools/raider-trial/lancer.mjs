@@ -1,5 +1,5 @@
 // Lot 6.3c : lance la copie locale de Raider (unreal/target/Raider) en -game, hors écran, avec un script Python en jeu.
-// Usage : node tools/raider-trial/lancer.mjs <out> [--mode temoin|decouverte|captures|perf|abri|vitre|pierre|meteo|sol|installe|film|eclair|pont|voile|boue|tenue] [--res 2560x1440]
+// Usage : node tools/raider-trial/lancer.mjs <out> [--mode temoin|decouverte|captures|perf|abri|vitre|pierre|meteo|sol|installe|film|eclair|pont|voile|boue|tenue|lieux] [--res 2560x1440]
 //         [--place 0] [--timeout 1500] [--env CLE=VAL ...] [--arg -Option ...]
 // Le script en jeu (essai.py) lit ESSAI_MODE, ESSAI_OUT et ESSAI_PONT, pilote le jeu par le pont QA de ADemoVisit
 // (-DemoQA) et écrit <out>/essai.json et <out>/captures/*.png. Rien n'est écrit hors de unreal/target/Raider et <out>.
