@@ -11,17 +11,60 @@ const {
 } = TSL;
 
 /**
- * Image du fond lue par les gouttes. Un seul nœud pour tous les champs : Three.js copie alors l'image une fois par rendu
- * et par cible. Avec un nœud par matériau (`viewportSharedTexture` compris), il la copiait une fois par champ.
- * Une goutte ne voit donc pas celles d'un autre support à travers elle, comme dans Unreal (`SceneColor`).
+ * Image du fond lue par les gouttes. Un seul nœud par moteur de rendu pour tous ses champs : Three.js copie alors
+ * l'image une fois par rendu et par cible. Avec un nœud par matériau (`viewportSharedTexture` compris), il la copiait
+ * une fois par champ. Une goutte ne voit donc pas celles d'un autre support à travers elle, comme dans Unreal
+ * (`SceneColor`). La table par renderer évite qu'un moteur recréé ne réutilise une texture liée à un contexte mort.
  */
-let background: any = null;
-const backgroundAt = (uv: any) => (background ??= viewportTexture(screenUV, null, new FramebufferTexture(1, 1))).sample(uv);
+interface BackgroundEntry {
+  node: any;
+  texture: FramebufferTexture;
+}
+const rendererBackgrounds = new WeakMap<object, BackgroundEntry>();
+let defaultBackground: BackgroundEntry | null = null;
+
+function createBackgroundEntry(): BackgroundEntry {
+  const texture = new FramebufferTexture(1, 1);
+  return { node: viewportTexture(screenUV, null, texture), texture };
+}
+
+function backgroundFor(renderer?: object): any {
+  if (renderer) {
+    let entry = rendererBackgrounds.get(renderer);
+    if (!entry) {
+      entry = createBackgroundEntry();
+      rendererBackgrounds.set(renderer, entry);
+    }
+    return entry.node;
+  }
+  defaultBackground ??= createBackgroundEntry();
+  return defaultBackground.node;
+}
+
+/**
+ * Libère la `FramebufferTexture` partagée par les gouttes (celle de `renderer`, ou celle par défaut sans argument).
+ * À appeler lors d'une destruction du renderer ou d'une perte de contexte GPU (`device.lost` / `webglcontextlost`).
+ */
+export function releaseDropBackground(renderer?: object): void {
+  if (renderer) {
+    const entry = rendererBackgrounds.get(renderer);
+    if (!entry) return;
+    entry.texture.dispose();
+    rendererBackgrounds.delete(renderer);
+    return;
+  }
+  if (defaultBackground) {
+    defaultBackground.texture.dispose();
+    defaultBackground = null;
+  }
+}
 
 export type DropMaterialVariant = 'transmission' | 'backdrop';
 
 export interface DropMaterialOptions {
   variant?: DropMaterialVariant;
+  /** moteur de rendu associé : isole la copie du fond par renderer */
+  renderer?: object;
   /** angle de contact moyen, degrés */
   contactAngle?: number;
   /** couleur d'absorption (presets visqueux) */
@@ -242,7 +285,7 @@ export function createDropMaterial(opts: DropMaterialOptions = {}) {
     const lensed = vLight.z.mul(select(vLight.w.lessThanEqual(1.0001), float(1), float(0)));
     const offset = vec2(nv.x.mul(P00), nv.y.mul(P11).negate()).mul(vScale).mul(0.5).mul(uRefract).mul(mix(float(1), uLens, lensed));
     // hors de l'écran : image en miroir, sans la traînée du pixel de bord
-    const bg = backgroundAt(vec2(1).sub(abs(vec2(1).sub(abs(screenUV.sub(offset)))))).rgb;
+    const bg = backgroundFor(opts.renderer).sample(vec2(1).sub(abs(vec2(1).sub(abs(screenUV.sub(offset)))))).rgb;
     // 6.4a — Référence commune (portée à l'identique en HLSL dans DropSweatContentBuilder.cpp / DropSweatMaterialCode.h) :
     //   sideEff   = uRimSide × uDirect
     //   bordS     = uRimDark × mix(1, mix(0.35, 1, 0.5 + 0.5 × côté), sideEff)

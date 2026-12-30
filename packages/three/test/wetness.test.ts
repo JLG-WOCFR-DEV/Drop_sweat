@@ -2,7 +2,14 @@
 // (DropSweatMaterialCode.h), comparée à des valeurs calculées à la main.
 import { describe, it, expect } from 'vitest';
 import { BoxGeometry, Mesh, MeshStandardMaterial } from 'three/webgpu';
-import { HOST_MATERIALS, absorbedMean, absorbedStrength, applyWetness, fakeWetTexture, wetClocks } from '../src/index.ts';
+import * as TSLTyped from 'three/tsl';
+import { HOST_MATERIALS, WETNESS_OCTAVES, absorbedMean, absorbedStrength, applyWetness, fakeWetTexture, wetClocks } from '../src/index.ts';
+
+const TSL = TSLTyped as unknown as {
+  stack(): unknown;
+  getCurrentStack(): unknown;
+  setCurrentStack(s: unknown): void;
+};
 
 const L = 20, D = 8;
 
@@ -76,5 +83,50 @@ describe('film et absorption (lot 6.4b)', () => {
     const v = applyWetness(new Mesh(new BoxGeometry(), new MeshStandardMaterial()), fakeWetTexture(8), HOST_MATERIALS.limestone).uniforms;
     expect([v.porosity.value, v.darken.value, v.absorb.value, v.filmCoat.value]).toEqual([0.85, 0.55, 4, 0.15]);
     expect(Object.keys(HOST_MATERIALS)).toEqual(['limestone', 'plaster', 'skin', 'waxyLeaf']);
+  });
+
+  it('mode shader lite : saute la pente B-spline 9 lectures et réduit les octaves de buée', () => {
+    const inspect = (root: unknown) => {
+      const seen = new Set<unknown>();
+      let zeroArgCalls = 0;
+      const walk = (v: unknown) => {
+        if (!v || typeof v !== 'object' || seen.has(v)) return;
+        seen.add(v);
+        const node = v as {
+          isShaderCallNodeInternal?: boolean;
+          isNode?: boolean;
+          shaderNode?: { jsFunc?: (...args: unknown[]) => unknown };
+        };
+        if (node.isShaderCallNodeInternal && node.shaderNode?.jsFunc && node.shaderNode.jsFunc.length === 0) {
+          zeroArgCalls++;
+          const s = TSL.stack();
+          const prev = TSL.getCurrentStack();
+          TSL.setCurrentStack(s);
+          try { walk(node.shaderNode.jsFunc()); } finally { TSL.setCurrentStack(prev); }
+          walk(s);
+        }
+        if (Array.isArray(v)) for (const item of v) walk(item);
+        else if (node.isNode || Object.getPrototypeOf(v) === Object.prototype) {
+          for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
+            if (k !== 'parents' && k !== 'parent' && k !== 'value' && k !== 'shaderNode') walk(child);
+          }
+        }
+      };
+      walk(root);
+      return { nodes: seen.size, zeroArgCalls };
+    };
+    const full = applyWetness(new Mesh(new BoxGeometry(), new MeshStandardMaterial()), fakeWetTexture(8), { wetnessQuality: 'full' });
+    const lite = applyWetness(new Mesh(new BoxGeometry(), new MeshStandardMaterial()), fakeWetTexture(8), { wetnessQuality: 'lite' });
+    expect(full.quality).toBe('full');
+    expect(lite.quality).toBe('lite');
+    expect(WETNESS_OCTAVES.full).toHaveLength(3);
+    expect(WETNESS_OCTAVES.lite).toHaveLength(1);
+    const a = inspect(full.material.normalNode);
+    const b = inspect(lite.material.normalNode);
+    // filmSlope (pente B-spline 9 lectures) est absente en mode lite
+    expect(b.zeroArgCalls).toBe(a.zeroArgCalls - 1);
+    expect(b.nodes).toBeLessThan(a.nodes);
+    full.restore();
+    lite.restore();
   });
 });

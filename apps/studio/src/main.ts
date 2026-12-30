@@ -3,7 +3,7 @@ import { CASES, inspectField } from './diagnostics.ts';
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, HOST_MATERIALS, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, type DropSweatAsset, type WetSource } from '@drop-sweat/three';
+import { DropField, DropSweatPlayer, FrostHold, objectUp, ProxyVertexGrid, setFrostSeedAttribute, applyWetness, HOST_MATERIALS, parseDropSweat, wetSourceFromFloat, wetSourceFromImage, releaseDropBackground, type DropSweatAsset, type WetSource } from '@drop-sweat/three';
 import { PRESETS, frostSeed, DEFAULT_PARAMS, DT, loopTicksOf, type DropParams, type Proxy } from '@drop-sweat/core';
 import { SkinPose, poseTiming, poseTimeAt, type SkinPoseData } from '@drop-sweat/bake';
 import { buildScene, supportMaterial, maskOverlay, uvAttrOf, SCENES, type TestScene } from './scenes.ts';
@@ -22,6 +22,10 @@ import { applyAspect, type Aspect, type ShownSolver } from './aspect.ts';
 import { CurtainHandle, CurtainView, describeLoop, Reference } from './compare.ts';
 import { notify, clearNotice, reasonOf } from './notice.ts';
 import { computeBakeFingerprint, bakedFilename, type BakeInputSpec, type BakeSnapshot, type BakeStatus } from './bakeState.ts';
+import {
+  collectBackendGpuHints, collectBrowserHints, loadQualityChoice, parseQualityChoice, QUALITY_LABELS,
+  resolveGraphicsProfile, saveQualityChoice, type HardwareHints, type QualityChoice,
+} from './graphics.ts';
 
 /** commit du code, posé par vite.config.ts */
 declare const __APP_COMMIT__: string;
@@ -42,18 +46,76 @@ if (shot) document.body.classList.add('shot');
 // ---------------------------------------------------------------- rendu
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const hudText = document.getElementById('hud-text')!, hudBake = document.getElementById('hud-bake')!;
-const renderer = new THREE.WebGPURenderer({ canvas, antialias: true, forceWebGL: Q.get('webgl') === '1' });
-renderer.setPixelRatio(shot ? 1 : Math.min(devicePixelRatio, 2));
+const queryQuality = parseQualityChoice(Q.get('qualite') ?? Q.get('quality'));
+const initialQuality: QualityChoice = shot ? (queryQuality ?? 'studio') : (queryQuality ?? loadQualityChoice());
+const browserHints = collectBrowserHints();
+let graphics = resolveGraphicsProfile(initialQuality, browserHints);
+const initialAntialias = graphics.antialias;
+const renderer = new THREE.WebGPURenderer({ canvas, antialias: initialAntialias, forceWebGL: Q.get('webgl') === '1' });
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 await renderer.init();
-const backend = (renderer.backend as any).isWebGPUBackend ? 'webgpu' : 'webgl2';
+const backend: 'webgpu' | 'webgl2' = (renderer.backend as any).isWebGPUBackend ? 'webgpu' : 'webgl2';
+const hwHints: HardwareHints = { ...browserHints, ...collectBackendGpuHints(renderer, backend) };
+graphics = resolveGraphicsProfile(initialQuality, hwHints);
+renderer.setPixelRatio(shot ? 1 : Math.min(devicePixelRatio, graphics.maxDpr));
+renderer.setSize(innerWidth, innerHeight);
+
+const timer = new THREE.Timer();
+let contextLost = false, loopRunning = false, dirty = true, idleFrames = 0, lastPanel = -Infinity;
+function wake(refreshUi = false) {
+  if (contextLost) return;
+  dirty = true;
+  idleFrames = 0;
+  if (refreshUi) lastPanel = -Infinity;
+  if (!loopRunning) {
+    loopRunning = true;
+    timer.update();
+    renderer.setAnimationLoop(renderFrame);
+  }
+}
+
+const prevOnDeviceLost = renderer.onDeviceLost.bind(renderer);
+function handleContextLost(reason: string) {
+  if (contextLost) return;
+  contextLost = true;
+  state.playing = false;
+  loopRunning = false;
+  renderer.setAnimationLoop(null);
+  releaseDropBackground(renderer);
+  notify(`Contexte graphique perdu (${reason}). Recharger la page pour reprendre, ou passer en mode léger.`, 'error');
+  pane?.refresh();
+}
+renderer.onDeviceLost = (info) => {
+  prevOnDeviceLost(info);
+  const detail = [info?.api, info?.reason, info?.message].filter(Boolean).join(' : ') || 'GPU indisponible';
+  handleContextLost(detail);
+};
+const gpuDevice = (renderer.backend as { device?: GPUDevice }).device;
+if (gpuDevice?.lost) {
+  void gpuDevice.lost.then((info) => {
+    handleContextLost(info.message || info.reason || 'WebGPU');
+  });
+}
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  handleContextLost((e as WebGLContextEvent).statusMessage || 'WebGL');
+});
+canvas.addEventListener('webglcontextrestored', () => {
+  if (contextLost) location.reload();
+});
 
 const scene = new THREE.Scene();
 const lightMode = qs('light', 'ref'); // ref | env | off | red | shadow (lot 6.4a)
 scene.background = new THREE.Color(lightMode === 'off' || lightMode === 'red' ? 0x000000 : 0x15181c);
-const pmrem = new THREE.PMREMGenerator(renderer);
-const envTex = lightMode === 'off' || lightMode === 'red' ? null : pmrem.fromScene(new RoomEnvironment(), 0.02).texture;
+let envTex: THREE.Texture | null = null;
+if (lightMode !== 'off' && lightMode !== 'red') {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRoom = new RoomEnvironment();
+  envTex = pmrem.fromScene(envRoom, 0.02).texture;
+  envRoom.dispose();
+  pmrem.dispose();
+}
 scene.environment = envTex;
 scene.environmentIntensity = envTex ? 0.9 : 0;
 // rotation de l'environnement (degrés) : sort le plafonnier de la réflexion directe des caméras de référence
@@ -82,7 +144,9 @@ const defaultDirectLight = lightMode === 'ref' || lightMode === 'red' ? 1 : 0;
 const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.002, 20);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = !shot;
-addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+controls.addEventListener('change', () => wake());
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); wake(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (state.playing || dirty)) wake(); });
 
 // ---------------------------------------------------------------- état
 const state = {
@@ -96,7 +160,8 @@ const state = {
   debugView: qn('wetdebug', 0) > 1.5 ? 2 : qn('wetdebug', 0) > 0.5 ? 1 : 0,
   speed: qn('speed', 1),
   intensity: qn('intensity', 1),
-  wetRes: qn('wetres', 1024),
+  quality: initialQuality,
+  wetRes: Q.has('wetres') ? qn('wetres', graphics.wetRes) : graphics.wetRes,
   /** résolution de la carte du bake (pleine résolution, PLAN §6.3) */
   bakeRes: qn('bakeres', 1024),
   /** affiche la carte d'humidité du dernier bake (boucle) au lieu de la carte live */
@@ -171,14 +236,16 @@ let wetTex: THREE.DataTexture | null = null;
 let baked: Uint8Array | null = null;
 let bakedWet: WetSource | null = null;
 let liveWet: WetSource | null = null;
-/** lecteur du dernier bake et tick du solveur correspondant à τ = 0 */
+/** lecteur du dernier bake, son horloge propre (s) et tick du solveur correspondant à τ = 0 */
 let player: DropSweatPlayer | null = null;
 let bakeStart = 0;
+let fileClock = 0;
+let lastSource = state.source;
 /** nom du fichier joué par `player` */
 let bakedName = '';
 /** boucle gardée comme A (lot 6.6c) ; elle reste chargée quand le rideau est caché */
 let reference: Reference | null = null;
-const curtain = new CurtainHandle(), curtainView = new CurtainView(renderer);
+const curtain = new CurtainHandle(() => wake()), curtainView = new CurtainView(renderer);
 let activeWorker: Worker | null = null;
 let bakeRevision = 0;
 let inFlightBake: BakeSnapshot | null = null;
@@ -231,6 +298,7 @@ const settings = new TrackedSettings({ state, params, aspect, sun: sun.position 
 const SOFT = new Set([...PARAM_GROUPS.flatMap((g) => g.controls), LOOP_CONTROL].filter((c) => !c.rebuild).map((c) => `params.${c.key}`));
 
 function recordEdit(field: string, label: string, held: boolean) {
+  wake(true);
   const p = settings.changes(field === 'frost' ? null : 'state.frost');
   if (!p) return;
   const fields = Object.keys(p.after), put = (values: Record<string, unknown>) => { settings.write(values); applyFields(fields); };
@@ -285,6 +353,7 @@ function shownSolver(): ShownSolver {
 function syncAspect() {
   applyAspect(field, wet, aspect, shownSolver(), ts.metersPerUV, state.debugView);
   if (reference) reference.debugView = state.debugView;
+  wake();
 }
 
 function applyPreset(name: string) {
@@ -419,7 +488,7 @@ async function rebuildScene(project: StudioProject | null = null, model: Dropped
     setFrostSeedAttribute(ts.geometry, grid, seeds);
     frostHold = new FrostHold((x, y, z) => { const v = grid.nearest(x, y, z); return v >= 0 ? seeds[v] : 0.5; });
   }
-  field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000 });
+  field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000, quality: graphics.dropQuality, renderer });
   host.add(field);
   rebuildSim();
   if (project) {
@@ -432,6 +501,7 @@ async function rebuildScene(project: StudioProject | null = null, model: Dropped
   edits.clear();
   settings.sync();
   updateHud();
+  wake(true);
   return true;
 }
 
@@ -449,12 +519,56 @@ function rebuildSim() {
   const previousTex = wetTex;
   wetTex = texture;
   liveWet = source;
-  if (!wet) wet = applyWetness(host, source, { porosity: aspect.porosity, dryTime: params.dryTime, metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0 });
+  if (!wet) wet = applyWetness(host, source, { porosity: aspect.porosity, dryTime: params.dryTime, metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0, wetnessQuality: graphics.wetnessQuality });
   applyWetSource();
   previousTex?.dispose(); // 16 Mo à 1024² : une par reconstruction (curseur, trait de pinceau) sinon
   wet.setMask(painter!.isFull() ? null : painter!.updateTexture(live.raster));
   syncAspect();
   refreshBakeStatus();
+  wake(true);
+}
+
+function setQuality() {
+  saveQualityChoice(state.quality);
+  graphics = resolveGraphicsProfile(state.quality, hwHints);
+  renderer.setPixelRatio(shot ? 1 : Math.min(devicePixelRatio, graphics.maxDpr));
+  renderer.setSize(innerWidth, innerHeight);
+  state.wetRes = Q.has('wetres') ? qn('wetres', graphics.wetRes) : graphics.wetRes;
+  if (host) {
+    const savedSource = state.source;
+    const savedFileClock = fileClock;
+    const savedBaked = baked;
+    const savedBakedName = bakedName;
+    const savedBakeStart = bakeStart;
+    const savedRef = reference ? { asset: reference.player.asset, name: reference.name, start: reference.start, on: state.compare } : null;
+    dropReference();
+    player?.dispose();
+    player = null;
+    if (field) { host.remove(field); field.dispose(); }
+    wet?.restore();
+    wet = null;
+    field = new DropField({ contactAngle: params.contactAngle, maxInstances: 12000, quality: graphics.dropQuality, renderer });
+    host.add(field);
+    rebuildSim();
+    if (savedBaked) {
+      useBaked(savedBaked, savedBakeStart, savedBakedName);
+      fileClock = savedFileClock;
+      state.source = savedSource;
+      lastSource = savedSource;
+      applyWetSource();
+    }
+    if (savedRef) {
+      setReference(savedRef.asset, savedRef.name, savedRef.start);
+      state.compare = savedRef.on;
+      refreshCompare();
+    }
+  }
+  const label = QUALITY_LABELS[graphics.tier];
+  const autoTag = state.quality === 'auto' ? `auto (${label})` : label;
+  const aaNote = graphics.antialias !== initialAntialias ? ' Recharger la page pour changer l\'anticrénelage.' : '';
+  notify(`Qualité : ${autoTag}.${aaNote}`);
+  pane?.refresh();
+  wake(true);
 }
 
 function setCam(name: string) {
@@ -464,6 +578,7 @@ function setCam(name: string) {
   camera.position.set(c[0], c[1], c[2]);
   controls.target.copy(ts.target);
   controls.update();
+  wake();
 }
 
 /** instant du clip au tick `tick` (calage du clip sur la période de forçage, comme bakeLoop) */
@@ -473,13 +588,21 @@ function clipTimeAt(tick: number): number {
   return poseTimeAt(tick, P, poseTiming(poseSrc.duration, P / 120).cycles, poseSrc.duration);
 }
 function stepSim(n: number) {
-  if (!live) return;
+  stepSimBudget(n, Infinity);
+}
+function stepSimBudget(n: number, maxStepMs: number): number {
+  if (!live || n <= 0) return 0;
   const sim = live.sim, P = loopTicksOf(params.loopDuration);
+  const deadline = Number.isFinite(maxStepMs) ? performance.now() + maxStepMs : Infinity;
+  let ran = 0;
   for (let k = 0; k < n; k++) {
+    if (k > 0 && performance.now() >= deadline) break;
     if (state.periodic && sim.tick % P === 0) sim.resetForcing(); // comme bakeLoop
     if (poseSrc && posed) { poseSrc.sample(clipTimeAt(sim.tick), posed.pos); sim.setPose(posed.pos); }
     sim.step();
+    ran++;
   }
+  return ran;
 }
 function updateGlbInfo() {
   if (!glb) { state.glbInfo = ''; return; }
@@ -499,10 +622,18 @@ function applyDisplayPose() {
     if (sk.isSkinnedMesh) { sk.skeleton.pose(); glb.root.updateMatrixWorld(true); }
     return;
   }
-  const t = clipTimeAt(live.sim.tick);
+  const fileMode = state.source === 'file' && !!player;
+  let t: number;
+  if (fileMode && player?.poseClock) {
+    const c = player.poseClock;
+    const x = (fileClock / c.forcing) * c.cycles;
+    t = (x - Math.floor(x)) * c.duration;
+  } else {
+    t = clipTimeAt(fileMode ? Math.round(fileClock / DT + bakeStart) : live.sim.tick);
+  }
   glb.mixer.setTime(t);
   glb.root.updateMatrixWorld(true);
-  if (poseSrc && posed) { poseSrc.sample(t, posed.pos); posed.update(); }
+  if (!fileMode && poseSrc && posed) { poseSrc.sample(t, posed.pos); posed.update(); }
 }
 
 addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
@@ -658,21 +789,21 @@ async function showProject({ project, name, handle }: NonNullable<typeof pending
 
 await rebuildScene();
 
-// avance initiale (captures reproductibles)
+// avance initiale (captures reproductibles) : sautée si un fichier baké est joué directement
 const t0 = performance.now();
-stepSim(Math.round(qn('t', 0) / DT));
+if (!(Q.has('dsweat') && state.source === 'file')) stepSim(Math.round(qn('t', 0) / DT));
 const warmMs = performance.now() - t0;
 
 // ---------------------------------------------------------------- interface
 if (!shot) {
   pane = buildPanel({
-    state, params, aspect, sun: sun.position, view: gameView, scenes: SCENES, onEdit: recordEdit,
+    state, params, aspect, sun: sun.position, view: gameView, scenes: SCENES, onEdit: recordEdit, onActivity: () => wake(true),
     testCase: testCase?.name, development: import.meta.env.DEV,
     actions: {
-      rebuildScene: () => { void rebuildScene(); }, rebuildSim, exportGlb: () => { void downloadGlb(); }, setCam: () => setCam(state.cam), applyPreset, syncAspect, applySupport,
+      rebuildScene: () => { void rebuildScene(); }, rebuildSim, exportGlb: () => { void downloadGlb(); }, setCam: () => setCam(state.cam), setQuality, applyPreset, syncAspect, applySupport,
       setSeed: () => { params.seed = state.seed; rebuildSim(); }, paramChanged,
-      refog: () => { fogStart = live ? live.sim.tick * DT : 0; }, gameView: viewLikeGame,
-      setPaintMode, showMask: () => { maskOverlay.value = state.showMask ? 1 : 0; },
+      refog: () => { fogStart = state.source === 'file' && player ? fileClock : (live ? live.sim.tick * DT : 0); wake(); }, gameView: viewLikeGame,
+      setPaintMode, showMask: () => { maskOverlay.value = state.showMask ? 1 : 0; wake(); },
       fillMask: (v) => editMask(v ? 'masque rempli' : 'masque vidé', () => painter!.fill(v)), invertMask: () => editMask('masque inversé', () => painter!.invert()),
       saveProject: () => { void saveProject(); }, openFiles: () => { void openFromDisk(); },
       startBake, cancelBake: () => cancelBake(true), downloadBake, refreshBakeStatus, applyWetSource,
@@ -699,13 +830,15 @@ function viewLikeGame() {
   const d = Math.min(camera.far * 0.9, distanceForScale(pxPerMm(gameView), camera.fov, innerHeight));
   camera.position.sub(controls.target).setLength(d).add(controls.target);
   controls.update();
+  wake();
 }
 let manualTime = 0;
 function singleStep() {
   state.playing = false;
-  stepSim(1);
+  if (state.source === 'file' && player) fileClock += DT;
+  else stepSim(1);
   manualTime += DT;
-  lastPanel = -Infinity;
+  wake(true);
 }
 function installKeyboard() {
   const help = document.createElement('div');
@@ -736,6 +869,7 @@ function installKeyboard() {
     else if (action === 'panel') pane?.toggle();
     else help.hidden = !help.hidden;
     pane?.refresh();
+    wake(true);
   });
 }
 
@@ -762,6 +896,7 @@ function setPaintMode() {
     : { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
   if (state.paint && !state.showMask) { state.showMask = true; maskOverlay.value = 1; }
   if (!state.paint) brush.visible = false;
+  wake();
 }
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), hitLocal = new THREE.Vector3();
 /** masque avant le trait en cours ; null hors d'un trait */
@@ -789,10 +924,12 @@ canvas.addEventListener('pointerdown', (e) => {
   strokeBefore = painter!.values.slice();
   canvas.setPointerCapture(e.pointerId);
   dab();
+  wake();
 });
 canvas.addEventListener('pointermove', (e) => {
   if (!state.paint) return;
   if (pick(e) && strokeBefore) dab();
+  wake();
 });
 const endStroke = (e: PointerEvent) => {
   const before = strokeBefore;
@@ -800,6 +937,7 @@ const endStroke = (e: PointerEvent) => {
   strokeBefore = null;
   if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   recordMask(state.brushMode === 'erase' ? 'trait effacé' : 'trait peint', before);
+  wake(true);
 };
 canvas.addEventListener('pointerup', endStroke);
 canvas.addEventListener('pointercancel', endStroke);
@@ -807,10 +945,20 @@ canvas.addEventListener('pointercancel', endStroke);
 // ---------------------------------------------------------------- bake
 /** carte d'humidité affichée : live, ou celle du dernier bake si demandé */
 function applyWetSource() {
+  if (state.source === 'file' && lastSource !== 'file' && player) {
+    const oldClock = live ? live.sim.tick * DT : 0;
+    fileClock = live ? (live.sim.tick - bakeStart) * DT : 0;
+    if (fogStart !== null) fogStart = fileClock - (oldClock - fogStart);
+  } else if (state.source !== 'file' && lastSource === 'file') {
+    const newClock = live ? live.sim.tick * DT : 0;
+    if (fogStart !== null) fogStart = newClock - (fileClock - fogStart);
+  }
+  lastSource = state.source;
   if (!wet) return;
   const s = (state.showBaked || (state.source === 'file' && player)) && bakedWet ? bakedWet : liveWet;
   if (s) wet.setSource(s);
   syncAspect();
+  wake(true);
 }
 
 function currentBakeSpec(): BakeInputSpec {
@@ -1006,6 +1154,7 @@ function useBaked(bytes: Uint8Array, start: number, name: string) {
   player?.dispose();
   player = new DropSweatPlayer(asset, host!, { field: field!, wet: wet!, renderer, onWarning: (w) => console.warn(w) });
   bakeStart = start;
+  fileClock = Q.has('dsweat') && state.source === 'file' && start === 0 ? qn('t', 0) : (live ? (live.sim.tick - start) * DT : 0);
   syncAspect();
   if (f.wetMap) {
     const previous = bakedWet;
@@ -1013,6 +1162,7 @@ function useBaked(bytes: Uint8Array, start: number, name: string) {
     applyWetSource();
     previous?.texture.dispose();
   }
+  wake(true);
   return asset;
 }
 // ---------------------------------------------------------------- comparaison A | B (lot 6.6c)
@@ -1027,9 +1177,11 @@ function setReference(asset: DropSweatAsset, name: string, start: number) {
   reference = new Reference(renderer, {
     asset, name, start, host: host!, material: supportMaterial(ts.material), aspect: { ...aspect }, solver: params,
     metersPerUV: ts.metersPerUV, uvChannel: ts.uvChannel ?? 0, debugView: state.debugView, maxInstances: field!.maxInstances,
+    dropQuality: graphics.dropQuality, wetnessQuality: graphics.wetnessQuality,
   });
   state.compare = true;
   refreshCompare();
+  wake(true);
 }
 /** le fichier affiché ou baké devient A : on peut alors changer les réglages et voir B à côté */
 function keepAsReference() {
@@ -1127,27 +1279,34 @@ async function downloadGlb() {
  */
 (window as any).__live = {
   get: () => live,
-  step: (n: number) => stepSim(n),
+  step: (n: number) => { stepSim(n); wake(true); },
   look: (pos: number[], target: number[]) => {
     host!.updateWorldMatrix(true, false);
     camera.position.set(pos[0], pos[1], pos[2]).applyMatrix4(host!.matrixWorld);
     controls.target.set(target[0], target[1], target[2]).applyMatrix4(host!.matrixWorld);
     controls.update();
+    wake(true);
   },
 };
 (window as any).__exportGlb = async () => { const b = await exportGlb(); return b ? Array.from(new Uint8Array(b)) : null; };
+const wakeOnWrite = <T extends object>(target: T): T => new Proxy(target, {
+  set(o, k, v) { const ok = Reflect.set(o, k, v); wake(true); return ok; },
+});
 // API de test contrôlé pour la recette Playwright 6.1a (PLAN §14.3)
 (window as any).__studio = {
-  state,
-  params,
-  aspect,
+  state: wakeOnWrite(state),
+  params: wakeOnWrite(params),
+  aspect: wakeOnWrite(aspect),
   applyPreset,
   rebuildScene,
   rebuildSim,
   setCam,
+  setQuality,
   syncAspect,
   startBake,
   cancelBake,
+  isSleeping: () => !loopRunning,
+  getQuality: () => ({ choice: state.quality, ...graphics }),
   refreshBakeStatus,
   diagnostic,
   getBakeStatus: () => state.bakeStatus,
@@ -1258,26 +1417,43 @@ else if (Q.has('dsweat')) {
 }
 
 // ---------------------------------------------------------------- boucle
-const timer = new THREE.Timer();
 const hostQuat = new THREE.Quaternion();
 /** cadence du panneau et des textes : à chaque image, ils prenaient près de la moitié du JavaScript de la page */
 const PANEL_MS = 200;
-let acc = 0, frames = 0, lastUpload = 0, lastPanel = -Infinity, tickMs = 0;
-renderer.setAnimationLoop(() => {
+let acc = 0, frames = 0, lastUpload = 0, tickMs = 0;
+function renderFrame() {
   timer.update();
-  if (exporting) return; // la dernière image reste à l'écran
+  if (exporting || contextLost) return; // la dernière image reste à l'écran
   const elapsed = Math.min(0.1, timer.getDelta());
+  const controlsChanged = controls.update();
+  const active = shot || !(window as any).__ready || state.playing || manualTime > 0 || controlsChanged || dirty;
+  if (!active) {
+    if (++idleFrames >= 1) {
+      loopRunning = false;
+      renderer.setAnimationLoop(null);
+    }
+    return;
+  }
+  idleFrames = 0;
+  dirty = false;
   // En pause, seul un pas demandé avance le front de gel et les fondus de dégel, y compris dans A.
   const dt = (state.playing ? elapsed : 0) + manualTime;
   manualTime = 0;
-  if (live && state.playing) {
+  const fileMode = state.source === 'file' && !!player;
+  if (fileMode) {
+    if (state.playing) fileClock += elapsed * state.speed;
+  } else if (live && state.playing) {
     acc += elapsed * state.speed;
     let n = Math.floor(acc / DT);
     acc -= n * DT;
-    if (n > 8) { n = 8; acc = 0; }
-    const ts0 = performance.now();
-    stepSim(n);
-    if (n) tickMs = tickMs * 0.9 + ((performance.now() - ts0) / n) * 0.1;
+    const maxTicks = graphics.maxTicksPerFrame;
+    if (n > maxTicks) { n = maxTicks; acc = 0; }
+    if (n > 0) {
+      const ts0 = performance.now();
+      const ran = stepSimBudget(n, graphics.maxStepMs);
+      if (ran < n) acc = 0;
+      if (ran > 0) tickMs = tickMs * 0.9 + ((performance.now() - ts0) / ran) * 0.1;
+    }
   }
   if (live && field && wet && wetTex) {
     const sim = live.sim;
@@ -1285,11 +1461,11 @@ renderer.setAnimationLoop(() => {
     // givre de cette image, posé avant de placer les gouttes
     if (state.frostRate) state.frost = Math.min(1, Math.max(0, state.frost + state.frostRate * dt));
     if (player) player.frost = state.frost;
-    if (state.source === 'file' && player) {
-      // même instant que le live, sans déclencher de réinitialisation du givre à chaque image (6.1b.4)
+    if (fileMode && player) {
+      // horloge propre du lecteur baké : pas de simulation live ni d'envoi wetTex 16 Mo
       player.intensity = state.intensity;
       player.dryness = state.dryness;
-      player.syncTime((sim.tick - bakeStart) / 120, dt, camera);
+      player.syncTime(fileClock, dt, camera);
       evalMs = evalMs * 0.9 + player.stats.evalMs * 0.1;
     } else {
       let n = fillFromSim(sim, field, state.intensity * (1 - state.dryness), posed, live.blend, liveAnchors);
@@ -1313,17 +1489,18 @@ renderer.setAnimationLoop(() => {
     // direction de la lumière dans l'espace local du support (le champ de gouttes est son enfant), nœuds du glb compris
     const ld = field.material.dropUniforms.lightDir.value;
     ld.copy(sun.position).normalize().applyQuaternion(host!.getWorldQuaternion(hostQuat).invert());
-    if (state.source !== 'file' || !player) {
+    if (!fileMode) {
       wet.uniforms.time.value = sim.tick * DT;
       wet.uniforms.intensity.value = Math.min(1, state.intensity * 1.5);
       wet.uniforms.microMask.value = 1;
       wet.uniforms.wetOverride.value = -1;
     }
     // âge de la buée : ?fogage=s fixe (captures), sinon temps écoulé depuis « rembuer »
-    wet.uniforms.fogAge.value = Q.has('fogage') ? qn('fogage', 1e6) : fogStart === null ? 1e6 : sim.tick * DT - fogStart;
+    const clockTime = fileMode ? fileClock : sim.tick * DT;
+    wet.uniforms.fogAge.value = Q.has('fogage') ? qn('fogage', 1e6) : fogStart === null ? 1e6 : clockTime - fogStart;
     if (reference && state.compare) {
       reference.update({
-        time: (sim.tick - compareStart()) / 120, dt, intensity: state.intensity, dryness: state.dryness, frost: state.frost,
+        time: fileMode ? fileClock : (sim.tick - compareStart()) / 120, dt, intensity: state.intensity, dryness: state.dryness, frost: state.frost,
         fogAge: wet.uniforms.fogAge.value, lightDir: ld,
       }, camera);
     }
@@ -1333,7 +1510,8 @@ renderer.setAnimationLoop(() => {
       if (reference) reference.field.visible = false;
     }
     const now = performance.now();
-    if (live.raster.dirty && (now - lastUpload > 50 || shot)) {
+    const usingLiveWet = !fileMode && !(state.showBaked && bakedWet);
+    if (usingLiveWet && live.raster.dirty && (now - lastUpload > graphics.wetUploadMs || !state.playing || shot)) {
       live.raster.applyDilation();
       wetTex.needsUpdate = true; live.raster.dirty = false; lastUpload = now;
     }
@@ -1346,7 +1524,8 @@ renderer.setAnimationLoop(() => {
     pane?.refresh();
   }
   present();
-});
+}
+wake(true);
 /** Les statistiques du solveur en parallèle ne décrivent pas forcément le fichier affiché. */
 function diagnostic() {
   if (!live || !field || !wet) return null;
@@ -1371,7 +1550,7 @@ function diagnosticText() {
   const s = d.live, p = live.proxy;
   const source = d.fileTime === null ? 'simulation' : `fichier ${d.fileTime.toFixed(3)} s · niv. ${d.lod}`;
   return [
-    `${backend} · ${source}`,
+    `${backend} · ${QUALITY_LABELS[graphics.tier]} · ${source}`,
     `pas ${d.tick} · graine ${d.seed} · UV${ts.uvChannel ?? 0}`,
     `${d.instances}/${d.capacity} instances · ${d.airborne} en vol`,
     `${d.frozen} gelées · ${d.invalid} invalides`,
@@ -1398,7 +1577,6 @@ function exportReport() {
 }
 
 function present() {
-  controls.update();
   if (reference && state.compare && field) curtainView.render(scene, camera, curtain.position, reference, field); else renderer.render(scene, camera);
   if (++frames >= 3 && bakeDone && !(window as any).__ready) {
     const sim = live!.sim;

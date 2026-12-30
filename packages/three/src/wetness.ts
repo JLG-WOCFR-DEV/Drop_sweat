@@ -101,8 +101,24 @@ export const HOST_MATERIALS = {
 } as const satisfies Record<string, WetnessOptions>;
 export type HostMaterialName = keyof typeof HOST_MATERIALS;
 
+export type WetnessQuality = 'full' | 'lite';
+
+/** octaves de gouttelettes de buée selon la qualité du shader (3 en 'full', 1 en 'lite') */
+export const WETNESS_OCTAVES = {
+  full: [
+    { cell: 1.4e-3, dens: 0.45, r: 0.34, t0: 0.55, t1: 1.0 },
+    { cell: 0.6e-3, dens: 0.75, r: 0.36, t0: 0.2, t1: 0.75 },
+    { cell: 0.25e-3, dens: 0.8, r: 0.38, t0: 0.0, t1: 0.4 },
+  ],
+  lite: [
+    { cell: 0.6e-3, dens: 0.75, r: 0.36, t0: 0.0, t1: 0.75 },
+  ],
+} as const;
+
 export interface WetnessOptions {
   uvChannel?: 0 | 1;
+  /** qualité du shader d'humidité : 'full' (pente B-spline 9 lectures et 3 octaves de buée) ou 'lite' (4 lectures, 1 octave) */
+  wetnessQuality?: WetnessQuality;
   /** facteur d'assombrissement de l'albédo mouillé */
   darken?: number;
   /** 0 métal, ~0.3 peau, 1 pierre/tissu */
@@ -150,6 +166,8 @@ function meshUVStretch(mesh: Mesh, channel: number, metersPerUV: number): [numbe
  */
 export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions = {}) {
   if (Array.isArray(mesh.material)) throw new Error('applyWetness : maillage à plusieurs matériaux, à séparer en un maillage par matériau');
+  const quality: WetnessQuality = opts.wetnessQuality ?? 'full';
+  const lite = quality === 'lite';
   const base = mesh.material as Material;
   let mat: MeshPhysicalNodeMaterial;
   if ((base as any).isMeshPhysicalNodeMaterial) mat = base as MeshPhysicalNodeMaterial;
@@ -274,7 +292,8 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
 
   // Pente du film (lot 7.3a), en mètres par pixel selon x et y : B-spline quadratique sur 9 texels, dérivée exacte. Une
   // interpolation sur 4 texels laissait voir la carte : bords en escalier. Sous un texel par pixel, la pente est moyennée.
-  const filmSlope = Fn(() => {
+  // En mode 'lite', cette passe de 9 lectures est sautée (4 lectures de texture au total au lieu de 13).
+  const filmSlope = lite ? null : Fn(() => {
     const out = vec2(0).toVar();
     const p = uvNode.mul(u.size).toVar();
     const px = p.dFdx().toVar(), py = p.dFdy().toVar();
@@ -311,11 +330,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   // puis en gouttelettes qui grossissent (∝ √ de l'âge, puis les octaves plus grosses apparaissent, comme les fusions),
   // sur `regrowTime`. Les grosses gouttelettes chassent les petites autour d'elles (zone sèche). Sous ~2 pixels par
   // cellule, l'octave fond dans le voile (niveau de détail). Renvoie (hauteur en m, couverture, bord, voile).
-  const OCT = [
-    { cell: 1.4e-3, dens: 0.45, r: 0.34, t0: 0.55, t1: 1.0 },
-    { cell: 0.6e-3, dens: 0.75, r: 0.36, t0: 0.2, t1: 0.75 },
-    { cell: 0.25e-3, dens: 0.8, r: 0.38, t0: 0.0, t1: 0.4 },
-  ];
+  const OCT = WETNESS_OCTAVES[quality];
   // finalisation de MurmurHash3 (domaine public), comme `Mix` d'Unreal : hachage entier, donc mêmes gouttelettes partout
   const mix32 = Fn(([p]: [any]) => {
     const v = p.toVar();
@@ -436,7 +451,9 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
     const plumes = float(1).sub(smoothstep(3e-5, 8e-5, size2.sqrt()));
     const height = mc.x.add(frostAmt.mul(fz.z).mul(2.5e-4).mul(plumes)).toVar();
     // sous la buée revenue, plus de film
-    const dH = vec2(height.dFdx(), height.dFdy()).add(filmSlope().mul(float(1).sub(max(mc.y, saturate(veil.mul(2)))))).mul(scale);
+    const dH = (filmSlope
+      ? vec2(height.dFdx(), height.dFdy()).add(filmSlope().mul(float(1).sub(max(mc.y, saturate(veil.mul(2))))))
+      : vec2(height.dFdx(), height.dFdy())).mul(scale);
     // sans nœud de normale, celle du matériau, cartes de normales et de relief comprises
     const vN = (baseNormal as any) ?? materialNormal;
     const R1 = vSigmaY.cross(vN), R2 = vN.cross(vSigmaX);
@@ -455,6 +472,7 @@ export function applyWetness(mesh: Mesh, source: WetSource, opts: WetnessOptions
   return {
     material: mat,
     uniforms: u,
+    quality,
     setSource(s: WetSource) {
       wetTex.value = s.texture;
       u.timeDecode.value = s.timeDecode;

@@ -479,7 +479,7 @@ export class DropSweatLive<S extends LiveSim = DropSim> {
 
     // gouttes
     this.ownsField = !opts.field;
-    this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.min(this.sim.cap + this.sim.arcCap, 16384), quality: opts.quality ?? 'game', contactAngle: this.sim.p.contactAngle });
+    this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.min(this.sim.cap + this.sim.arcCap, 16384), quality: opts.quality ?? 'game', contactAngle: this.sim.p.contactAngle, renderer: opts.renderer });
     if (this.ownsField) host.add(this.field);
     this.anchors = { tri: new Int32Array(this.field.maxInstances), uv: new Float32Array(this.field.maxInstances * 2) };
 

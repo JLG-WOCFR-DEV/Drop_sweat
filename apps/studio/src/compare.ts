@@ -6,7 +6,7 @@
 // simple au pixel près.
 import * as THREE from 'three/webgpu';
 import * as TSLTyped from 'three/tsl';
-import { applyWetness, DropField, DropSweatPlayer, wetSourceFromImage, type DropSweatAsset } from '@drop-sweat/three';
+import { applyWetness, DropField, DropSweatPlayer, wetSourceFromImage, type DropQuality, type DropSweatAsset, type WetnessQuality } from '@drop-sweat/three';
 import { applyAspect, type Aspect, type ShownSolver } from './aspect.ts';
 
 const { screenUV, texture, uniform } = TSLTyped as any;
@@ -29,6 +29,8 @@ export interface ReferenceOptions {
   uvChannel: 0 | 1;
   debugView: number;
   maxInstances: number;
+  dropQuality?: DropQuality;
+  wetnessQuality?: WetnessQuality;
 }
 
 /** côté A : lecteur, gouttes et matériau à part, sur le même support que B. Caché hors du rendu de `CurtainView`. */
@@ -52,8 +54,8 @@ export class Reference {
     // matériau de A : construit sur le support, puis rangé ; `render` le pose le temps d'un rendu
     const shown = o.host.material;
     o.host.material = o.material;
-    try { this.wet = applyWetness(o.host, source, { uvChannel: o.uvChannel, metersPerUV: o.metersPerUV }); } finally { o.host.material = shown; }
-    this.field = new DropField({ maxInstances: o.maxInstances });
+    try { this.wet = applyWetness(o.host, source, { uvChannel: o.uvChannel, metersPerUV: o.metersPerUV, wetnessQuality: o.wetnessQuality }); } finally { o.host.material = shown; }
+    this.field = new DropField({ maxInstances: o.maxInstances, quality: o.dropQuality, renderer });
     this.field.commit(0);
     o.host.add(this.field);
     this.player = new DropSweatPlayer(o.asset, o.host, { field: this.field, wet: this.wet, renderer, onWarning: (w) => console.warn(w) });
@@ -136,7 +138,9 @@ export class CurtainHandle {
   private readonly el = document.getElementById('curtain')!;
   private readonly names = [document.getElementById('curtain-a')!, document.getElementById('curtain-b')!];
   private x = 0.5;
-  constructor() {
+  private readonly onMove?: () => void;
+  constructor(onMove?: () => void) {
+    this.onMove = onMove;
     this.el.addEventListener('pointerdown', (e) => { if (e.button === 0) { e.preventDefault(); this.el.setPointerCapture(e.pointerId); } });
     this.el.addEventListener('pointermove', (e) => { if (this.el.hasPointerCapture(e.pointerId)) this.move(e.clientX / innerWidth); });
     this.el.addEventListener('keydown', (e) => {
@@ -151,6 +155,7 @@ export class CurtainHandle {
     this.x = Math.min(1, Math.max(0, x));
     this.el.style.left = `${this.x * 100}%`;
     this.el.setAttribute('aria-valuenow', String(Math.round(this.x * 100)));
+    this.onMove?.();
   }
   show(a: string, b: string): void {
     this.names[0].textContent = `A · ${a}`; this.names[1].textContent = `B · ${b}`;

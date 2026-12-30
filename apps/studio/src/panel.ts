@@ -18,8 +18,10 @@ export interface PanelContext {
   development: boolean;
   /** valeur changée par l'utilisateur, une fois l'action faite. `held` : curseur encore tenu */
   onEdit(field: string, label: string, held: boolean): void;
+  /** interaction sur le panneau (ouverture de dossier, clic) : réveille la boucle si en veille */
+  onActivity?(): void;
   actions: {
-    rebuildScene(): void; rebuildSim(): void; exportGlb(): void; setCam(): void; applyPreset(name: string): void; setSeed(): void;
+    rebuildScene(): void; rebuildSim(): void; exportGlb(): void; setCam(): void; setQuality(): void; applyPreset(name: string): void; setSeed(): void;
     paramChanged(key: keyof DropParams, rebuild: boolean): void; syncAspect(): void; applySupport(): void; refog(): void; gameView(): void;
     setPaintMode(): void; showMask(): void; fillMask(v: number): void; invertMask(): void;
     saveProject(): void; openFiles(): void;
@@ -82,6 +84,7 @@ export function buildPanel(ctx: PanelContext): Panel {
     fScene.addButton({ title: 'Exporter le glb (atlas de traînées)' }).on('click', () => a.exportGlb()),
   ];
   fScene.addBinding(state, 'cam', { options: optionsOf(Object.keys(CAM_LABELS), CAM_LABELS), label: 'vue' }).on('change', () => a.setCam());
+  fScene.addBinding(state, 'quality', { options: { auto: 'auto', 'léger': 'leger', standard: 'standard', studio: 'studio' }, label: 'qualité' }).on('change', () => a.setQuality());
 
   const fSim = pane.addFolder({ title: 'Simulation' });
   fSim.addBinding(state, 'preset', { options: optionsOf(PRESET_NAMES, PRESET_LABELS), label: 'ambiance' }).on('change', () => a.applyPreset(state.preset));
@@ -164,6 +167,7 @@ export function buildPanel(ctx: PanelContext): Panel {
 
   // après un clic, le bouton ou la case rend le clavier aux raccourcis (Tab garde sa cible : detail = 0)
   (pane.element as HTMLElement).addEventListener('click', (e) => {
+    ctx.onActivity?.();
     const t = document.activeElement;
     if (e.detail > 0 && t instanceof HTMLElement && t.matches('button, input[type="checkbox"]')) t.blur();
   });

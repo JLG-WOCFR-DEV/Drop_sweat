@@ -457,7 +457,7 @@ export class DropSweatPlayer {
     // gouttes
     this.ownsField = !opts.field;
     const params = meta.params as { contactAngle?: number; dryTime?: number };
-    this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.max(1024, Math.ceil(meta.counts.maxConcurrent * 1.25)), quality: opts.quality ?? 'game', contactAngle: params.contactAngle });
+    this.field = opts.field ?? new DropField({ maxInstances: opts.maxInstances ?? Math.max(1024, Math.ceil(meta.counts.maxConcurrent * 1.25)), quality: opts.quality ?? 'game', contactAngle: params.contactAngle, renderer: opts.renderer });
     if (this.ownsField) host.add(this.field);
     const f = this.field;
     const du = f.material.dropUniforms;
@@ -724,9 +724,15 @@ export class DropSweatPlayer {
     if (this.lod === 1 && pxPerM > 0) {
       // fondu par taille à l'écran : rayon × smoothstep(min, 2·min, diamètre en pixels) ; rayon à l'échelle de l'hôte
       const pr = this.buf.posRadius, m = this.buf.misc, lo = this.lodOpts.dropMinPixels;
-      for (let i = 0; i < n; i++) {
-        const x = Math.min(1, Math.max(0, (2 * pr[i * 4 + 3] * pxPerM - lo) / lo));
-        m[i * 4] *= x * x * (3 - 2 * x);
+      if (lo > 0) {
+        if (Number.isFinite(lo)) {
+          for (let i = 0; i < n; i++) {
+            const x = Math.min(1, Math.max(0, (2 * pr[i * 4 + 3] * pxPerM - lo) / lo));
+            m[i * 4] *= x * x * (3 - 2 * x);
+          }
+        } else {
+          for (let i = 0; i < n; i++) m[i * 4] = 0;
+        }
       }
     }
     let nn = n;

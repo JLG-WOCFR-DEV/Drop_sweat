@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { type Box3, BufferGeometry, BufferAttribute, Frustum, Group, Matrix4, Vector3, Mesh, MeshStandardMaterial, MeshPhysicalMaterial, PerspectiveCamera, SphereGeometry, Texture, DoubleSide, type MeshPhysicalNodeMaterial } from 'three/webgpu';
-import { DropField, DropSweatLive, DropSweatPlayer, applyWetness, bindProxyToHost, fakeWetTexture, parseDropSweat } from '../src/index.ts';
+import { DropField, DropSweatLive, DropSweatPlayer, applyWetness, bindProxyToHost, fakeWetTexture, parseDropSweat, releaseDropBackground } from '../src/index.ts';
 
 const bytes = new Uint8Array(readFileSync(new URL('../../../tools/golden/sphere-sweat.dsweat', import.meta.url)));
 const asset = parseDropSweat(bytes);
@@ -51,6 +51,34 @@ describe('niveau de détail 1', () => {
     q.seek(2); q.update(0, camAt(12));
     expect(fades(p)).toBeGreaterThan(0);
     expect(fades(q)).toBeCloseTo(fades(p), 3);
+  });
+
+  it('dropMinPixels nul, négatif ou non fini : aucun NaN ni Infinity dans les instances', () => {
+    const cam = camAt(1.2);
+    const ref = new DropSweatPlayer(asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { wetness: false, renderer, lod: { force: 0 } });
+    ref.seek(2); ref.update(0, cam);
+    const refFade = fades(ref);
+    expect(refFade).toBeGreaterThan(0);
+
+    for (const dropMinPixels of [0, -2, Number.NaN]) {
+      const p = new DropSweatPlayer(asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { wetness: false, renderer, lod: { force: 1, dropMinPixels } });
+      p.seek(2); p.update(0, cam);
+      expect(p.stats.instances).toBe(ref.stats.instances);
+      for (let i = 0; i < p.stats.instances; i++) {
+        expect(Number.isFinite(p.field.misc[i * 4])).toBe(true);
+      }
+      expect(fades(p)).toBeCloseTo(refFade, 6);
+      p.dispose();
+    }
+
+    const inf = new DropSweatPlayer(asset, new Mesh(hostGeometry(), new MeshStandardMaterial()), { wetness: false, renderer, lod: { force: 1, dropMinPixels: Infinity } });
+    inf.seek(2); inf.update(0, cam);
+    for (let i = 0; i < inf.stats.instances; i++) {
+      expect(Number.isFinite(inf.field.misc[i * 4])).toBe(true);
+      expect(inf.field.misc[i * 4]).toBe(0);
+    }
+    inf.dispose();
+    ref.dispose();
   });
 });
 
@@ -264,6 +292,37 @@ describe('fond lu par les gouttes (6.5f)', () => {
     }
     expect(readers.size).toBeGreaterThanOrEqual(2);
     expect(references.size).toBe(1);
+  });
+
+  it('isolation par renderer et libération après perte de contexte', () => {
+    const canvasTarget = {};
+    const frame = { renderer: { getRenderTarget: () => null, getCanvasTarget: () => canvasTarget } };
+    const collectRefs = (fields: DropField[]) => {
+      const refs = new Set<unknown>();
+      for (const field of fields) {
+        const backdrop = (field.material as unknown as { backdropNode: { traverse(f: (n: { isOutputTextureNode?: boolean; updateReference(f: unknown): unknown }) => void): void } }).backdropNode;
+        backdrop.traverse((n) => { if (n.isOutputTextureNode) refs.add(n.updateReference(frame)); });
+      }
+      return refs;
+    };
+    const r1 = { id: 1 }, r2 = { id: 2 };
+    const a = new DropField({ maxInstances: 1, renderer: r1 });
+    const b = new DropField({ maxInstances: 1, renderer: r1 });
+    const c = new DropField({ maxInstances: 1, renderer: r2 });
+    const refsR1 = collectRefs([a, b]);
+    const refsBoth = collectRefs([a, c]);
+    expect(refsR1.size).toBe(1);
+    expect(refsBoth.size).toBe(2);
+
+    const beforeRelease = [...refsR1][0];
+    releaseDropBackground(r1);
+    const d = new DropField({ maxInstances: 1, renderer: r1 });
+    const afterRelease = [...collectRefs([d])][0];
+    expect(afterRelease).not.toBe(beforeRelease);
+
+    releaseDropBackground(r1);
+    releaseDropBackground(r2);
+    for (const field of [a, b, c, d]) field.dispose();
   });
 });
 
